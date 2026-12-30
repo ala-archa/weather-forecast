@@ -1,0 +1,346 @@
+default: compact
+horizontal_crs: EPSG:32643
+vertical_crs: EPSG:3855
+pixel_m: 30
+halo_cells: 167
+bounds_order:
+- min_x
+- min_y
+- max_x
+- max_y
+index_order:
+- row
+- col
+anchors_attribution: © OpenStreetMap contributors, ODbL 1.0. Project sensor supplied
+  separately.
+anchors_license: https://www.openstreetmap.org/copyright
+anchors:
+  station:
+    id: R
+    label: Датчик у стоянок Рацека
+    lat: 42.53494
+    lon: 74.528937
+    source: project
+    station_height_m: 3370
+    easting_m: 461316.094
+    northing_m: 4709280.286
+  uchitel:
+    id: 2068262482
+    label: Учитель
+    lat: 42.5380201
+    lon: 74.5530646
+    source: https://www.openstreetmap.org/node/2068262482
+    version: 9
+    easting_m: 463299.27
+    northing_m: 4709611.568
+  svobodnaya_koreya:
+    id: 3346060493
+    label: Свободная Корея
+    lat: 42.4965137
+    lon: 74.5450258
+    source: https://www.openstreetmap.org/node/3346060493
+    version: 6
+    easting_m: 462614.418
+    northing_m: 4705006.242
+  semenova:
+    id: 3345999243
+    label: пик Семёнова-Тянь-Шаньского
+    lat: 42.5208893
+    lon: 74.5715485
+    source: https://www.openstreetmap.org/node/3345999243
+    version: 7
+    easting_m: 464807.489
+    northing_m: 4707701.534
+  korona_1:
+    id: 3345999227
+    label: Корона 1-я
+    lat: 42.5095055
+    lon: 74.5649655
+    source: https://www.openstreetmap.org/node/3345999227
+    version: 5
+    easting_m: 464260.282
+    northing_m: 4706440.241
+  korona_2:
+    id: 11125502247
+    label: Корона 2-я
+    lat: 42.5089018
+    lon: 74.5652381
+    source: https://www.openstreetmap.org/node/11125502247
+    version: 2
+    easting_m: 464282.333
+    northing_m: 4706373.092
+  korona_3:
+    id: 11125502246
+    label: Корона 3-я
+    lat: 42.508151
+    lon: 74.5659873
+    source: https://www.openstreetmap.org/node/11125502246
+    version: 2
+    easting_m: 464343.457
+    northing_m: 4706289.408
+  korona_4:
+    id: 3346060521
+    label: Корона 4-я
+    lat: 42.5074093
+    lon: 74.5662677
+    source: https://www.openstreetmap.org/node/3346060521
+    version: 6
+    easting_m: 464366.072
+    northing_m: 4706206.933
+  korona_6:
+    id: 3350752796
+    label: Корона 6-я
+    lat: 42.504688
+    lon: 74.5710934
+    source: https://www.openstreetmap.org/node/3350752796
+    version: 3
+    easting_m: 464761.007
+    northing_m: 4705902.746
+domains:
+  demo:
+    center_m:
+    - 461316
+    - 4709280
+    center_lon_lat:
+    - 74.5289358789559
+    - 42.53493742361168
+    width: 167
+    height: 167
+    bounds_m:
+    - 458811
+    - 4706775
+    - 463821
+    - 4711785
+    halo_bounds_m:
+    - 453801
+    - 4701765
+    - 468831
+    - 4716795
+    halo_bbox_lonlat:
+    - 74.4368194338202
+    - 42.46684881258982
+    - 74.62085472864867
+    - 42.60295393007276
+    cop_dem_min_max_m:
+    - 2414.1962890625
+    - 4529.92333984375
+    rgi7_area_m2: 3387996
+    rgi7_coverage_percent: 13.497938255226074
+    rgi7_source_counts:
+      2002/07/10: 8
+      1994/09/01: 1
+    cell_indices:
+      station:
+        index:
+        - 83
+        - 83
+        margin_m: 2504.71
+        cop_height_m: 3369.31
+      uchitel:
+        index:
+        - 72
+        - 149
+        margin_m: 521.73
+        cop_height_m: 4529.92
+      svobodnaya_koreya:
+        index: null
+        margin_m: -1768.76
+        cop_height_m: null
+      semenova:
+        index: null
+        margin_m: -986.49
+        cop_height_m: null
+      korona_1:
+        index: null
+        margin_m: -439.28
+        cop_height_m: null
+      korona_2:
+        index: null
+        margin_m: -461.33
+        cop_height_m: null
+      korona_3:
+        index: null
+        margin_m: -522.46
+        cop_height_m: null
+      korona_4:
+        index: null
+        margin_m: -568.07
+        cop_height_m: null
+      korona_6:
+        index: null
+        margin_m: -940.01
+        cop_height_m: null
+  compact:
+    center_m:
+    - 463056
+    - 4707300
+    center_lon_lat:
+    - 74.55025154127247
+    - 42.517191551006306
+    width: 167
+    height: 167
+    bounds_m:
+    - 460551
+    - 4704795
+    - 465561
+    - 4709805
+    halo_bounds_m:
+    - 455541
+    - 4699785
+    - 470571
+    - 4714815
+    halo_bbox_lonlat:
+    - 74.4581841229792
+    - 42.449119650244754
+    - 74.64212154025982
+    - 42.58519131148211
+    cop_dem_min_max_m:
+    - 3125.507080078125
+    - 4875.306640625
+    rgi7_area_m2: 9730053
+    rgi7_coverage_percent: 38.764996952203376
+    rgi7_source_counts:
+      2002/07/10: 17
+      1994/09/01: 1
+    cell_indices:
+      station:
+        index:
+        - 17
+        - 25
+        margin_m: 524.71
+        cop_height_m: 3369.31
+      uchitel:
+        index:
+        - 6
+        - 91
+        margin_m: 193.43
+        cop_height_m: 4529.92
+      svobodnaya_koreya:
+        index:
+        - 159
+        - 68
+        margin_m: 211.24
+        cop_height_m: 4622.12
+      semenova:
+        index:
+        - 70
+        - 141
+        margin_m: 753.51
+        cop_height_m: 4834.46
+      korona_1:
+        index:
+        - 112
+        - 123
+        margin_m: 1300.72
+        cop_height_m: 4730.09
+      korona_2:
+        index:
+        - 114
+        - 124
+        margin_m: 1278.67
+        cop_height_m: 4724.67
+      korona_3:
+        index:
+        - 117
+        - 126
+        margin_m: 1217.54
+        cop_height_m: 4788.36
+      korona_4:
+        index:
+        - 119
+        - 127
+        margin_m: 1194.93
+        cop_height_m: 4826.83
+      korona_6:
+        index:
+        - 130
+        - 140
+        margin_m: 799.99
+        cop_height_m: 4656.25
+  wide:
+    center_m:
+    - 463071
+    - 4707315
+    center_lon_lat:
+    - 74.55043317433736
+    - 42.51732735109485
+    width: 334
+    height: 334
+    bounds_m:
+    - 458061
+    - 4702305
+    - 468081
+    - 4712325
+    halo_bounds_m:
+    - 453051
+    - 4697295
+    - 473091
+    - 4717335
+    halo_bbox_lonlat:
+    - 74.42763262027673
+    - 42.42654906548848
+    - 74.67288275829905
+    - 42.60797738530982
+    cop_dem_min_max_m:
+    - 2267.68310546875
+    - 4875.306640625
+    rgi7_area_m2: 24425145
+    rgi7_coverage_percent: 24.327736742084692
+    rgi7_source_counts:
+      2002/07/10: 26
+      1994/09/01: 11
+    cell_indices:
+      station:
+        index:
+        - 101
+        - 108
+        margin_m: 3044.71
+        cop_height_m: 3369.31
+      uchitel:
+        index:
+        - 90
+        - 174
+        margin_m: 2713.43
+        cop_height_m: 4529.92
+      svobodnaya_koreya:
+        index:
+        - 243
+        - 151
+        margin_m: 2701.24
+        cop_height_m: 4622.12
+      semenova:
+        index:
+        - 154
+        - 224
+        margin_m: 3273.51
+        cop_height_m: 4834.46
+      korona_1:
+        index:
+        - 196
+        - 206
+        margin_m: 3820.72
+        cop_height_m: 4730.09
+      korona_2:
+        index:
+        - 198
+        - 207
+        margin_m: 3798.67
+        cop_height_m: 4724.67
+      korona_3:
+        index:
+        - 201
+        - 209
+        margin_m: 3737.54
+        cop_height_m: 4788.36
+      korona_4:
+        index:
+        - 203
+        - 210
+        margin_m: 3714.93
+        cop_height_m: 4826.83
+      korona_6:
+        index:
+        - 214
+        - 223
+        margin_m: 3319.99
+        cop_height_m: 4656.25

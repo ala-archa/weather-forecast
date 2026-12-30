@@ -1,0 +1,865 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ala-Archa Sync",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://edge.test:9443/sync/v1"
+    }
+  ],
+  "paths": {
+    "/status": {
+      "get": {
+        "summary": "Активная и ожидающая версии, 0 означает отсутствие.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/observations": {
+      "get": {
+        "summary": "Наблюдения после курсора и последние кадры.",
+        "parameters": [
+          {
+            "name": "after",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "epoch",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+            },
+            "required": false,
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/observations/ack": {
+      "post": {
+        "summary": "Подтвердить устойчивую запись.",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ack"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/frames/{sha256}": {
+      "get": {
+        "summary": "Получить разрешённый кадр по идентификатору.",
+        "parameters": [
+          {
+            "name": "sha256",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}": {
+      "put": {
+        "summary": "Зарегистрировать манифест или продолжить.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Missing"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Manifest"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Получить недостающие блоки.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Missing"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}/objects/{object}/blocks/{block}": {
+      "put": {
+        "summary": "Записать блок с нумерацией от нуля.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "object",
+            "schema": {
+              "type": "string",
+              "pattern": "^(static|h0[0-8][0-9])$"
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "block",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "X-Block-SHA256",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true,
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}/commit": {
+      "post": {
+        "summary": "Проверить выпуск и переключить активную версию.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "OK"
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "manifest_sha256"
+                ],
+                "properties": {
+                  "manifest_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Manifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "kind",
+          "stream",
+          "seq",
+          "anchor",
+          "cutoff",
+          "generated",
+          "hours",
+          "grid",
+          "algorithm",
+          "terrain",
+          "sources",
+          "objects"
+        ],
+        "properties": {
+          "schema": {
+            "const": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "synthetic",
+              "operational",
+              "shadow"
+            ]
+          },
+          "stream": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "anchor": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "cutoff": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "generated": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "hours": {
+            "type": "integer",
+            "minimum": 72,
+            "maximum": 84
+          },
+          "grid": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "epsg",
+              "west",
+              "north",
+              "size",
+              "cols",
+              "rows"
+            ],
+            "properties": {
+              "epsg": {
+                "const": 32643
+              },
+              "west": {
+                "type": "integer",
+                "minimum": 100000,
+                "maximum": 900000
+              },
+              "north": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000000
+              },
+              "size": {
+                "const": 30
+              },
+              "cols": {
+                "const": 167
+              },
+              "rows": {
+                "const": 167
+              }
+            }
+          },
+          "algorithm": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "terrain": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "init",
+                "ready"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                },
+                "init": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                },
+                "ready": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 80
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "bytes",
+                "raw_bytes",
+                "sha256"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(static|h0[0-8][0-9])$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1100000
+                },
+                "raw_bytes": {
+                  "type": "integer",
+                  "enum": [
+                    111556,
+                    1004004
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            },
+            "minItems": 73,
+            "maxItems": 85
+          }
+        }
+      },
+      "Missing": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "seq",
+          "manifest_sha256",
+          "missing"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "blocks"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(static|h0[0-8][0-9])$"
+                },
+                "blocks": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4
+                  },
+                  "minItems": 1,
+                  "maxItems": 5
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 85
+          }
+        }
+      },
+      "Page": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "epoch",
+          "oldest",
+          "next_after",
+          "samples",
+          "frames"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "oldest": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "next_after": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "source",
+                "key",
+                "unit",
+                "observed_at",
+                "received_at",
+                "value",
+                "qc"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "source": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                },
+                "key": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                },
+                "unit": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                },
+                "observed_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                },
+                "received_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                },
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "qc": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "suspect",
+                    "invalid",
+                    "missing",
+                    "clock_unknown"
+                  ]
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 256
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "observed_at",
+                "bytes"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "observed_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2097152
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 16
+          }
+        }
+      },
+      "SyncStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stream",
+          "high_water",
+          "active",
+          "pending",
+          "free_bytes",
+          "clock_ok"
+        ],
+        "properties": {
+          "stream": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "high_water": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "free_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "clock_ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Ack": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "epoch",
+          "through"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "through": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "valley": {
+        "type": "mutualTLS"
+      }
+    }
+  },
+  "security": [
+    {
+      "valley": []
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "results": {
+    "A": {
+      "status": 200,
+      "frames": [
+        {
+          "schema": {
+            "refId": "A",
+            "fields": [
+              {
+                "name": "Time",
+                "type": "time"
+              },
+              {
+                "name": "data_Temperature",
+                "type": "number",
+                "labels": {
+                  "topic": "KG/adygene/brndsn/d/ws1/helix",
+                  "host": "heidi"
+                }
+              }
+            ]
+          },
+          "data": {
+            "values": [
+              [
+                1798502400000,
+                1798502400250,
+                1798503000000,
+                1798503600000
+              ],
+              [
+                -10.5,
+                -10.5,
+                -10.5,
+                -10.6
+              ]
+            ],
+            "nanos": [
+              [
+                111,
+                233,
+                345,
+                445
+              ],
+              null
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

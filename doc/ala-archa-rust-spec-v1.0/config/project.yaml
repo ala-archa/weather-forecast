@@ -1,0 +1,42 @@
+version: 1
+timezone: Asia/Bishkek
+area:
+  id: compact
+  pixel_m: 30
+  crs: EPSG:32643
+  vertical: EGM2008
+  west: 460551
+  north: 4709805
+  cols: 167
+  rows: 167
+  halo_cells: 167
+  terrain: hma8_mos_v1
+  ice: rgi7
+station:
+  id: hut
+  lat: 42.53494
+  lon: 74.528937
+  elevation_m: 3370
+  correction_temperature: false
+  use_rh: false
+  use_lux: false
+  use_camera_features: false
+clock:
+  issue_every_min: 60
+  publish_hours: 72
+  reserve_hours: 12
+  fetch_lead_h: 96
+  aging_after_h: 3
+  stale_after_h: 6
+  clock_error_s: 120
+forecast:
+  algorithm: baseline-1
+  primary_families: [gfs, icon, ifs]
+  ensembles: [ifs_ens025, gefs025]
+  shadow: [aifs025]
+  threshold_wet_mm: 0.1
+  threshold_gust_ms: 15
+  max_init_age_h: 24
+  ensemble_min_fraction: 1.0
+  ice_correction: false
+  deploy_learning: false

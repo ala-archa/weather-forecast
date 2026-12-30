@@ -1,0 +1,38 @@
+1:0:d=2026122900:VIS:surface:69 hour fcst:ENS=low-res ctl
+2:354104:d=2026122900:GUST:surface:69 hour fcst:ENS=low-res ctl
+3:892598:d=2026122900:MSLET:mean sea level:69 hour fcst:ENS=low-res ctl
+4:1748718:d=2026122900:PRES:surface:69 hour fcst:ENS=low-res ctl
+5:2489896:d=2026122900:TSOIL:0-0.1 m below ground:69 hour fcst:ENS=low-res ctl
+6:2999881:d=2026122900:SOILW:0-0.1 m below ground:69 hour fcst:ENS=low-res ctl
+7:3356176:d=2026122900:WEASD:surface:69 hour fcst:ENS=low-res ctl
+8:3639074:d=2026122900:SNOD:surface:69 hour fcst:ENS=low-res ctl
+9:3910843:d=2026122900:ICETK:surface:69 hour fcst:ENS=low-res ctl
+10:4001990:d=2026122900:TMP:2 m above ground:69 hour fcst:ENS=low-res ctl
+11:4749766:d=2026122900:DPT:2 m above ground:69 hour fcst:ENS=low-res ctl
+12:5518195:d=2026122900:RH:2 m above ground:69 hour fcst:ENS=low-res ctl
+13:6177060:d=2026122900:TMAX:2 m above ground:66-69 hour max fcst:ENS=low-res ctl
+14:6912285:d=2026122900:TMIN:2 m above ground:66-69 hour min fcst:ENS=low-res ctl
+15:7653600:d=2026122900:UGRD:10 m above ground:69 hour fcst:ENS=low-res ctl
+16:8484351:d=2026122900:VGRD:10 m above ground:69 hour fcst:ENS=low-res ctl
+17:9298533:d=2026122900:CPOFP:surface:69 hour fcst:ENS=low-res ctl
+18:9890340:d=2026122900:APCP:surface:66-69 hour acc fcst:ENS=low-res ctl
+19:10121382:d=2026122900:CSNOW:surface:66-69 hour ave fcst:ENS=low-res ctl
+20:10152079:d=2026122900:CICEP:surface:66-69 hour ave fcst:ENS=low-res ctl
+21:10152778:d=2026122900:CFRZR:surface:66-69 hour ave fcst:ENS=low-res ctl
+22:10153543:d=2026122900:CRAIN:surface:66-69 hour ave fcst:ENS=low-res ctl
+23:10239555:d=2026122900:LHTFL:surface:66-69 hour ave fcst:ENS=low-res ctl
+24:10724295:d=2026122900:SHTFL:surface:66-69 hour ave fcst:ENS=low-res ctl
+25:11490799:d=2026122900:CAPE:surface:69 hour fcst:ENS=low-res ctl
+26:11942440:d=2026122900:CIN:surface:69 hour fcst:ENS=low-res ctl
+27:12446125:d=2026122900:PWAT:entire atmosphere (considered as a single layer):69 hour fcst:ENS=low-res ctl
+28:12896695:d=2026122900:TCDC:entire atmosphere:66-69 hour ave fcst:ENS=low-res ctl
+29:13447439:d=2026122900:HGT:cloud ceiling:69 hour fcst:ENS=low-res ctl
+30:14437984:d=2026122900:DSWRF:surface:66-69 hour ave fcst:ENS=low-res ctl
+31:15219556:d=2026122900:DLWRF:surface:66-69 hour ave fcst:ENS=low-res ctl
+32:15728944:d=2026122900:USWRF:surface:66-69 hour ave fcst:ENS=low-res ctl
+33:16381102:d=2026122900:ULWRF:surface:66-69 hour ave fcst:ENS=low-res ctl
+34:16757558:d=2026122900:ULWRF:top of atmosphere:66-69 hour ave fcst:ENS=low-res ctl
+35:17229361:d=2026122900:HLCY:3000-0 m above ground:69 hour fcst:ENS=low-res ctl
+36:17832903:d=2026122900:CAPE:180-0 mb above ground:69 hour fcst:ENS=low-res ctl
+37:18280492:d=2026122900:CIN:180-0 mb above ground:69 hour fcst:ENS=low-res ctl
+38:18777331:d=2026122900:PRMSL:mean sea level:69 hour fcst:ENS=low-res ctl

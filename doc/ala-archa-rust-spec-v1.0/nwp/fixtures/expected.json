@@ -1,0 +1,369 @@
+[
+  {
+    "file": "gfs071.grib2",
+    "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261229/00/atmos/gfs.t00z.pgrb2.0p25.f071",
+    "offset": 422181917,
+    "length": 344027,
+    "sha256": "f96334e7d34d4f4616bc1b07aafb92bf21a36f9963f9357597c74e6bc64e9362",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "tp",
+      "units": "kg m**-2",
+      "typeOfLevel": "surface",
+      "level": 0,
+      "stepType": "accum",
+      "startStep": 66,
+      "endStep": 71,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": null,
+      "uuidOfHGrid": null,
+      "packingError": null
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 273899
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 273898
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 272459
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 272458
+      }
+    ],
+    "wet_test_node": {
+      "index": 272465,
+      "lat": 42.75,
+      "lon": 76.25,
+      "value": 0.9375
+    }
+  },
+  {
+    "file": "gfs072.grib2",
+    "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261229/00/atmos/gfs.t00z.pgrb2.0p25.f072",
+    "offset": 422227536,
+    "length": 360119,
+    "sha256": "763c8dcdfb57d0ae08d26f43d02a5abb2954376860b0f015f5cabf2efa31ed9d",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "tp",
+      "units": "kg m**-2",
+      "typeOfLevel": "surface",
+      "level": 0,
+      "stepType": "accum",
+      "startStep": 66,
+      "endStep": 72,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": null,
+      "uuidOfHGrid": null,
+      "packingError": null
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 273899
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 273898
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 272459
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 272458
+      }
+    ],
+    "wet_test_node": {
+      "index": 272465,
+      "lat": 42.75,
+      "lon": 76.25,
+      "value": 1.25
+    }
+  },
+  {
+    "file": "gefs069.grib2",
+    "url": "https://noaa-gefs-pds.s3.amazonaws.com/gefs.20261229/00/atmos/pgrb2sp25/gec00.t00z.pgrb2s.0p25.f069",
+    "offset": 9890340,
+    "length": 231042,
+    "sha256": "a2aba5bb1f6f2ff652f7233dc146ba0ed3d2aa95e034a452f8bf52232bc9940c",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "tp",
+      "units": "kg m**-2",
+      "typeOfLevel": "surface",
+      "level": 0,
+      "stepType": "accum",
+      "startStep": 66,
+      "endStep": 69,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": 0,
+      "uuidOfHGrid": null,
+      "packingError": null
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 273899
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 273898
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 272459
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 272458
+      }
+    ],
+    "wet_test_node": {
+      "index": 312784,
+      "lat": 35.75,
+      "lon": 76.0,
+      "value": 0.30000000000000004
+    }
+  },
+  {
+    "file": "gefs072.grib2",
+    "url": "https://noaa-gefs-pds.s3.amazonaws.com/gefs.20261229/00/atmos/pgrb2sp25/gec00.t00z.pgrb2s.0p25.f072",
+    "offset": 9870167,
+    "length": 274694,
+    "sha256": "840a891e1d077147037b4df5cc31dd273d7ac30db5aa8e21daa9ab73cd3d49a5",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "tp",
+      "units": "kg m**-2",
+      "typeOfLevel": "surface",
+      "level": 0,
+      "stepType": "accum",
+      "startStep": 66,
+      "endStep": 72,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": 0,
+      "uuidOfHGrid": null,
+      "packingError": null
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 273899
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 273898
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 0.0,
+        "index": 272459
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 0.0,
+        "index": 272458
+      }
+    ],
+    "wet_test_node": {
+      "index": 312784,
+      "lat": 35.75,
+      "lon": 76.0,
+      "value": 0.6000000000000001
+    }
+  },
+  {
+    "file": "ifs072.grib2",
+    "url": "https://data.ecmwf.int/forecasts/20261229/00z/ifs/0p25/oper/20261229000000-72h-oper-fc.grib2",
+    "offset": 46720171,
+    "length": 283713,
+    "sha256": "ef8cdec184f7b41b705ffa3e352ebda6e32d064fb0ce7d76d0163adb79cf1f0d",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "t",
+      "units": "K",
+      "typeOfLevel": "isobaricInhPa",
+      "level": 600,
+      "stepType": "instant",
+      "startStep": 72,
+      "endStep": 72,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": null,
+      "uuidOfHGrid": null,
+      "packingError": 0.06250762939453125
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 256.02235412597656,
+        "index": 274619
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 256.02235412597656,
+        "index": 274618
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 256.02235412597656,
+        "index": 273179
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 256.14735412597656,
+        "index": 273178
+      }
+    ]
+  },
+  {
+    "file": "ifs_ens42_f072.grib2",
+    "url": "https://data.ecmwf.int/forecasts/20261229/00z/ifs/0p25/enfo/20261229000000-72h-enfo-ef.grib2",
+    "offset": 1238544950,
+    "length": 290078,
+    "sha256": "fd5b7c0d092b2f9876303a18112fb08a6f023d113cb7bb81192b37dd2dbdb17b",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "t",
+      "units": "K",
+      "typeOfLevel": "isobaricInhPa",
+      "level": 600,
+      "stepType": "instant",
+      "startStep": 72,
+      "endStep": 72,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": 42,
+      "uuidOfHGrid": null,
+      "packingError": 0.06250762939453125
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 256.26661682128906,
+        "index": 274619
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 256.01661682128906,
+        "index": 274618
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 256.39161682128906,
+        "index": 273179
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 256.39161682128906,
+        "index": 273178
+      }
+    ]
+  },
+  {
+    "file": "aifs072.grib2",
+    "url": "https://data.ecmwf.int/forecasts/20261229/00z/aifs-single/0p25/oper/20261229000000-72h-oper-fc.grib2",
+    "offset": 44365555,
+    "length": 214295,
+    "sha256": "a278d716878547a33f715234683be93376940a517befcec470063bc5685629c5",
+    "grib": {
+      "dataDate": 20261229,
+      "dataTime": 0,
+      "shortName": "t",
+      "units": "K",
+      "typeOfLevel": "isobaricInhPa",
+      "level": 600,
+      "stepType": "instant",
+      "startStep": 72,
+      "endStep": 72,
+      "gridType": "regular_ll",
+      "numberOfPoints": 1038240,
+      "perturbationNumber": null,
+      "uuidOfHGrid": null,
+      "packingError": 0.06250762939453125
+    },
+    "nodes": [
+      {
+        "lat": 42.5,
+        "lon": 74.75,
+        "value": 255.12677001953125,
+        "index": 274619
+      },
+      {
+        "lat": 42.5,
+        "lon": 74.5,
+        "value": 255.25177001953125,
+        "index": 274618
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.75,
+        "value": 255.12677001953125,
+        "index": 273179
+      },
+      {
+        "lat": 42.75,
+        "lon": 74.5,
+        "value": 255.25177001953125,
+        "index": 273178
+      }
+    ]
+  }
+]

@@ -1,0 +1,119 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "id": "0-417-0-38486-202610020300-0",
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          74.48273,
+          42.56501,
+          2142.0
+        ]
+      },
+      "properties": {
+        "name": "non_coordinate_pressure",
+        "phenomenonTime": "2026-10-02T03:00:00Z",
+        "reportTime": "2026-10-02T03:00:00Z",
+        "wigos_station_identifier": "0-417-0-38486",
+        "description": null,
+        "value": 793.6,
+        "units": "hPa",
+        "reportId": "0-417-0-38486-202610020300",
+        "id": "0-417-0-38486-202610020300-0"
+      }
+    },
+    {
+      "id": "0-417-0-38486-202610020300-2",
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          74.48273,
+          42.56501,
+          2142.0
+        ]
+      },
+      "properties": {
+        "name": "characteristic_of_pressure_tendency",
+        "phenomenonTime": "2026-10-02T03:00:00Z",
+        "reportTime": "2026-10-02T03:00:00Z",
+        "wigos_station_identifier": "0-417-0-38486",
+        "description": "INCREASING (STEADILY OR UNSTEADILY)",
+        "value": null,
+        "units": "CODE TABLE",
+        "reportId": "0-417-0-38486-202610020300",
+        "id": "0-417-0-38486-202610020300-2"
+      }
+    },
+    {
+      "id": "0-417-0-38486-202610020300-16",
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          74.48273,
+          42.56501
+        ]
+      },
+      "properties": {
+        "name": "wind_speed",
+        "phenomenonTime": "2026-10-02T02:50:00Z/2026-10-02T03:00:00Z",
+        "reportTime": "2026-10-02T03:00:00Z",
+        "wigos_station_identifier": "0-417-0-38486",
+        "description": null,
+        "value": 1.0,
+        "units": "m/s",
+        "reportId": "0-417-0-38486-202610020300",
+        "id": "0-417-0-38486-202610020300-16"
+      }
+    },
+    {
+      "id": "0-417-0-38486-202610020300-18",
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          74.48273,
+          42.56501
+        ]
+      },
+      "properties": {
+        "name": "total_precipitation_or_total_water_equivalent",
+        "phenomenonTime": "2026-10-01T15:00:00Z/2026-10-02T03:00:00Z",
+        "reportTime": "2026-10-02T03:00:00Z",
+        "wigos_station_identifier": "0-417-0-38486",
+        "description": null,
+        "value": 9.0,
+        "units": "kg m-2",
+        "reportId": "0-417-0-38486-202610020300",
+        "id": "0-417-0-38486-202610020300-18"
+      }
+    },
+    {
+      "id": "0-417-0-38486-202612220600-8",
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          74.48273,
+          42.56501
+        ]
+      },
+      "properties": {
+        "name": "total_snow_depth",
+        "phenomenonTime": "2026-12-22T06:00:00Z",
+        "reportTime": "2026-12-22T06:00:00Z",
+        "wigos_station_identifier": "0-417-0-38486",
+        "description": null,
+        "value": 3.92,
+        "units": "m",
+        "reportId": "0-417-0-38486-202612220600",
+        "id": "0-417-0-38486-202612220600-8"
+      }
+    }
+  ],
+  "numberMatched": 5,
+  "numberReturned": 5
+}

@@ -1,0 +1,187 @@
+# Справочник для написания и тестирования адаптеров. Не заменяет конфигурацию развёртывания.
+schema_version: 1
+audit_date_utc: "2026-12-30"
+time_zone: UTC
+# Роль задаёт предел использования поля на старте. Разрешение на обучение отдельное.
+roles:
+  candidate: "После проверки единиц и качества допускается в испытание поправки с контрольной группой."
+  conditional: "Нужно отдельное подтверждение метаданных или устойчивости."
+  diagnostic: "Вне вычисления прогноза, его оценки и обучающих меток."
+  blocked: "Явный запрет использования в расчёте до ручной проверки."
+  reference: "Чтение для контроля и сравнения в месте наблюдения."
+  archive: "Только исследование истории и отложенная проверка."
+defaults:
+  unknown_field: diagnostic
+  missing_value: null
+  access_secrets_in_catalog: false
+  # Стартовые диагностические пределы, не физические константы.
+  flag_outside:
+    temperature_c: [-70, 55]
+    relative_humidity_pct: [0, 100]
+    station_pressure_hpa: [450, 1100]
+    wind_speed_ms: [0, 90]
+    gust_ms: [0, 120]
+    wind_from_deg: [0, 360]
+    snow_depth_m: [0, 15]
+    visibility_m: [0, 1000000]
+    cloud_cover_pct: [0, 100]
+  jump_checks:
+    temp_abs_gt_c: 10
+    temp_max_interval_min: 60
+    snow_depth_abs_gt_m: 1
+    snow_depth_max_interval_min: 1440
+    dewpoint_above_temperature_gt_c: 1
+sources:
+  hut:
+    runs_on: rpi
+    base_url: null
+    endpoint: /api/v1/query
+    docs: https://prometheus.io/docs/prometheus/latest/querying/api/
+    method: GET
+    example_params: {query: 'bsbmp_temp_celsius[15m]', time: '2026-12-29T01:00:00Z'}
+    cadence_policy: infer_from_samples
+    # Подтверждённая высота площадки. Высота установки самого прибора над грунтом неизвестна.
+    sensor_site_m: 3370
+    sensor_height_agl_m: null
+    fields:
+      bsbmp_temp_celsius: {name: temperature_c, role: candidate, unit: degC}
+      bsbmp_pressure_pascal: {name: station_pressure_hpa, role: candidate, unit: Pa, scale: 0.01, priority: 1}
+      bsbmp_pressure_mmhg: {name: station_pressure_hpa, role: candidate, unit: mmHg, scale: 1.33322387415, priority: 2}
+      bsbmp_humidity_percent: {name: relative_humidity_pct, role: conditional, unit: "%", check: saturation}
+      bsbmp_altitude_meters: {name: derived_altitude_m, role: blocked}
+      veml7700_lux: {name: illuminance_lux, role: diagnostic}
+      veml7700_white: {name: white_channel, role: diagnostic}
+    rules: [verify_clock, allowlisted_labels, pressure_single_vote, flag_gaps]
+  webcam:
+    runs_on: rpi
+    snapshot_url: null
+    method: GET
+    expected_interval_s: 300
+    image_retention_default: latest_local_only
+    upload_images_default: false
+    role: diagnostic
+    derived_prefix: webcam_weather_
+    derived_role: blocked
+    fields: [captured_at, fetched_at, width, height, content_hash, capture_time_known, status]
+    rules: [verify_capture_time, size_limit, reject_invalid_image, detect_duplicate_frame, remove_metadata_before_sharing]
+  isoc:
+    runs_on: server
+    evidence: [isoc-kg-stations.csv, isoc-audit.zip]
+    station_join_field: station
+    dashboard: https://dashboard.isoc.kg/d/rum1F-uVz3/meteo-dashboard?orgId=3
+    endpoint: https://dashboard.isoc.kg/api/ds/query
+    method: POST
+    headers: {X-Grafana-Org-Id: "3", Content-Type: application/json}
+    datasource: {type: influxdb, uid: nOqid-XVk}
+    bucket: iot_all-KG
+    measurement: mqtt_consumer
+    raw_time: unix_ms_and_sub_ms_ns
+    allowed_streams: isoc-audit.zip/streams.csv
+    dedup_identical_within_ns: 1000000000
+    metadata:
+      approximate_sensor_height_agl_m: 2
+      verified_by_instrument: false
+    fields:
+      data_Temperature: {name: temperature_c, assumed_unit: degC, role: candidate}
+      data_Pressure: {name: station_pressure_hpa, assumed_unit: Pa, scale: 0.01, role: candidate}
+      data_Humidity: {name: relative_humidity_pct, assumed_unit: "%", role: conditional}
+      data_Dir_ave: {name: wind_from_deg, assumed_unit: deg, role: conditional}
+      data_Wind_ave: {name: wind_speed_ms, assumed_unit: m/s, role: conditional}
+      data_Wind_3sgust: {name: gust_ms, assumed_unit: m/s, role: conditional}
+      data_WindDirection: {name: wind_from_deg, assumed_unit: deg, role: conditional}
+      data_WindSpeed: {name: wind_speed_ms, assumed_unit: m/s, role: conditional}
+      air_temperature_c: {name: temperature_c, role: conditional}
+      air_humidity_pct: {name: relative_humidity_pct, role: conditional}
+      barometric_pressure_pa: {name: station_pressure_hpa, scale: 0.01, role: conditional}
+      data_Rain: {name: rain_raw, role: blocked}
+      data_RainIntensity: {name: rain_intensity_raw, role: blocked}
+      data_Irradiation: {name: irradiation_raw, role: diagnostic}
+      data_Light: {name: light_raw, role: diagnostic}
+      data_LightIntensity: {name: light_intensity_raw, role: diagnostic}
+      uv_index: {name: uv_index, role: diagnostic}
+    preferred_nearby_streams:
+      - {station: Golubin, temp_topic: KG/golubina/brndsn/d/ws1/helix, wind_topic: KG/golubina/brndsn/d/ws1/wind, typical_min: 10}
+      - {station: Adygene, temp_topic: KG/adygene/brndsn/d/ws1/helix, wind_topic: KG/adygene/brndsn/d/ws1/wind, typical_min: 10}
+      - {station: Big Ala-Archa, temp_topic: KG/bigalaarcha/sdstd/d/ws/s1000, typical_min: 30}
+      - {station: Baitik, temp_topic: KG/baitik/brndsn/d/ws1/helix, wind_topic: KG/baitik/brndsn/d/ws1/wind, typical_min: 10}
+      - {station: Tatyr, temp_topic: KG/tatyr/brndsn/d/ws1/helix, typical_min: 10}
+    exclusions:
+      - {topic: KG/golubina/sdstd/d/ws1/8in1, fields: [air_temperature_c, air_humidity_pct, barometric_pressure_pa], reason: constant_in_audit}
+      - {stations: [Big Ala-Archa, Tatyr, Choktal], fields: [data_Wind_ave, data_WindSpeed], reason: zero_in_audit}
+    rules: [keep_host_and_topic, keep_raw_rows, dedup_same_series, verify_units_per_device_epoch, verify_sensor_height]
+  wis2:
+    runs_on: server
+    evidence: [wis2-kg-audit.zip]
+    agency: "Кыргызгидромет"
+    docs: https://wis2box.meteo.kg/oapi/collections?f=html
+    stations: https://wis2box.meteo.kg/oapi/collections/stations/items?f=json&limit=100
+    endpoint: https://wis2box.meteo.kg/oapi/collections/urn:wmo:md:kg-kyrgyzhydromet:core.surface-based-observations.synop/items
+    notifications: https://wis2box.meteo.kg/oapi/collections/messages/items
+    method: GET
+    example_params: {f: json, wigos_station_identifier: "0-417-0-38486", datetime: "2026-10-02T03:00:00Z/2026-10-02T03:01:00Z", limit: 5000}
+    priority_wigos: ["0-417-0-38486", "0-417-0-38355", "0-20000-0-38353", "0-417-0-38359"]
+    metadata_review: ["0-417-0-36914", "0-417-0-38358"]
+    fields:
+      air_temperature: {name: temperature_c, unit: Celsius, role: candidate}
+      dewpoint_temperature: {name: dewpoint_c, unit: Celsius, role: conditional}
+      relative_humidity: {name: relative_humidity_pct, unit: "%", role: candidate}
+      non_coordinate_pressure: {name: station_pressure_hpa, unit: hPa, role: candidate}
+      pressure_reduced_to_mean_sea_level: {name: sea_level_pressure_hpa, unit: hPa, role: reference}
+      3hour_pressure_change: {name: pressure_change_3h_hpa, unit: hPa, role: conditional}
+      total_precipitation_or_total_water_equivalent: {name: precipitation_mm, unit: "kg m-2", require_interval: true, role: reference}
+      total_snow_depth: {name: snow_depth_m, unit: m, role: conditional}
+      wind_speed: {name: wind_speed_ms, unit: m/s, require_interval: true, role: reference}
+      wind_direction: {name: wind_from_deg, unit: deg, require_interval: true, role: reference}
+      maximum_wind_gust_speed: {name: gust_ms, unit: m/s, require_interval: true, role: conditional}
+      horizontal_visibility: {name: visibility_m, unit: m, role: reference}
+      cloud_cover_total: {name: cloud_cover_pct, unit: "%", role: reference}
+      height_of_base_of_cloud: {name: cloud_base_raw_m, unit: m, role: conditional}
+      present_weather: {name: present_weather_description, unit: CODE TABLE, role: conditional}
+    rules: [check_feature_count, keep_feature_id, preserve_code_description, preserve_layers, require_phenomenon_interval_for_amount]
+  meteosat_iodc:
+    runs_on: server
+    evidence: [ala-archa-satellites.zip]
+    endpoint: https://api.eumetsat.int/data/search-products/2.0.0/os
+    method: GET
+    example_params: {format: json, pi: "EO:EUM:DAT:MSG:CLM-IODC", c: 1}
+    collections: ["EO:EUM:DAT:MSG:HRSEVIRI-IODC", "EO:EUM:DAT:MSG:CLM-IODC", "EO:EUM:DAT:MSG:CTH-IODC"]
+    nominal_step_min: 15
+    numeric_download: check_account_and_terms
+    role: conditional
+    preview: https://view.eumetsat.int/geoserver/wms?service=WMS&request=GetCapabilities
+    preview_role: diagnostic
+    fields: [thermal_ir_108, cloud_mask, cloud_top_height]
+    rules: [check_actual_scan_time, parallax, mask_fill, distinguish_cloud_top_and_base]
+  viirs:
+    runs_on: server
+    evidence: [ala-archa-satellites.zip]
+    docs: https://registry.opendata.aws/noaa-jpss/
+    endpoint_template: "https://noaa-nesdis-{n20_or_n21}-pds.s3.amazonaws.com/"
+    method: GET
+    example_params: {list-type: 2, prefix: "VIIRS-JRR-CloudMask/2026/12/30/"}
+    products: [VIIRS-JRR-CloudMask, VIIRS-JRR-CloudHeight, VIIRS-JRR-CloudBase, VIIRS-JRR-CloudPhase, JPSSRR_SnowCover]
+    fields: [CloudMask, CldTopHght, CldBaseHght, CldTopHght_Adj, CloudPhase, SnowMask, SnowFraction]
+    role: conditional
+    rules: [geolocate_pixels, read_quality_flags, mask_fill, check_units, reject_incompatible_version]
+  sentinel2:
+    runs_on: server
+    evidence: [ala-archa-satellites.zip]
+    endpoint: https://earth-search.aws.element84.com/v1/search
+    method: GET
+    example_params: {collections: sentinel-2-l2a, bbox: "74.49,42.50,74.57,42.57", limit: 10}
+    tile_at_reference: "43TDH"
+    fields: [scl]
+    native_pixel_m: 20
+    role: conditional
+    rules: [read_aoi_cog, mask_shadows_clouds_and_nodata, track_clear_fraction, track_scene_age, separate_snow_from_glacier_inventory]
+  imerg:
+    runs_on: server
+    evidence: [ala-archa-satellites.zip]
+    endpoint: https://cmr.earthdata.nasa.gov/search/granules.json
+    method: GET
+    example_params: {short_name: GPM_3IMERGHHE, sort_key: "-start_date", page_size: 10}
+    collections: [GPM_3IMERGHHE, GPM_3IMERGHHL, GPM_3IMERGHH]
+    numeric_download: earthdata_login
+    role: archive
+    fields: [precipitation, precipitationQualityIndex]
+    rules: [check_file_version, validate_rate_units, preserve_run, avoid_future_reprocessing]

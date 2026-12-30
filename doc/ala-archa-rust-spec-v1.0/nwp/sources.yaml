@@ -1,0 +1,109 @@
+# Таблица настройки адаптеров NWP, v1. Все времена UTC, GB десятичные.
+schema: nwp.v1
+center: {latitude: 42.53494, longitude: 74.528937}
+crop_wgs84: {west: 73, south: 41, east: 76, north: 44}
+budget:
+  window_seconds: 86400
+  nwp_bytes: 42000000000
+  nwp_bits_per_second: 32000000
+  reserve_for_index_and_retries_bytes: 2500000000
+  parallel_downloads: 6
+  parallel_decodes: 3
+  max_message_bytes: 32000000
+  min_free_bytes: 10000000000
+  max_attempts_per_object: 4
+  poll_after_miss_seconds: 900
+  bulk_archive_enabled: false
+provider_limits:
+  dwd: {in_flight: 2, starts_per_second: 1}
+  aws_noaa: {in_flight: 4, starts_per_second: 4}
+  ecmwf: {in_flight: 4, starts_per_second: 4}
+  open_meteo: {in_flight: 1, starts_per_second: 1, units_per_minute: 50, units_per_hour: 500, units_per_day: 2000}
+ecmwf_bases:
+  - https://data.ecmwf.int/forecasts/
+  - https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/
+sources:
+  - id: gfs025
+    provider: aws_noaa
+    adapter: noaa_grib
+    family: gfs
+    run_hours: [0, 6, 12, 18]
+    first_poll_minutes: 215
+    url: 'https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{D}/{H}/atmos/gfs.t{H}z.pgrb2.0p25.f{L3}'
+    surface_leads: [[0, 96, 1]]
+    surface: ['TMP:2 m above ground','DPT:2 m above ground','PRES:surface','UGRD:10 m above ground','VGRD:10 m above ground','GUST:surface','APCP:surface','VIS:surface','CAPE:surface','TCDC:entire atmosphere','DSWRF:surface']
+    static: ['HGT:surface']
+    pressure_leads: [[0, 96, 3]]
+    pressure_hpa: [750, 700, 650, 600, 550, 500, 450, 400]
+    pressure: [TMP, SPFH, HGT, UGRD, VGRD]
+  - id: icon13
+    provider: dwd
+    adapter: dwd_grib
+    family: icon
+    run_hours: [0, 6, 12, 18]
+    first_poll_minutes: 155
+    url: 'https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{VAR}/r/{ISO}/s/PT{L3}H00M.grib2'
+    manifest: https://opendata.dwd.de/weather/nwp/content.log.bz2
+    surface_leads: [[0, 78, 1], [81, 96, 3]]
+    surface: [T_2M, RELHUM_2M, PS, U_10M, V_10M, TOT_PREC, CLCT]
+    extra_leads: [[1, 96, 1]]
+    extra: [VMAX_10M]
+    static: [CLAT, CLON, HSURF]
+  - id: ifs025
+    provider: ecmwf
+    adapter: ecmwf_grib
+    family: ifs
+    run_hours: [0, 6, 12, 18]
+    first_poll_minutes: 360
+    path: '{D}/{H}z/ifs/0p25/oper/{D}{H}0000-{L}h-oper-fc.grib2'
+    surface_leads: [[0, 96, 3]]
+    surface: [2t, 2d, sp, 10u, 10v, 10fg, tp, tcc, lcc, ssrd, sf, mucape]
+    static: [z]
+    pressure_leads: [[0, 96, 3]]
+    pressure_hpa: [700, 600, 500, 400]
+    pressure: [gh, t, q, u, v]
+  - id: ifs_o1280
+    provider: open_meteo
+    adapter: single_run
+    family: ifs
+    run_hours: [0, 6, 12, 18]
+    first_poll_minutes: 335
+    url: https://single-runs-api.open-meteo.com/v1/forecast
+    models: ecmwf_ifs
+    surface_leads: [[0, 90, 1]]
+    surface: [temperature_2m, relative_humidity_2m, surface_pressure, wind_speed_10m, wind_direction_10m, wind_gusts_10m, precipitation, cloud_cover, shortwave_radiation, cape]
+    query: {timezone: UTC, elevation: 'nan', cell_selection: nearest, wind_speed_unit: ms, forecast_days: 5}
+    offsets_deg: [-0.125, 0, 0.125]
+  - id: gefs025
+    provider: aws_noaa
+    adapter: noaa_grib
+    family: gefs
+    run_hours: [0, 12]
+    first_poll_minutes: 240
+    url: 'https://noaa-gefs-pds.s3.amazonaws.com/gefs.{D}/{H}/atmos/pgrb2sp25/ge{MEM}.t{H}z.pgrb2s.0p25.f{L3}'
+    surface_leads: [[0, 96, 3]]
+    surface: ['TMP:2 m above ground','UGRD:10 m above ground','VGRD:10 m above ground','GUST:surface','APCP:surface']
+    members: {first: 0, last: 30}
+  - id: ifs_ens025
+    provider: ecmwf
+    adapter: ecmwf_grib
+    family: ifs
+    run_hours: [0, 12]
+    first_poll_minutes: 425
+    path: '{D}/{H}z/ifs/0p25/enfo/{D}{H}0000-{L}h-enfo-ef.grib2'
+    surface_leads: [[0, 96, 3]]
+    surface: [2t, 10u, 10v, 10fg, tp]
+    members: {first: 1, last: 50, control_source: ifs025}
+  - id: aifs025
+    provider: ecmwf
+    adapter: ecmwf_grib
+    family: aifs
+    run_hours: [0, 6, 12, 18]
+    first_poll_minutes: 295
+    path: '{D}/{H}z/aifs-single/0p25/oper/{D}{H}0000-{L}h-oper-fc.grib2'
+    surface_leads: [[0, 96, 6]]
+    surface: [2t, 2d, sp, 10u, 10v, tp, tcc, ssrd, sf]
+    static: [z]
+    pressure_leads: [[0, 96, 6]]
+    pressure_hpa: [700, 600, 500, 400]
+    pressure: [gh, t, q, u, v]

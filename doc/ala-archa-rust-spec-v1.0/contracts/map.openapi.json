@@ -1,0 +1,760 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ala-Archa Map",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/map/v1"
+    }
+  ],
+  "paths": {
+    "/status": {
+      "get": {
+        "summary": "Доступное окно и флаг свежести.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}": {
+      "get": {
+        "summary": "Манифест с геометрией и моментом начала.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Manifest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}/point": {
+      "get": {
+        "summary": "Временной ряд выбранной ячейки.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "col",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 166
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "row",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 166
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "first",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 83
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "count",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 72
+            },
+            "required": true,
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Point"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}/layers/{hour}/{field}": {
+      "get": {
+        "summary": "Одна плоскость i16 LE.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "hour",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 83
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "field",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "t2",
+                "u10",
+                "v10",
+                "gust",
+                "rh2",
+                "ps",
+                "precip",
+                "phase",
+                "snowline",
+                "freezing",
+                "cloud",
+                "p_wet",
+                "p_gust",
+                "chill",
+                "t_p10",
+                "t_p90",
+                "snow_state",
+                "flags"
+              ]
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releases/{seq}/static": {
+      "get": {
+        "summary": "Высота и доля ледника, две плоскости i16 LE.",
+        "parameters": [
+          {
+            "name": "seq",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Manifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "kind",
+          "stream",
+          "seq",
+          "anchor",
+          "cutoff",
+          "generated",
+          "hours",
+          "grid",
+          "algorithm",
+          "terrain",
+          "sources",
+          "objects"
+        ],
+        "properties": {
+          "schema": {
+            "const": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "synthetic",
+              "operational",
+              "shadow"
+            ]
+          },
+          "stream": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "anchor": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "cutoff": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "generated": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "hours": {
+            "type": "integer",
+            "minimum": 72,
+            "maximum": 84
+          },
+          "grid": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "epsg",
+              "west",
+              "north",
+              "size",
+              "cols",
+              "rows"
+            ],
+            "properties": {
+              "epsg": {
+                "const": 32643
+              },
+              "west": {
+                "type": "integer",
+                "minimum": 100000,
+                "maximum": 900000
+              },
+              "north": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000000
+              },
+              "size": {
+                "const": 30
+              },
+              "cols": {
+                "const": 167
+              },
+              "rows": {
+                "const": 167
+              }
+            }
+          },
+          "algorithm": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "terrain": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "init",
+                "ready"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                },
+                "init": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                },
+                "ready": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 80
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "bytes",
+                "raw_bytes",
+                "sha256"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(static|h0[0-8][0-9])$"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1100000
+                },
+                "raw_bytes": {
+                  "type": "integer",
+                  "enum": [
+                    111556,
+                    1004004
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              }
+            },
+            "minItems": 73,
+            "maxItems": 85
+          }
+        }
+      },
+      "Point": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "seq",
+          "col",
+          "row",
+          "z_m",
+          "ice_percent",
+          "series"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 166
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 166
+          },
+          "z_m": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ice_percent": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "start",
+                "t2",
+                "u10",
+                "v10",
+                "gust",
+                "rh2",
+                "ps",
+                "precip",
+                "phase",
+                "snowline",
+                "freezing",
+                "cloud",
+                "p_wet",
+                "p_gust",
+                "chill",
+                "t_p10",
+                "t_p90",
+                "snow_state",
+                "flags",
+                "wind_speed",
+                "wind_from_deg"
+              ],
+              "properties": {
+                "start": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "Z$"
+                },
+                "t2": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "u10": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "v10": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "gust": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "rh2": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "ps": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "precip": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "phase": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "snowline": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "freezing": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "cloud": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "p_wet": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "p_gust": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "chill": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "t_p10": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "t_p90": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "snow_state": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "flags": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "wind_speed": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "wind_from_deg": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 72
+          }
+        }
+      },
+      "PublicStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stream",
+          "state",
+          "seq",
+          "first_offset",
+          "usable_hours",
+          "now"
+        ],
+        "properties": {
+          "stream": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "empty",
+              "fresh",
+              "aging",
+              "stale",
+              "expired",
+              "clock_unknown"
+            ]
+          },
+          "seq": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 84
+          },
+          "usable_hours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 72
+          },
+          "now": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+version: 1
+mode: shadow
+stream: compact-shadow-v1
+root: /srv/ala
+threads: 20
+memory_mib: 43008
+network:
+  all_mbit_s: 40
+  nwp_mbit_s: 32
+  quota_bytes_24h: 50000000000
+  nwp_bytes_24h: 42000000000
+  earthdata_token_file: /run/credentials/ala/earthdata
+link:
+  url: https://edge.test:9443/sync/v1
+  client_cert: /run/credentials/ala/server.pem
+  client_key: /run/credentials/ala/server.key
+  ca: /etc/ala/sync-ca.pem
+  rate_bps: 800000
+  poll_seconds: 120
+  block_bytes: 262144
+  timeout_s: 30
+  max_backoff_s: 300
+  upload_frames: false

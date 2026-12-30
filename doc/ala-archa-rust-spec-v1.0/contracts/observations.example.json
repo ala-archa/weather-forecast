@@ -1,0 +1,18 @@
+{
+  "epoch": "demo-1",
+  "oldest": 1,
+  "next_after": 1,
+  "samples": [
+    {
+      "id": 1,
+      "source": "hut",
+      "key": "bsbmp_temp_celsius",
+      "unit": "degC",
+      "observed_at": "2025-12-31T23:57:00Z",
+      "received_at": "2025-12-31T23:58:00Z",
+      "value": -7.4,
+      "qc": "ok"
+    }
+  ],
+  "frames": []
+}

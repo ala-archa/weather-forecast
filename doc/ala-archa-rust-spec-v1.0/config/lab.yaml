@@ -1,0 +1,11 @@
+version: 1
+mode: synthetic
+stream: demo-compact-v1
+root: ./var/lab
+egress: deny
+clock_utc: "2026-01-01T00:02:00Z"
+terrain: ../geo/data/compact_dem.f32le
+ice: ../geo/data/compact_glacier.u8
+valley: {threads: 10, memory_mib: 16384}
+edge: {threads: 2, memory_mib: 512}
+link: {rate_bps: 800000, rtt_ms: 300, fail_after_blocks: 7}

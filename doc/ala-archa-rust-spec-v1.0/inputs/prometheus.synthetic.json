@@ -1,0 +1,112 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "matrix",
+    "result": [
+      {
+        "metric": {
+          "__name__": "bsbmp_temp_celsius",
+          "instance": "station.test:9100"
+        },
+        "values": [
+          [
+            1798502400,
+            "-13.2"
+          ],
+          [
+            1798502460,
+            "-13.2"
+          ],
+          [
+            1798502580,
+            "-13.3"
+          ],
+          [
+            1798502640,
+            "NaN"
+          ]
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "bsbmp_pressure_pascal",
+          "instance": "station.test:9100"
+        },
+        "values": [
+          [
+            1798502400,
+            "66950"
+          ],
+          [
+            1798502460,
+            "66960"
+          ]
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "bsbmp_pressure_mmhg",
+          "instance": "station.test:9100"
+        },
+        "values": [
+          [
+            1798502400,
+            "502.17"
+          ],
+          [
+            1798502460,
+            "502.24"
+          ],
+          [
+            1798502580,
+            "502.3"
+          ]
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "bsbmp_humidity_percent",
+          "instance": "station.test:9100"
+        },
+        "values": [
+          [
+            1798502400,
+            "100"
+          ],
+          [
+            1798502460,
+            "100"
+          ],
+          [
+            1798502580,
+            "100"
+          ]
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "veml7700_lux",
+          "instance": "station.test:9100"
+        },
+        "values": [
+          [
+            1798502400,
+            "0"
+          ]
+        ]
+      },
+      {
+        "metric": {
+          "__name__": "webcam_weather_fog",
+          "instance": "station.test:9100"
+        },
+        "values": [
+          [
+            1798502400,
+            "1"
+          ]
+        ]
+      }
+    ]
+  }
+}

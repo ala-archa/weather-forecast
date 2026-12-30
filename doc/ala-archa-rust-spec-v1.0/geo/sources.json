@@ -1,0 +1,32 @@
+{
+  "as_of": "2026-12-30",
+  "cmr": "https://cmr.earthdata.nasa.gov/search/granules.umm_json?collection_concept_id=C3249536691-NSIDC_CPRD&bounding_box=74.41,42.41,74.69,42.62",
+  "bbox_lonlat": [
+    74.41,
+    42.41,
+    74.69,
+    42.62
+  ],
+  "granules": [
+    {
+      "name": "HMA_DEM8m_MOS_20170716_tile-105.tif",
+      "concept": "G3254117780-NSIDC_CPRD",
+      "size": 160382483,
+      "sha256": "3c08cc3225e84d62fd9e7a2ebbb1f8bbeaf314b5eebfceb0a5f07ce6b7bc8e54",
+      "url": "https://data.nsidc.earthdatacloud.nasa.gov/nsidc-cumulus-prod-protected/HMA/HMA_DEM8m_MOS/1/2002/01/28/HMA_DEM8m_MOS_20170716_tile-105.tif"
+    },
+    {
+      "name": "HMA_DEM8m_MOS_20170716_tile-106.tif",
+      "concept": "G3254145261-NSIDC_CPRD",
+      "size": 304610903,
+      "sha256": "7468900220095e82f7d42364fc355f3152ce8876e911d44a59094341655b9721",
+      "url": "https://data.nsidc.earthdatacloud.nasa.gov/nsidc-cumulus-prod-protected/HMA/HMA_DEM8m_MOS/1/2002/01/28/HMA_DEM8m_MOS_20170716_tile-106.tif"
+    }
+  ],
+  "copernicus": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N42_00_E074_00_DEM/Copernicus_DSM_COG_10_N42_00_E074_00_DEM.tif",
+  "copernicus_source_sha256": "fe6aa937371e6ef1a2dd4d6df02be308ae46f8f845dbaf60a745d95987cf21e3",
+  "rgi7": "https://www.glims.org/geoserver/ows?service=WFS&version=1.0.0&request=GetFeature&typeName=GLIMS:RGI2000-v7.0-G-13_central_asia_epsg3857&outputFormat=application%2Fjson&srsName=EPSG:3857&bbox=74.41,42.41,74.69,42.62,EPSG:4326",
+  "osm": "https://api.openstreetmap.org/api/0.6/map.json?bbox=74.49,42.46,74.62,42.57",
+  "egm08": "https://cdn.proj.org/us_nga_egm08_25.tif",
+  "egm08_source_sha256": "4191d471eefebf24091b56dbc604353cb3b8cf8cc70e448bb9ae56a272bef17a"
+}
