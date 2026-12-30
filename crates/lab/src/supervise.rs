@@ -11,9 +11,9 @@ use ala::config::{EDGE_ADDRESS, EDGE_HOST, VALLEY_ADDRESS};
 use ala::node::{READY, log};
 use ala::store::{FileLock, LockError};
 
-use crate::Outcome;
 use crate::stand::{Stand, wait_ready};
 use crate::tools::{self, HIDDEN_DIRS};
+use lab::Outcome;
 
 const NODE_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(1);

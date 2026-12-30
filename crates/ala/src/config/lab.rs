@@ -54,6 +54,16 @@ impl LabSettings {
         self.root.join("logs")
     }
 
+    /// Synthetic data that the nodes receive.
+    pub fn inputs_dir(&self) -> PathBuf {
+        self.root.join("inputs")
+    }
+
+    /// Real samples that check decoders and never reach a forecast.
+    pub fn fixtures_dir(&self) -> PathBuf {
+        self.root.join("fixtures")
+    }
+
     pub fn clock_file(&self) -> PathBuf {
         self.root.join("clock.json")
     }

@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::Outcome;
+use lab::Outcome;
 
 /// Directories hidden inside of the stand: sockets of host services live there.
 pub const HIDDEN_DIRS: [&str; 2] = ["/run", "/var/run"];

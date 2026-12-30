@@ -1,5 +1,6 @@
 //! Isolated test stand that runs the real nodes without access to any network.
 
+mod demo;
 mod prepare;
 mod probe;
 mod stand;
@@ -11,12 +12,13 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 
-/// Any failure of the stand ends in a message for the developer.
-type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+use lab::Outcome;
+use lab::fixtures;
 
 const USAGE_ERROR: u8 = 2;
 const USAGE: &str = "\
-Usage: lab prepare <config-dir> <make-test-pki.sh>
+Usage: lab prepare <config-dir> <spec-dir>
+       lab fixtures <config-dir>
        lab up <config-dir>
        lab status <config-dir>
        lab advance <config-dir> <seconds>
@@ -40,7 +42,8 @@ fn main() -> ExitCode {
 fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
     let (command, rest) = args.split_first()?;
     Some(match (command.to_str()?, rest) {
-        ("prepare", [config, script]) => prepare::prepare(Path::new(config), Path::new(script)),
+        ("prepare", [config, spec]) => prepare::prepare(Path::new(config), Path::new(spec)),
+        ("fixtures", [config]) => stand::check_fixtures(Path::new(config)),
         ("up", [config]) => stand::up(Path::new(config)),
         ("status", [config]) => stand::status(Path::new(config)),
         ("advance", [config, seconds]) => {
@@ -48,6 +51,7 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         }
         ("down", [config]) => stand::down(Path::new(config)),
         // Internal commands, started inside of the isolated namespaces.
+        ("check-fixtures", [dir]) => fixtures::check(Path::new(dir)),
         ("supervise", [config]) => supervise::supervise(Path::new(config)),
         ("probe", [peer, forbidden @ ..]) => {
             let forbidden: Option<Vec<SocketAddr>> = forbidden

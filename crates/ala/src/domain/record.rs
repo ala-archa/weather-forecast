@@ -59,11 +59,30 @@ impl fmt::Display for RecordKey {
 
 serde_as_text!(SourceId, RecordKey);
 
+/// Where a record comes from. Set by the adapter, never read from its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Prepared for the test stand.
+    Demo,
+    /// Received from a real source.
+    Live,
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Demo => "demo",
+            Self::Live => "live",
+        })
+    }
+}
+
 /// Description of received data, the bytes themselves are stored separately.
 ///
 /// There is deliberately no arrival time: only the ledger may assign it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
+    pub origin: Origin,
     pub source: SourceId,
     pub key: RecordKey,
     /// End of the measurement, absent for model runs.
@@ -74,12 +93,14 @@ pub struct Record {
 
 impl Record {
     pub fn describe(
+        origin: Origin,
         source: SourceId,
         key: RecordKey,
         observed_at: Option<UtcSecond>,
         content: &[u8],
     ) -> Self {
         Self {
+            origin,
             source,
             key,
             observed_at,

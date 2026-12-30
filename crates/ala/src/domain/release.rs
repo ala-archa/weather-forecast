@@ -1,20 +1,31 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::Origin;
 use super::text::is_name;
 
 const STREAM_ID_MAX_LEN: usize = 80;
 
 /// Purpose of a release stream. Data of different modes must never mix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Synthetic,
     Shadow,
     Operational,
+}
+
+impl Mode {
+    /// Invented data belong to the test stand only, and it uses nothing else.
+    pub fn accepts(self, origin: Origin) -> bool {
+        match self {
+            Self::Synthetic => origin == Origin::Demo,
+            Self::Shadow | Self::Operational => origin == Origin::Live,
+        }
+    }
 }
 
 impl fmt::Display for Mode {

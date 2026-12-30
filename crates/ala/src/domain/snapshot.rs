@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::{RecordKey, Sha256Digest, SourceId, UtcHour, UtcSecond};
+use super::{Mode, RecordKey, Sha256Digest, SourceId, UtcHour, UtcSecond};
 
-pub const SNAPSHOT_SCHEMA: u32 = 1;
+pub const SNAPSHOT_SCHEMA: u32 = 2;
 
 /// Exact inputs of one calculation.
 ///
@@ -25,6 +25,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotContext {
+    pub mode: Mode,
     pub algorithm: String,
     pub terrain: String,
     pub ice: String,

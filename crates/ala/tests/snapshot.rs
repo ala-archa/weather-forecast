@@ -8,7 +8,9 @@ use std::path::Path;
 
 use ala::clock::{ClockError, ClockGuard, ManualClock};
 use ala::config::load_valley;
-use ala::domain::{Exclusion, Record, Sha256Digest, Snapshot, SnapshotContext, UtcHour, UtcSecond};
+use ala::domain::{
+    Exclusion, Mode, Origin, Record, Sha256Digest, Snapshot, SnapshotContext, UtcHour, UtcSecond,
+};
 use ala::store::{Admission, Ledger, LedgerError, SnapshotStore, StoreError};
 use common::fresh_dir;
 
@@ -25,6 +27,7 @@ fn hour(text: &str) -> UtcHour {
 
 fn context() -> SnapshotContext {
     SnapshotContext {
+        mode: Mode::Synthetic,
         algorithm: "baseline-1".to_owned(),
         terrain: "hma8_mos_v1".to_owned(),
         ice: "rgi7".to_owned(),
@@ -37,6 +40,7 @@ fn context() -> SnapshotContext {
 
 fn record(key: &str, observed_at: Option<&str>, content: &str) -> Record {
     Record::describe(
+        Origin::Demo,
         "hut".parse().unwrap(),
         key.parse().unwrap(),
         observed_at.map(at),
@@ -80,11 +84,11 @@ const EVENTS: &[(u32, &str, Option<&str>, &str)] = &[
 /// Runs six hours across the new day and returns every cutoff with its file.
 fn run_scenario(name: &str, disturbance: Disturbance) -> Vec<(String, Vec<u8>)> {
     let root = fresh_dir(name);
-    let store = SnapshotStore::open(&root).unwrap();
+    let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
     store.put_object(PROJECT).unwrap();
     let clock = ManualClock::new(at("2026-12-30T21:50:30Z"));
     let mut guard = ClockGuard::new(120);
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     let mut cutoffs = Vec::new();
 
     for minute in 0..360 {
@@ -180,7 +184,7 @@ fn repeats_and_clock_changes_give_the_same_cutoffs_and_snapshots() {
 
 #[test]
 fn snapshot_selects_what_was_available() {
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     let admissions = [
         ("run", None, "a", "2026-12-30T08:00:00Z"),
         ("run", None, "b", "2026-12-30T09:00:00Z"),
@@ -235,7 +239,7 @@ fn snapshot_selects_what_was_available() {
 
 #[test]
 fn late_arrivals_do_not_change_a_closed_snapshot() {
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     let cutoff = hour("2026-12-30T10:00:00Z");
     let first = record("t", Some("2026-12-30T09:50:00Z"), "-7");
     ledger.admit(first, at("2026-12-30T09:55:00Z")).unwrap();
@@ -263,7 +267,7 @@ fn late_arrivals_do_not_change_a_closed_snapshot() {
 
 #[test]
 fn ready_time_never_decreases() {
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     for (key, now) in [("a", "2026-12-30T10:20:00Z"), ("b", "2026-12-30T10:19:00Z")] {
         ledger.admit(record(key, None, "x"), at(now)).unwrap();
     }
@@ -274,7 +278,7 @@ fn ready_time_never_decreases() {
 
 #[test]
 fn returning_content_is_a_new_revision() {
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     let now = at("2026-12-30T10:20:00Z");
     for (content, outcome) in [
         ("a", Admission::New(1)),
@@ -291,16 +295,16 @@ fn returning_content_is_a_new_revision() {
 
 #[test]
 fn missed_hours_are_skipped_and_a_restart_does_not_repeat_one() {
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     let cutoff = ledger.advance(at("2026-12-30T10:05:00Z")).unwrap();
-    let store = SnapshotStore::open(&fresh_dir("restart")).unwrap();
+    let store = SnapshotStore::open(&fresh_dir("restart"), Mode::Synthetic).unwrap();
     assert_eq!(store.last_cutoff().unwrap(), None);
     store.put_object(PROJECT).unwrap();
     store
         .save(&ledger.snapshot(cutoff, context()).unwrap())
         .unwrap();
 
-    let mut restarted = Ledger::new();
+    let mut restarted = Ledger::new(Mode::Synthetic);
     restarted.restore_cutoff(store.last_cutoff().unwrap().unwrap());
     assert_eq!(restarted.advance(at("2026-12-30T10:40:00Z")), None);
     assert_eq!(
@@ -315,10 +319,10 @@ fn missed_hours_are_skipped_and_a_restart_does_not_repeat_one() {
 /// Store with one snapshot of one record.
 fn stored(name: &str) -> (std::path::PathBuf, SnapshotStore, Snapshot) {
     let root = fresh_dir(name);
-    let store = SnapshotStore::open(&root).unwrap();
+    let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
     store.put_object(PROJECT).unwrap();
     store.put_object(b"data").unwrap();
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     ledger
         .admit(record("k", None, "data"), at("2026-12-30T09:00:00Z"))
         .unwrap();
@@ -338,7 +342,7 @@ fn saved_snapshot_is_immutable() {
     other.context.algorithm = "baseline-2".to_owned();
     let conflict = store.save(&other);
     assert!(matches!(conflict, Err(StoreError::Conflict(_))));
-    let reopened = SnapshotStore::open(&root).unwrap();
+    let reopened = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
     assert_eq!(reopened.load(snapshot.cutoff).unwrap(), snapshot);
 }
 
@@ -363,9 +367,9 @@ fn damage_is_detected_and_repaired_by_the_same_bytes() {
     let text = fs::read_to_string(&file).unwrap();
     for bad in [
         text[..text.len() / 2].to_owned(),
-        text.replace("\"schema\": 1", "\"schema\": 2"),
+        text.replace("\"schema\": 2", "\"schema\": 3"),
         text.replace("2026-12-30T10:00:00Z", "2026-12-30T11:00:00Z"),
-        text.replace("\"schema\": 1", "\"schema\": 1, \"extra\": 1"),
+        text.replace("\"schema\": 2", "\"schema\": 2, \"extra\": 1"),
     ] {
         assert_ne!(bad, text);
         fs::write(&file, bad).unwrap();
@@ -377,8 +381,8 @@ fn damage_is_detected_and_repaired_by_the_same_bytes() {
 #[test]
 fn interrupted_write_leaves_no_snapshot() {
     let root = fresh_dir("interrupted");
-    let store = SnapshotStore::open(&root).unwrap();
-    let mut ledger = Ledger::new();
+    let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     ledger
         .admit(record("k", None, "data"), at("2026-12-30T09:00:00Z"))
         .unwrap();
@@ -413,4 +417,48 @@ fn context_comes_from_the_checked_configuration() {
     assert!(text.contains(&format!("ice: {}\n", context.ice)));
     assert_eq!(loaded.project_bytes, text.as_bytes());
     assert_eq!(context.project_sha256, Sha256Digest::of(text.as_bytes()));
+}
+
+#[test]
+fn demo_and_live_data_never_mix() {
+    let now = at("2026-12-30T09:00:00Z");
+    let demo = record("k", None, "data");
+    let live = Record {
+        origin: Origin::Live,
+        ..demo.clone()
+    };
+    for (mode, good, bad) in [
+        (Mode::Operational, &live, &demo),
+        (Mode::Shadow, &live, &demo),
+        (Mode::Synthetic, &demo, &live),
+    ] {
+        let mut ledger = Ledger::new(mode);
+        assert_eq!(
+            ledger.admit(bad.clone(), now),
+            Err(LedgerError::WrongOrigin(mode, bad.origin))
+        );
+        let cutoff = ledger.advance(at("2026-12-30T10:00:00Z")).unwrap();
+        let own = SnapshotContext { mode, ..context() };
+        assert!(ledger.snapshot(cutoff, own).unwrap().inputs.is_empty());
+        assert_eq!(ledger.admit(good.clone(), now), Ok(Admission::New(1)));
+        for other in [Mode::Operational, Mode::Shadow, Mode::Synthetic] {
+            let foreign = SnapshotContext {
+                mode: other,
+                ..context()
+            };
+            assert_eq!(ledger.snapshot(cutoff, foreign).is_ok(), other == mode);
+        }
+    }
+}
+
+#[test]
+fn snapshot_of_another_mode_is_refused() {
+    let (root, _, snapshot) = stored("other-mode");
+    for mode in [Mode::Operational, Mode::Shadow] {
+        let store = SnapshotStore::open(&root, mode).unwrap();
+        let loaded = store.load(snapshot.cutoff);
+        assert!(matches!(loaded, Err(StoreError::WrongMode(..))));
+        let saved = store.save(&snapshot);
+        assert!(matches!(saved, Err(StoreError::WrongMode(..))));
+    }
 }

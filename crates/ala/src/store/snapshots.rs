@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
-use crate::domain::{SNAPSHOT_SCHEMA, Sha256Digest, Snapshot, UtcHour};
+use crate::domain::{Mode, SNAPSHOT_SCHEMA, Sha256Digest, Snapshot, UtcHour};
 
 const MAX_SNAPSHOT_BYTES: u64 = 64_000_000;
 const MAX_OBJECT_BYTES: u64 = 256_000_000;
@@ -18,6 +18,8 @@ pub enum StoreError {
     Conflict(UtcHour),
     #[error("snapshot {0} is damaged: {1}")]
     BadSnapshot(UtcHour, String),
+    #[error("snapshot {0} is of the {1} mode")]
+    WrongMode(UtcHour, Mode),
     #[error("object {0} is missing")]
     MissingObject(Sha256Digest),
     #[error("object {0} is damaged")]
@@ -27,14 +29,16 @@ pub enum StoreError {
 /// Immutable snapshots and the data they refer to.
 #[derive(Debug)]
 pub struct SnapshotStore {
+    mode: Mode,
     objects: PathBuf,
     snapshots: PathBuf,
 }
 
 impl SnapshotStore {
     /// Opens the store below the root of a node, creating it when absent.
-    pub fn open(root: &Path) -> Result<Self, StoreError> {
+    pub fn open(root: &Path, mode: Mode) -> Result<Self, StoreError> {
         let store = Self {
+            mode,
             objects: root.join("objects"),
             snapshots: root.join("snapshots"),
         };
@@ -75,6 +79,7 @@ impl SnapshotStore {
 
     /// Writes a snapshot after everything it refers to. Saving it again is harmless.
     pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
+        self.check_mode(snapshot)?;
         self.check_objects(snapshot)?;
         let cutoff = snapshot.cutoff;
         let bytes = encode(snapshot)?;
@@ -104,6 +109,7 @@ impl SnapshotStore {
         if snapshot.cutoff != cutoff {
             return Err(damaged(format!("belongs to {}", snapshot.cutoff)));
         }
+        self.check_mode(&snapshot)?;
         self.check_objects(&snapshot)?;
         Ok(snapshot)
     }
@@ -117,6 +123,15 @@ impl SnapshotStore {
             last = last.max(name.to_str().and_then(parse_snapshot_name));
         }
         Ok(last)
+    }
+
+    fn check_mode(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
+        let mode = snapshot.context.mode;
+        if mode == self.mode {
+            Ok(())
+        } else {
+            Err(StoreError::WrongMode(snapshot.cutoff, mode))
+        }
     }
 
     fn check_objects(&self, snapshot: &Snapshot) -> Result<(), StoreError> {

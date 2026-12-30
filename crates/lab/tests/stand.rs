@@ -12,6 +12,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const LAB: &str = env!("CARGO_BIN_EXE_lab");
+const SPEC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../doc/ala-archa-rust-spec-v1.0"
+);
 const REPOSITORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 fn text(output: &Output) -> String {
@@ -60,8 +64,7 @@ impl Stand {
     }
 
     fn prepare(&self) {
-        let script = format!("{REPOSITORY}/doc/ala-archa-rust-spec-v1.0/lab/make-test-pki.sh");
-        let output = self.lab("prepare", &[&script]);
+        let output = self.lab("prepare", &[SPEC]);
         assert!(output.status.success(), "{}", text(&output));
     }
 
@@ -218,12 +221,18 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     wait_until("first snapshot", || stand.snapshots().len() == 1);
     assert_eq!(stand.snapshots()[0].0, "20260101T00Z.json");
 
+    // Data came after the first hour was closed.
+    wait_until("inputs", || stand.log("valley").contains("inputs: 97 new"));
+    let first = String::from_utf8(stand.snapshots()[0].1.clone()).unwrap();
+    assert!(first.contains("\"inputs\": []"));
+
     assert!(stand.lab("advance", &["3600"]).status.success());
     wait_until("second snapshot", || stand.snapshots().len() == 2);
     let before = stand.snapshots();
     assert_eq!(before[1].0, "20260101T01Z.json");
     let content = String::from_utf8(before[1].1.clone()).unwrap();
-    assert!(content.contains("synthetic-v1") && content.contains("\"inputs\": []"));
+    assert!(content.contains("synthetic-v1"));
+    assert_eq!(content.matches("demo-nwp").count(), 97);
 
     stand.down();
     assert!(!stand.is_running());
@@ -234,6 +243,82 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert_eq!(stand.snapshots(), before);
     assert!(!stand.log("valley").contains("time is unknown"));
     assert_eq!(stand.log("valley").matches("closed").count(), 2);
+}
+
+/// Adds a file to the inputs, the index is replaced in one step.
+fn add_input(stand: &Stand, key: &str, content: &str) {
+    let index = stand.state("inputs/index.json");
+    let name = format!("{key}.json");
+    fs::write(stand.state("inputs").join(&name), content).unwrap();
+    let text = fs::read_to_string(&index).unwrap();
+    let item =
+        format!("\"items\": [{{\"source\": \"test\", \"key\": \"{key}\", \"file\": \"{name}\"}},");
+    let text = text.replacen("\"items\": [", &item, 1);
+    fs::write(index.with_extension("new"), text).unwrap();
+    fs::rename(index.with_extension("new"), index).unwrap();
+}
+
+#[test]
+fn late_and_damaged_inputs_do_not_harm() {
+    let stand = Stand::prepared("inputs");
+    stand.up();
+    wait_until("inputs", || stand.log("valley").contains("inputs: 97 new"));
+    let before = stand.snapshots();
+    let good = fs::read_to_string(stand.state("inputs/h001.json")).unwrap();
+
+    add_input(&stand, "damaged", &good[..good.len() / 2]);
+    let future = good
+        .replace("2025-12-31T", "2026-01-05T")
+        .replace("2026-01-01T", "2026-01-06T");
+    add_input(&stand, "future", &future);
+    add_input(&stand, "late", &good);
+    wait_until("all problems", || {
+        let log = stand.log("valley");
+        log.contains("test damaged rejected: cannot decode")
+            && log.contains("test future rejected: run 2026-01-05T18:00:00Z is in the future")
+            && log.contains("1 new, ")
+    });
+    fs::write(stand.state("inputs/index.json"), "{").unwrap();
+    wait_until("broken index", || {
+        stand.log("valley").contains("inputs are not available")
+    });
+    assert_eq!(stand.snapshots(), before);
+
+    assert!(stand.lab("advance", &["3600"]).status.success());
+    wait_until("second snapshot", || stand.snapshots().len() == 2);
+    let next = String::from_utf8(stand.snapshots()[1].1.clone()).unwrap();
+    assert!(next.contains("\"key\": \"late\""));
+    assert!(!next.contains("damaged") && !next.contains("\"key\": \"future\""));
+    assert_eq!(stand.snapshots()[0], before[0]);
+    assert_eq!(stand.log("valley").matches("not available").count(), 1);
+}
+
+#[test]
+fn state_of_another_mode_is_refused() {
+    let stand = Stand::prepared("owner");
+    fs::create_dir_all(stand.state("valley")).unwrap();
+    let owner = r#"{"node":"valley","mode":"operational","stream":"demo-compact-v1"}"#;
+    fs::write(stand.state("valley/owner.json"), owner).unwrap();
+    assert_eq!(stand.lab("up", &[]).status.code(), Some(1));
+    assert!(
+        stand
+            .log("valley")
+            .contains("belongs to operational valley")
+    );
+    assert!(!stand.state("valley/snapshots").exists());
+}
+
+#[test]
+fn fixtures_are_read_on_a_clean_stand() {
+    let stand = Stand::prepared("samples");
+    let output = stand.lab("fixtures", &[]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(text(&output), "25 fixtures are intact, 7 fields match\n");
+    let file = stand.state("fixtures/aifs072.grib2");
+    fs::write(&file, &fs::read(&file).unwrap()[1..]).unwrap();
+    let output = stand.lab("fixtures", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output).contains("aifs072.grib2 is changed"));
 }
 
 #[test]
@@ -259,8 +344,7 @@ fn state_belongs_to_one_process() {
         assert_eq!(output.status.code(), Some(1));
         assert!(text(&output).contains("held by another process"));
     }
-    let script = "/nonexistent";
-    let output = stand.lab("prepare", &[script]);
+    let output = stand.lab("prepare", &[SPEC]);
     assert!(text(&output).contains("stop the stand first"));
     stand.down();
     assert!(stand.processes("valley", "run").is_empty());

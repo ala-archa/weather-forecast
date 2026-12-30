@@ -2,7 +2,7 @@ SPEC := doc/ala-archa-rust-spec-v1.0
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline spec-check lab-prepare lab-up lab-status lab-down
+.PHONY: check check-offline spec-check lab-prepare lab-test lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -24,7 +24,11 @@ lab-prepare:
 	cd $(SPEC) && sha256sum -c SHA256SUMS --quiet
 	cargo fetch --locked
 	cargo build --workspace --offline --locked
-	$(LAB) prepare config $(SPEC)/lab/make-test-pki.sh
+	$(LAB) prepare config $(SPEC)
+
+# Reads all fixtures without any network.
+lab-test:
+	$(LAB) fixtures config
 
 lab-up:
 	cargo build --workspace --offline --locked

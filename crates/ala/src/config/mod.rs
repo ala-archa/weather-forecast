@@ -24,7 +24,7 @@ pub use self::project::{
 };
 pub use self::valley::{ValleyLink, ValleyNetwork, ValleySettings};
 
-use crate::domain::{Sha256Digest, SnapshotContext};
+use crate::domain::{Mode, Sha256Digest, SnapshotContext, StreamId};
 
 /// One violation, never quoting values that may hold credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,12 +93,49 @@ pub struct Loaded<T> {
 pub struct LabRun {
     pub digest: Sha256Digest,
     pub clock_file: PathBuf,
+    pub inputs_dir: PathBuf,
 }
 
-impl<T> Loaded<T> {
+/// What the settings of both nodes have in common.
+pub trait NodeSettings {
+    fn mode(&self) -> Mode;
+    fn stream(&self) -> &StreamId;
+    fn root(&self) -> &Path;
+}
+
+impl NodeSettings for ValleySettings {
+    fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    fn stream(&self) -> &StreamId {
+        &self.stream
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl NodeSettings for EdgeSettings {
+    fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    fn stream(&self) -> &StreamId {
+        &self.stream
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl<T: NodeSettings> Loaded<T> {
     /// Versions and settings that a calculation depends on.
     pub fn snapshot_context(&self) -> SnapshotContext {
         SnapshotContext {
+            mode: self.node.mode(),
             algorithm: self.project.forecast.algorithm.id().to_owned(),
             terrain: self.project.area.terrain.id().to_owned(),
             ice: self.project.area.ice.id().to_owned(),
@@ -152,6 +189,7 @@ fn overlay<T>(
             loaded.lab = Some(LabRun {
                 digest: file.digest,
                 clock_file: lab.clock_file(),
+                inputs_dir: lab.inputs_dir(),
             });
             Ok(loaded)
         }

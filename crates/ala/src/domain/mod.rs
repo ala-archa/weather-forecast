@@ -15,6 +15,7 @@
 //! ```
 
 mod digest;
+mod message;
 mod pressure;
 mod reading;
 mod record;
@@ -25,9 +26,10 @@ mod time;
 mod wind;
 
 pub use self::digest::{DigestError, Sha256Digest};
+pub use self::message::{GridNode, Level, Message, SourceUnit, SourceUnitError, Statistic, Timing};
 pub use self::pressure::{Pressure, PressureError, PressureUnit};
 pub use self::reading::{Gap, Reading};
-pub use self::record::{Record, RecordKey, RecordNameError, SourceId};
+pub use self::record::{Origin, Record, RecordKey, RecordNameError, SourceId};
 pub use self::release::{Mode, StreamId, StreamIdError};
 pub use self::snapshot::{Excluded, Exclusion, Input, SNAPSHOT_SCHEMA, Snapshot, SnapshotContext};
 pub use self::time::{Interval, TimeError, UtcHour, UtcSecond};

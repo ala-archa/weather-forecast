@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 ala.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [lints]

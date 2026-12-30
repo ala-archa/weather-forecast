@@ -3,14 +3,18 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::domain::{
-    Excluded, Exclusion, Input, Record, RecordKey, SNAPSHOT_SCHEMA, Sha256Digest, Snapshot,
-    SnapshotContext, SourceId, TimeError, UtcHour, UtcSecond,
+    Excluded, Exclusion, Input, Mode, Origin, Record, RecordKey, SNAPSHOT_SCHEMA, Sha256Digest,
+    Snapshot, SnapshotContext, SourceId, TimeError, UtcHour, UtcSecond,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LedgerError {
     #[error("cutoff {0} is not closed yet, its inputs may still change")]
     CutoffOpen(UtcHour),
+    #[error("{0} mode does not accept {1} data")]
+    WrongOrigin(Mode, Origin),
+    #[error("the snapshot context is not of the {0} mode")]
+    WrongMode(Mode),
     #[error("too many revisions of one record")]
     TooManyRevisions,
     #[error(transparent)]
@@ -29,8 +33,9 @@ pub enum Admission {
 ///
 /// The only place that decides when a record became available. Once a cutoff is
 /// closed, nothing admitted later can appear in its snapshot, however the clock moves.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Ledger {
+    mode: Mode,
     records: BTreeMap<(SourceId, RecordKey), Vec<Revision>>,
     last_ready: Option<UtcSecond>,
     closed: Option<UtcHour>,
@@ -45,12 +50,20 @@ struct Revision {
 }
 
 impl Ledger {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            records: BTreeMap::new(),
+            last_ready: None,
+            closed: None,
+        }
     }
 
     /// Registers a record whose bytes are already stored.
     pub fn admit(&mut self, record: Record, now: UtcSecond) -> Result<Admission, LedgerError> {
+        if !self.mode.accepts(record.origin) {
+            return Err(LedgerError::WrongOrigin(self.mode, record.origin));
+        }
         let ready_at = self.next_ready_at(now)?;
         let revisions = self.records.entry((record.source, record.key)).or_default();
         let count = u32::try_from(revisions.len()).map_err(|_| LedgerError::TooManyRevisions)?;
@@ -108,6 +121,9 @@ impl Ledger {
     ) -> Result<Snapshot, LedgerError> {
         if self.closed < Some(cutoff) {
             return Err(LedgerError::CutoffOpen(cutoff));
+        }
+        if context.mode != self.mode {
+            return Err(LedgerError::WrongMode(self.mode));
         }
         let limit = cutoff.start();
         let mut inputs = Vec::new();

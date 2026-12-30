@@ -1,5 +1,7 @@
 //! Valley server: ingest, forecast and delivery.
 
+mod demo_inputs;
+
 use std::convert::Infallible;
 use std::error::Error;
 use std::ffi::OsString;
@@ -9,6 +11,8 @@ use std::process::ExitCode;
 use ala::config::{ConfigError, Loaded, ValleySettings, load_valley, load_valley_in_lab};
 use ala::node::{Node, log};
 use ala::store::{Ledger, SnapshotStore};
+
+use crate::demo_inputs::DemoInputs;
 
 const USAGE_ERROR: u8 = 2;
 
@@ -53,22 +57,29 @@ fn run(config: Result<Loaded<ValleySettings>, ConfigError>) -> ExitCode {
 
 /// Closes every hour with a snapshot of its inputs.
 fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> {
-    let node = Node::start("valley", &config.node.root, config)?;
-    let store = SnapshotStore::open(&config.node.root)?;
+    let node = Node::start("valley", config)?;
+    let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(config.node.mode);
     if let Some(cutoff) = store.last_cutoff()? {
         ledger.restore_cutoff(cutoff);
     }
-    node.run(|now| {
+    let mut inputs = config
+        .lab
+        .as_ref()
+        .map(|lab| DemoInputs::new(&lab.inputs_dir));
+    node.run(|now, clock| {
         if let Some(cutoff) = ledger.advance(now) {
             let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
             store.save(&snapshot)?;
-            let inputs = snapshot.inputs.len();
+            let count = snapshot.inputs.len();
             log(
                 "valley",
-                format_args!("cutoff {cutoff} closed, {inputs} inputs"),
+                format_args!("cutoff {cutoff} closed, {count} inputs"),
             );
+        }
+        if let Some(inputs) = &mut inputs {
+            inputs.receive(clock, &store, &mut ledger)?;
         }
         Ok(())
     })

@@ -14,9 +14,9 @@ use ala::config::{LabSettings, load_edge_in_lab, load_lab, load_valley_in_lab};
 use ala::node::READY;
 use ala::store::{FileLock, LockError};
 
-use crate::Outcome;
 use crate::prepare::certificates_last;
 use crate::tools;
+use lab::Outcome;
 
 /// Enough for a working session, `prepare` renews certificates earlier.
 const CERTIFICATES_MIN_S: u32 = 3600;
@@ -65,7 +65,7 @@ impl Stand {
     }
 
     fn ensure_prepared(&self) -> Outcome<()> {
-        if self.lab.clock_file().is_file() {
+        if self.lab.clock_file().is_file() && self.lab.inputs_dir().is_dir() {
             Ok(())
         } else {
             Err("the stand is not prepared, run lab-prepare".into())
@@ -120,6 +120,21 @@ pub fn up(config: &Path) -> Outcome<()> {
         link.rate_bps, link.rtt_ms, link.fail_after_blocks
     );
     Ok(())
+}
+
+/// Reads every sample where no network exists at all.
+pub fn check_fixtures(config: &Path) -> Outcome<()> {
+    let stand = Stand::open(config)?;
+    stand.ensure_prepared()?;
+    let status = tools::isolated(&std::env::current_exe()?)?
+        .arg("check-fixtures")
+        .arg(stand.lab.fixtures_dir())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("fixtures did not pass".into())
+    }
 }
 
 pub fn status(config: &Path) -> Outcome<()> {

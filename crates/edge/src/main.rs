@@ -52,7 +52,7 @@ fn run(config: Result<Loaded<EdgeSettings>, ConfigError>) -> ExitCode {
 
 /// Keeps its state directory and watches the clock, there are no listeners yet.
 fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
-    Node::start("edge", &config.node.root, config)?.run(|_| Ok(()))
+    Node::start("edge", config)?.run(|_, _| Ok(()))
 }
 
 fn check_config(project: &Path, node: &Path) -> ExitCode {

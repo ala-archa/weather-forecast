@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::{Record, RecordKey, SourceId, UtcSecond};
+use crate::domain::{Origin, Record, RecordKey, Sha256Digest, SourceId, UtcSecond};
 use crate::store::files::read_bounded;
 
 const INDEX_NAME: &str = "index.json";
@@ -39,7 +39,8 @@ pub struct LocalItem {
 
 /// Directory with files and an `index.json` describing them.
 ///
-/// The index has no arrival times: they are assigned on admission.
+/// The index has no arrival times: they are assigned on admission. Everything read
+/// here is marked as demo data.
 #[derive(Debug, Clone)]
 pub struct LocalSource {
     dir: PathBuf,
@@ -68,9 +69,8 @@ impl LocalSource {
 
     /// Reads the whole directory, any problem rejects all of it.
     pub fn read(&self) -> Result<Vec<LocalItem>, LocalError> {
-        let index = read_bounded(&self.dir.join(INDEX_NAME), MAX_INDEX_BYTES)
-            .map_err(|error| LocalError::Read(INDEX_NAME.to_owned(), error))?;
-        let index: Index = serde_json::from_slice(&index).map_err(LocalError::Index)?;
+        let index: Index =
+            serde_json::from_slice(&self.read_index()?).map_err(LocalError::Index)?;
         if index.schema != INDEX_SCHEMA {
             return Err(LocalError::Schema(index.schema));
         }
@@ -86,11 +86,27 @@ impl LocalSource {
                 .checked_sub(content.len() as u64)
                 .ok_or(LocalError::TooLarge)?;
             items.push(LocalItem {
-                record: Record::describe(item.source, item.key, item.observed_at, &content),
+                record: Record::describe(
+                    Origin::Demo,
+                    item.source,
+                    item.key,
+                    item.observed_at,
+                    &content,
+                ),
                 content,
             });
         }
         Ok(items)
+    }
+
+    /// Changes together with the index, so an unchanged directory is not read again.
+    pub fn revision(&self) -> Result<Sha256Digest, LocalError> {
+        Ok(Sha256Digest::of(&self.read_index()?))
+    }
+
+    fn read_index(&self) -> Result<Vec<u8>, LocalError> {
+        read_bounded(&self.dir.join(INDEX_NAME), MAX_INDEX_BYTES)
+            .map_err(|error| LocalError::Read(INDEX_NAME.to_owned(), error))
     }
 
     fn read_item(&self, name: &str) -> Result<Vec<u8>, LocalError> {

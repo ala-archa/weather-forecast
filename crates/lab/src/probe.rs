@@ -8,8 +8,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::Outcome;
 use crate::tools::HIDDEN_DIRS;
+use lab::Outcome;
 
 /// Reserved for documentation, so a broken stand does not disturb anybody.
 const OUTSIDE_V4: (&str, u16) = ("192.0.2.1", 443);

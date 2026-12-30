@@ -28,6 +28,7 @@ make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
 make spec-check     # целостность ТЗ и эталонный стенд
 make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки
+make lab-test       # чтение всех фикстур без сети
 make lab-up         # оба узла в изолированной сети, состояние в var/lab
 make lab-status     # и lab-down: остановка с сохранением состояния
 cargo run -p lab -- advance config 3600  # сдвинуть время стенда на час

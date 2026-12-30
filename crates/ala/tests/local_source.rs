@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use ala::domain::{Sha256Digest, UtcSecond};
+use ala::domain::{Mode, Origin, Sha256Digest, UtcSecond};
 use ala::ingest::{LocalError, LocalSource};
 use ala::store::{Admission, Ledger};
 use common::fresh_dir;
@@ -31,6 +31,7 @@ fn reading_again_admits_nothing_new() {
     let items = source.read().unwrap();
     assert_eq!(items[0].content, b"-7.1");
     assert_eq!(items[0].record.bytes, 4);
+    assert!(items.iter().all(|item| item.record.origin == Origin::Demo));
     assert_eq!(items[0].record.sha256, Sha256Digest::of(b"-7.1"));
     assert_eq!(
         items[0].record.observed_at,
@@ -38,7 +39,7 @@ fn reading_again_admits_nothing_new() {
     );
     assert_eq!(items[1].record.observed_at, None);
 
-    let mut ledger = Ledger::new();
+    let mut ledger = Ledger::new(Mode::Synthetic);
     let now: UtcSecond = "2026-12-30T10:20:00Z".parse().unwrap();
     for expected in [Admission::New(1), Admission::Repeated(1)] {
         for item in source.read().unwrap() {
@@ -90,6 +91,7 @@ fn malformed_index_rejects_everything() {
 
     for bad in [
         r#"{"source": "a", "key": "c", "file": "x", "ready_at": "2026-12-30T09:50:00Z"}"#,
+        r#"{"source": "a", "key": "c", "file": "x", "origin": "live"}"#,
         r#"{"source": "a", "key": "c", "file": "x", "observed_at": "2026-12-30 09:50"}"#,
         r#"{"source": "a/b", "key": "c", "file": "x"}"#,
         r#"{"source": "a", "key": "", "file": "x"}"#,
