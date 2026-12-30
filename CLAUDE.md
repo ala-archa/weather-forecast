@@ -27,6 +27,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
 make spec-check     # целостность ТЗ и эталонный стенд
+# Проверка конфигурации узла, для edge аналогично
+cargo run -p valley -- check-config config/project.yaml config/valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест
 ```
 

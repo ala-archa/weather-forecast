@@ -3,6 +3,7 @@
 //! Native decoders and geospatial libraries must not be linked here:
 //! they belong to the `valley` crate only.
 
+pub mod config;
 pub mod domain;
 
 /// Version of the forecast package format, the `schema` field of a manifest.

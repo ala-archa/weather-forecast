@@ -1,0 +1,238 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::Deserialize;
+
+use super::Problem;
+use super::check::Check;
+
+/// Side of the grid in format v1.
+const GRID_CELLS: u32 = 167;
+const PUBLISH_HOURS: u32 = 72;
+
+/// Settings shared by both nodes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSettings {
+    version: u32,
+    pub timezone: String,
+    pub area: Area,
+    pub station: Station,
+    pub clock: Clock,
+    pub forecast: Forecast,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub id: String,
+    pub pixel_m: u32,
+    pub crs: String,
+    pub vertical: String,
+    /// Western edge of the grid, easting in metres.
+    pub west: u32,
+    /// Northern edge of the grid, northing in metres.
+    pub north: u32,
+    pub cols: u32,
+    pub rows: u32,
+    pub halo_cells: u32,
+    pub terrain: Terrain,
+    pub ice: Ice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Terrain {
+    #[serde(rename = "hma8_mos_v1")]
+    Hma8MosV1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Ice {
+    #[serde(rename = "rgi7")]
+    Rgi7,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Station {
+    pub id: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub elevation_m: f64,
+    pub correction_temperature: bool,
+    pub use_rh: bool,
+    pub use_lux: bool,
+    pub use_camera_features: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clock {
+    pub issue_every_min: u32,
+    pub publish_hours: u32,
+    pub reserve_hours: u32,
+    pub fetch_lead_h: u32,
+    pub aging_after_h: u32,
+    pub stale_after_h: u32,
+    pub clock_error_s: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forecast {
+    pub algorithm: Algorithm,
+    pub primary_families: Vec<Family>,
+    pub ensembles: Vec<Ensemble>,
+    pub shadow: Vec<ShadowModel>,
+    pub threshold_wet_mm: f64,
+    pub threshold_gust_ms: f64,
+    pub max_init_age_h: u32,
+    pub ensemble_min_fraction: f64,
+    pub ice_correction: bool,
+    pub deploy_learning: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Algorithm {
+    #[serde(rename = "baseline-1")]
+    Baseline1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    Gfs,
+    Icon,
+    Ifs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum Ensemble {
+    #[serde(rename = "ifs_ens025")]
+    IfsEns025,
+    #[serde(rename = "gefs025")]
+    Gefs025,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum ShadowModel {
+    #[serde(rename = "aifs025")]
+    Aifs025,
+}
+
+pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings, Vec<Problem>> {
+    let mut check = Check::new(file);
+    check.version(raw.version);
+    check.equal("timezone", raw.timezone.as_str(), "Asia/Bishkek");
+    check_area(&mut check, &raw.area);
+    check_station(&mut check, &raw.station);
+    check_clock(&mut check, &raw.clock);
+    check_forecast(&mut check, &raw.forecast);
+    check.finish(Some(raw))
+}
+
+fn check_area(check: &mut Check<'_>, area: &Area) {
+    check.ensure(!area.id.is_empty(), "area.id", "must not be empty");
+    check.equal("area.pixel_m", area.pixel_m, 30);
+    check.equal("area.crs", area.crs.as_str(), "EPSG:32643");
+    check.equal("area.vertical", area.vertical.as_str(), "EGM2008");
+    check.range("area.west", area.west, 100_000..=900_000);
+    check.range("area.north", area.north, 0..=10_000_000);
+    check.equal("area.cols", area.cols, GRID_CELLS);
+    check.equal("area.rows", area.rows, GRID_CELLS);
+    check.range("area.halo_cells", area.halo_cells, 0..=1000);
+}
+
+fn check_station(check: &mut Check<'_>, station: &Station) {
+    check.ensure(!station.id.is_empty(), "station.id", "must not be empty");
+    check.range("station.lat", station.lat, -90.0..=90.0);
+    check.range("station.lon", station.lon, -180.0..=180.0);
+    check.range("station.elevation_m", station.elevation_m, -500.0..=9000.0);
+    not_implemented(
+        check,
+        &[
+            (
+                "station.correction_temperature",
+                station.correction_temperature,
+            ),
+            ("station.use_rh", station.use_rh),
+            ("station.use_lux", station.use_lux),
+            ("station.use_camera_features", station.use_camera_features),
+        ],
+    );
+}
+
+fn check_clock(check: &mut Check<'_>, clock: &Clock) {
+    check.equal("clock.issue_every_min", clock.issue_every_min, 60);
+    check.equal("clock.publish_hours", clock.publish_hours, PUBLISH_HOURS);
+    check.range("clock.reserve_hours", clock.reserve_hours, 0..=12);
+    // Checked against constants, so that wrong neighbours cannot overflow the sum.
+    check.range("clock.fetch_lead_h", clock.fetch_lead_h, 72..=384);
+    check.ensure(
+        clock.fetch_lead_h >= PUBLISH_HOURS.saturating_add(clock.reserve_hours),
+        "clock.fetch_lead_h",
+        "must cover publish_hours and reserve_hours",
+    );
+    check.range("clock.aging_after_h", clock.aging_after_h, 1..=72);
+    check.ensure(
+        clock.aging_after_h < clock.stale_after_h,
+        "clock.stale_after_h",
+        "must be greater than aging_after_h",
+    );
+    check.ensure(
+        clock.stale_after_h < PUBLISH_HOURS,
+        "clock.stale_after_h",
+        "must be less than publish_hours",
+    );
+    check.range("clock.clock_error_s", clock.clock_error_s, 1..=600);
+}
+
+fn check_forecast(check: &mut Check<'_>, forecast: &Forecast) {
+    check.ensure(
+        !forecast.primary_families.is_empty(),
+        "forecast.primary_families",
+        "must not be empty",
+    );
+    unique(
+        check,
+        "forecast.primary_families",
+        &forecast.primary_families,
+    );
+    unique(check, "forecast.ensembles", &forecast.ensembles);
+    unique(check, "forecast.shadow", &forecast.shadow);
+    check.range(
+        "forecast.threshold_wet_mm",
+        forecast.threshold_wet_mm,
+        0.01..=100.0,
+    );
+    check.range(
+        "forecast.threshold_gust_ms",
+        forecast.threshold_gust_ms,
+        1.0..=100.0,
+    );
+    check.range("forecast.max_init_age_h", forecast.max_init_age_h, 1..=24);
+    check.range(
+        "forecast.ensemble_min_fraction",
+        forecast.ensemble_min_fraction,
+        0.5..=1.0,
+    );
+    not_implemented(
+        check,
+        &[
+            ("forecast.ice_correction", forecast.ice_correction),
+            ("forecast.deploy_learning", forecast.deploy_learning),
+        ],
+    );
+}
+
+fn unique<T: Eq + std::hash::Hash>(check: &mut Check<'_>, field: &str, items: &[T]) {
+    let distinct: HashSet<_> = items.iter().collect();
+    check.ensure(distinct.len() == items.len(), field, "has repeated items");
+}
+
+/// A flag without code behind it must not look enabled to the operator.
+fn not_implemented(check: &mut Check<'_>, flags: &[(&str, bool)]) {
+    for (field, enabled) in flags {
+        check.ensure(!enabled, field, "is not implemented, must be false");
+    }
+}

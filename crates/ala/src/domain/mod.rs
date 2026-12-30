@@ -16,10 +16,12 @@
 
 mod pressure;
 mod reading;
+mod release;
 mod time;
 mod wind;
 
 pub use self::pressure::{Pressure, PressureError, PressureUnit};
 pub use self::reading::{Gap, Reading};
+pub use self::release::{Mode, StreamId, StreamIdError};
 pub use self::time::{Interval, TimeError, UtcHour, UtcSecond};
 pub use self::wind::{SpeedUnit, WindError, WindFrom, WindSpeed, WindVector};

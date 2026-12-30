@@ -16,7 +16,12 @@ fn version_reports_package_schema() {
 
 #[test]
 fn unsupported_arguments_are_rejected() {
-    for args in [&[][..], &["--unknown"], &["--version", "extra"]] {
+    for args in [
+        &[][..],
+        &["--unknown"],
+        &["--version", "extra"],
+        &["check-config", "one"],
+    ] {
         let out = run(args).unwrap();
         assert_eq!(out.status.code(), Some(2), "args: {args:?}");
         assert!(out.stdout.is_empty());
@@ -26,4 +31,22 @@ fn unsupported_arguments_are_rejected() {
                 .starts_with("Usage: valley")
         );
     }
+}
+
+#[test]
+fn check_config_reports_the_result() {
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    let project = format!("{config}/project.yaml");
+    let node = format!("{config}/valley.yaml");
+    let lab = format!("{config}/lab.yaml");
+
+    let good = run(&["check-config", &project, &node]).unwrap();
+    assert_eq!(good.status.code(), Some(0));
+    let text = String::from_utf8(good.stdout).unwrap();
+    assert!(text.starts_with("mode shadow\nstream compact-shadow-v1\nproject sha256 "));
+
+    let bad = run(&["check-config", &project, &lab]).unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stdout.is_empty());
+    assert!(String::from_utf8(bad.stderr).unwrap().contains("lab.yaml"));
 }

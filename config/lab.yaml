@@ -1,7 +1,7 @@
 version: 1
 mode: synthetic
 stream: demo-compact-v1
-root: ./var/lab
+root: ../var/lab
 egress: deny
 clock_utc: "2026-01-01T00:02:00Z"
 terrain: ../doc/ala-archa-rust-spec-v1.0/geo/data/compact_dem.f32le

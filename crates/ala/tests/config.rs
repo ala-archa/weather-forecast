@@ -1,0 +1,952 @@
+// Clippy exempts only test functions, not the helpers they share.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ala::config::{ConfigError, load_edge, load_lab, load_valley};
+use ala::domain::Mode;
+
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+
+fn original(name: &str) -> PathBuf {
+    Path::new(CONFIG).join(format!("{name}.yaml"))
+}
+
+/// Writes a copy of a working file with every `from` replaced by its `to`.
+fn altered(test: &str, name: &str, changes: &[(&str, &str)]) -> PathBuf {
+    let mut text = fs::read_to_string(original(name)).unwrap();
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{name}: {from:?}");
+        text = text.replace(from, to);
+    }
+    write(test, name, text.as_bytes())
+}
+
+fn write(test: &str, name: &str, bytes: &[u8]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.yaml"));
+    fs::write(&file, bytes).unwrap();
+    file
+}
+
+/// Loads the file as its own profile next to working files.
+fn load(name: &str, file: &Path) -> Result<(), ConfigError> {
+    match name {
+        "project" => load_valley(file, &original("valley")).map(drop),
+        "valley" => load_valley(&original("project"), file).map(drop),
+        "edge" => load_edge(&original("project"), file).map(drop),
+        "lab" => load_lab(&original("project"), file).map(drop),
+        _ => panic!("unknown profile {name}"),
+    }
+}
+
+/// Expects exactly one problem, in the given field and with the given reason.
+fn assert_rejected(test: &str, name: &str, changes: &[(&str, &str)], field: &str, reason: &str) {
+    let file = altered(test, name, changes);
+    let problems = load(name, &file)
+        .expect_err(&format!("{changes:?}"))
+        .problems;
+    assert_eq!(problems.len(), 1, "{changes:?}: {problems:?}");
+    assert_eq!(problems[0].file, file);
+    assert_eq!(
+        problems[0].field.as_deref().unwrap_or(""),
+        field,
+        "{changes:?}: {problems:?}"
+    );
+    assert!(
+        problems[0].reason.contains(reason),
+        "{changes:?}: {problems:?}"
+    );
+}
+
+#[test]
+fn working_files_are_accepted() {
+    let project = original("project");
+    let valley = load_valley(&project, &original("valley")).unwrap();
+    assert_eq!(valley.node.mode, Mode::Shadow);
+    assert_eq!(valley.node.stream.as_str(), "compact-shadow-v1");
+    // Written as an integer, read as a fraction.
+    assert_eq!(valley.project.station.elevation_m, 3370.0);
+
+    let edge = load_edge(&project, &original("edge")).unwrap();
+    assert_eq!(edge.node.stream, valley.node.stream);
+    assert!(edge.node.local.camera_url.is_none());
+    assert_eq!(edge.project_digest, valley.project_digest);
+
+    let lab = load_lab(&project, &original("lab")).unwrap();
+    assert_eq!(lab.node.mode, Mode::Synthetic);
+    assert_eq!(lab.node.clock_utc.to_string(), "2026-01-01T00:02:00Z");
+    assert!(lab.node.terrain.is_file() && lab.node.ice.is_file());
+    assert_eq!(lab.node.root, Path::new(CONFIG).join("../var/lab"));
+}
+
+#[test]
+fn digest_is_the_hash_of_the_file() {
+    let project = write("digest", "project", &fs::read(original("project")).unwrap());
+    let loaded = load_valley(&project, &original("valley")).unwrap();
+    let same = load_valley(&original("project"), &original("valley")).unwrap();
+    assert_eq!(loaded.project_digest, same.project_digest);
+    let commented = altered("digest", "valley", &[("version: 1\n", "version: 1 # x\n")]);
+    let changed = load_valley(&original("project"), &commented).unwrap();
+    assert_ne!(changed.node_digest, same.node_digest);
+    assert_eq!(changed.node_digest.to_string().len(), 64);
+}
+
+#[test]
+fn strict_yaml() {
+    let cases: &[(&str, &str, &str, &str)] = &[
+        // Duplicate and unknown keys, at the top and inside sections.
+        (
+            "valley",
+            "threads: 20",
+            "threads: 20\nthreads: 20",
+            "duplicate",
+        ),
+        (
+            "project",
+            "  cols: 167",
+            "  cols: 167\n  cols: 167",
+            "duplicate",
+        ),
+        (
+            "valley",
+            "threads: 20",
+            "threads: 20\nthread: 1",
+            "unknown field",
+        ),
+        (
+            "project",
+            "  cols: 167",
+            "  cols: 167\n  col: 1",
+            "unknown field",
+        ),
+        (
+            "edge",
+            "  poll_s: 120",
+            "  poll_s: 120\n  poll: 1",
+            "unknown field",
+        ),
+        (
+            "lab",
+            "{threads: 2,",
+            "{cores: 1, threads: 2,",
+            "unknown field",
+        ),
+        ("valley", "threads: 20\n", "", "missing field"),
+        // Wrong scalar types.
+        ("project", "rows: 167", "rows: \"167\"", ""),
+        ("project", "rows: 167", "rows: 167.0", ""),
+        ("project", "rows: 167", "rows: -167", ""),
+        ("project", "rows: 167", "rows: 99999999999", ""),
+        ("project", "rows: 167", "rows: null", ""),
+        ("project", "lat: 42.53494", "lat: \"42.53494\"", ""),
+        ("project", "lat: 42.53494", "lat: .nan", ""),
+        ("project", "lat: 42.53494", "lat: .inf", ""),
+        ("project", "use_rh: false", "use_rh: no", ""),
+        ("project", "use_rh: false", "use_rh: \"false\"", ""),
+        ("project", "use_rh: false", "use_rh: 0", ""),
+        ("valley", "stream: compact-shadow-v1", "stream: 12", ""),
+        ("valley", "stream: compact-shadow-v1", "stream: true", ""),
+        // Names outside of the closed lists.
+        ("valley", "mode: shadow", "mode: production", "production"),
+        ("valley", "mode: shadow", "mode: Shadow", "Shadow"),
+        ("project", "[gfs, icon, ifs]", "[gfs, icon, aifs]", "aifs"),
+        (
+            "project",
+            "hma8_mos_v1",
+            "cop30-demo-rgi7",
+            "cop30-demo-rgi7",
+        ),
+        ("lab", "egress: deny", "egress: allow", "allow"),
+        // Features of YAML that are not needed here.
+        ("valley", "threads: 20", "threads: &n 20", "anchor"),
+        ("valley", "threads: 20", "threads: *n", ""),
+        ("valley", "threads: 20", "threads: !custom 20", "tag"),
+        ("project", "area:\n", "area:\n  <<: {cols: 167}\n", "merge"),
+        (
+            "valley",
+            "upload_frames: false",
+            "upload_frames: false\n---\nversion: 1",
+            "document",
+        ),
+        (
+            "valley",
+            "root: /srv/ala",
+            "root: ${HOME}\nx: ${HOME}",
+            "unknown field",
+        ),
+        ("valley", "threads: 20", "threads: [20", ""),
+    ];
+    for (name, from, to, reason) in cases {
+        assert_rejected("strict", name, &[(from, to)], "", reason);
+    }
+}
+
+#[test]
+fn shell_substitution_is_not_performed() {
+    let file = altered(
+        "shell",
+        "valley",
+        &[("root: /srv/ala", "root: /srv/${HOME}")],
+    );
+    let loaded = load_valley(&original("project"), &file).unwrap();
+    assert_eq!(loaded.node.root, Path::new("/srv/${HOME}"));
+}
+
+#[test]
+fn values_out_of_range() {
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "project",
+            "version: 1",
+            "version: 2",
+            "version",
+            "must be 1",
+        ),
+        ("project", "Asia/Bishkek", "UTC", "timezone", "must be"),
+        ("project", "id: compact", "id: \"\"", "area.id", "empty"),
+        (
+            "project",
+            "pixel_m: 30",
+            "pixel_m: 90",
+            "area.pixel_m",
+            "must be 30",
+        ),
+        ("project", "EPSG:32643", "EPSG:4326", "area.crs", "must be"),
+        ("project", "EGM2008", "WGS84", "area.vertical", "must be"),
+        ("project", "west: 460551", "west: 1", "area.west", "outside"),
+        (
+            "project",
+            "north: 4709805",
+            "north: 10000001",
+            "area.north",
+            "outside",
+        ),
+        (
+            "project",
+            "cols: 167",
+            "cols: 334",
+            "area.cols",
+            "must be 167",
+        ),
+        (
+            "project",
+            "rows: 167",
+            "rows: 166",
+            "area.rows",
+            "must be 167",
+        ),
+        (
+            "project",
+            "halo_cells: 167",
+            "halo_cells: 1001",
+            "area.halo_cells",
+            "outside",
+        ),
+        ("project", "id: hut", "id: \"\"", "station.id", "empty"),
+        (
+            "project",
+            "lat: 42.53494",
+            "lat: 90.1",
+            "station.lat",
+            "outside",
+        ),
+        (
+            "project",
+            "lon: 74.528937",
+            "lon: -180.1",
+            "station.lon",
+            "outside",
+        ),
+        (
+            "project",
+            "elevation_m: 3370",
+            "elevation_m: 9001",
+            "station.elevation_m",
+            "outside",
+        ),
+        (
+            "project",
+            "issue_every_min: 60",
+            "issue_every_min: 30",
+            "clock.issue_every_min",
+            "must be 60",
+        ),
+        (
+            "project",
+            "publish_hours: 72",
+            "publish_hours: 48",
+            "clock.publish_hours",
+            "must be 72",
+        ),
+        (
+            "project",
+            "reserve_hours: 12",
+            "reserve_hours: 13",
+            "clock.reserve_hours",
+            "outside",
+        ),
+        (
+            "project",
+            "fetch_lead_h: 96",
+            "fetch_lead_h: 83",
+            "clock.fetch_lead_h",
+            "cover",
+        ),
+        (
+            "project",
+            "fetch_lead_h: 96",
+            "fetch_lead_h: 385",
+            "clock.fetch_lead_h",
+            "outside",
+        ),
+        (
+            "project",
+            "aging_after_h: 3",
+            "aging_after_h: 0",
+            "clock.aging_after_h",
+            "outside",
+        ),
+        (
+            "project",
+            "aging_after_h: 3",
+            "aging_after_h: 6",
+            "clock.stale_after_h",
+            "greater",
+        ),
+        (
+            "project",
+            "stale_after_h: 6",
+            "stale_after_h: 72",
+            "clock.stale_after_h",
+            "less",
+        ),
+        (
+            "project",
+            "clock_error_s: 120",
+            "clock_error_s: 0",
+            "clock.clock_error_s",
+            "outside",
+        ),
+        (
+            "project",
+            "[gfs, icon, ifs]",
+            "[]",
+            "forecast.primary_families",
+            "empty",
+        ),
+        (
+            "project",
+            "[gfs, icon, ifs]",
+            "[gfs, gfs]",
+            "forecast.primary_families",
+            "repeated",
+        ),
+        (
+            "project",
+            "[ifs_ens025, gefs025]",
+            "[gefs025, gefs025]",
+            "forecast.ensembles",
+            "repeated",
+        ),
+        (
+            "project",
+            "[aifs025]",
+            "[aifs025, aifs025]",
+            "forecast.shadow",
+            "repeated",
+        ),
+        (
+            "project",
+            "threshold_wet_mm: 0.1",
+            "threshold_wet_mm: 0",
+            "forecast.threshold_wet_mm",
+            "outside",
+        ),
+        (
+            "project",
+            "threshold_gust_ms: 15",
+            "threshold_gust_ms: 101",
+            "forecast.threshold_gust_ms",
+            "outside",
+        ),
+        (
+            "project",
+            "max_init_age_h: 24",
+            "max_init_age_h: 25",
+            "forecast.max_init_age_h",
+            "outside",
+        ),
+        (
+            "project",
+            "ensemble_min_fraction: 1.0",
+            "ensemble_min_fraction: 1.1",
+            "forecast.ensemble_min_fraction",
+            "outside",
+        ),
+        (
+            "project",
+            "correction_temperature: false",
+            "correction_temperature: true",
+            "station.correction_temperature",
+            "not implemented",
+        ),
+        (
+            "project",
+            "use_rh: false",
+            "use_rh: true",
+            "station.use_rh",
+            "not implemented",
+        ),
+        (
+            "project",
+            "use_lux: false",
+            "use_lux: true",
+            "station.use_lux",
+            "not implemented",
+        ),
+        (
+            "project",
+            "use_camera_features: false",
+            "use_camera_features: true",
+            "station.use_camera_features",
+            "not implemented",
+        ),
+        (
+            "project",
+            "ice_correction: false",
+            "ice_correction: true",
+            "forecast.ice_correction",
+            "not implemented",
+        ),
+        (
+            "project",
+            "deploy_learning: false",
+            "deploy_learning: true",
+            "forecast.deploy_learning",
+            "not implemented",
+        ),
+        ("valley", "version: 1", "version: 0", "version", "must be 1"),
+        (
+            "valley",
+            "mode: shadow",
+            "mode: synthetic",
+            "mode",
+            "only in the lab",
+        ),
+        (
+            "valley",
+            "stream: compact-shadow-v1",
+            "stream: a b",
+            "stream",
+            "80 characters",
+        ),
+        (
+            "valley",
+            "root: /srv/ala",
+            "root: /srv/..",
+            "root",
+            "must not be /",
+        ),
+        ("valley", "root: /srv/ala", "root: \"\"", "root", "empty"),
+        ("valley", "threads: 20", "threads: 0", "threads", "outside"),
+        (
+            "valley",
+            "memory_mib: 43008",
+            "memory_mib: 511",
+            "memory_mib",
+            "outside",
+        ),
+        (
+            "valley",
+            "nwp_mbit_s: 32",
+            "nwp_mbit_s: 41",
+            "network.nwp_mbit_s",
+            "exceed",
+        ),
+        (
+            "valley",
+            "all_mbit_s: 40",
+            "all_mbit_s: 81",
+            "network.all_mbit_s",
+            "outside",
+        ),
+        (
+            "valley",
+            "nwp_mbit_s: 32",
+            "nwp_mbit_s: 0",
+            "network.nwp_mbit_s",
+            "outside",
+        ),
+        (
+            "valley",
+            "quota_bytes_24h: 50000000000",
+            "quota_bytes_24h: 50000000001",
+            "network.quota_bytes_24h",
+            "outside",
+        ),
+        (
+            "valley",
+            "quota_bytes_24h: 50000000000",
+            "quota_bytes_24h: 41000000000",
+            "network.nwp_bytes_24h",
+            "exceed",
+        ),
+        (
+            "valley",
+            "nwp_bytes_24h: 42000000000",
+            "nwp_bytes_24h: 42000000001",
+            "network.nwp_bytes_24h",
+            "outside",
+        ),
+        (
+            "valley",
+            "/run/credentials/ala/earthdata",
+            "earthdata",
+            "network.earthdata_token_file",
+            "absolute",
+        ),
+        (
+            "valley",
+            "https://edge.test:9443/sync/v1",
+            "nonsense",
+            "link.url",
+            "URL",
+        ),
+        (
+            "valley",
+            "https://edge.test",
+            "http://edge.test",
+            "link.url",
+            "https",
+        ),
+        (
+            "valley",
+            ":9443/sync/v1",
+            ":9443/sync/v1/",
+            "link.url",
+            "/sync/v1",
+        ),
+        (
+            "valley",
+            ":9443/sync/v1",
+            ":9443/sync/v1?a=b",
+            "link.url",
+            "query",
+        ),
+        (
+            "valley",
+            ":9443/sync/v1",
+            ":9443/sync/v1#a",
+            "link.url",
+            "fragment",
+        ),
+        (
+            "valley",
+            "https://edge.test",
+            "https://u:p@edge.test",
+            "link.url",
+            "credentials",
+        ),
+        (
+            "valley",
+            "/run/credentials/ala/server.pem",
+            "server.pem",
+            "link.client_cert",
+            "absolute",
+        ),
+        (
+            "valley",
+            "/run/credentials/ala/server.key",
+            "server.key",
+            "link.client_key",
+            "absolute",
+        ),
+        (
+            "valley",
+            "/etc/ala/sync-ca.pem",
+            "sync-ca.pem",
+            "link.ca",
+            "absolute",
+        ),
+        (
+            "valley",
+            "rate_bps: 800000",
+            "rate_bps: 0",
+            "link.rate_bps",
+            "outside",
+        ),
+        (
+            "valley",
+            "poll_seconds: 120",
+            "poll_seconds: 0",
+            "link.poll_seconds",
+            "outside",
+        ),
+        (
+            "valley",
+            "block_bytes: 262144",
+            "block_bytes: 65536",
+            "link.block_bytes",
+            "must be 262144",
+        ),
+        (
+            "valley",
+            "timeout_s: 30",
+            "timeout_s: 0",
+            "link.timeout_s",
+            "outside",
+        ),
+        (
+            "valley",
+            "max_backoff_s: 300",
+            "max_backoff_s: 1",
+            "link.max_backoff_s",
+            "outside",
+        ),
+        ("edge", "version: 1", "version: 2", "version", "must be 1"),
+        (
+            "edge",
+            "mode: shadow",
+            "mode: synthetic",
+            "mode",
+            "only in the lab",
+        ),
+        (
+            "edge",
+            "stream: compact-shadow-v1",
+            "stream: a/b",
+            "stream",
+            "80 characters",
+        ),
+        (
+            "edge",
+            "root: /var/lib/ala",
+            "root: /",
+            "root",
+            "must not be /",
+        ),
+        (
+            "edge",
+            "127.0.0.1:9443",
+            "127.0.0.1:0",
+            "sync.listen",
+            "port",
+        ),
+        (
+            "edge",
+            "127.0.0.1:9080",
+            "127.0.0.1:0",
+            "map.listen",
+            "port",
+        ),
+        (
+            "edge",
+            "127.0.0.1:9080",
+            "127.0.0.1:9443",
+            "map.listen",
+            "differ",
+        ),
+        (
+            "edge",
+            "127.0.0.1:9080",
+            "0.0.0.0:9443",
+            "map.listen",
+            "differ",
+        ),
+        (
+            "edge",
+            "/run/credentials/ala/edge.pem",
+            "edge.pem",
+            "sync.server_cert",
+            "absolute",
+        ),
+        (
+            "edge",
+            "/run/credentials/ala/edge.key",
+            "edge.key",
+            "sync.server_key",
+            "absolute",
+        ),
+        (
+            "edge",
+            "/etc/ala/sync-ca.pem",
+            "ca.pem",
+            "sync.ca",
+            "absolute",
+        ),
+        (
+            "edge",
+            "client_san: valley.test",
+            "client_san: \"*.test\"",
+            "sync.client_san",
+            "DNS",
+        ),
+        (
+            "edge",
+            "active_previous_count: 2",
+            "active_previous_count: 1",
+            "map.active_previous_count",
+            "outside",
+        ),
+        (
+            "edge",
+            "cache_mib: 32",
+            "cache_mib: 0",
+            "map.cache_mib",
+            "outside",
+        ),
+        (
+            "edge",
+            "min_free_mib: 512",
+            "min_free_mib: 511",
+            "map.min_free_mib",
+            "outside",
+        ),
+        (
+            "edge",
+            "http://127.0.0.1:9090",
+            "nonsense",
+            "local.prometheus_url",
+            "URL",
+        ),
+        (
+            "edge",
+            "http://127.0.0.1:9090",
+            "file:///etc",
+            "local.prometheus_url",
+            "http",
+        ),
+        (
+            "edge",
+            "camera_url: null",
+            "camera_url: ftp://cam",
+            "local.camera_url",
+            "http",
+        ),
+        (
+            "edge",
+            "analyzer_url: null",
+            "analyzer_url: nonsense",
+            "local.analyzer_url",
+            "URL",
+        ),
+        (
+            "edge",
+            "frames_enabled: false",
+            "frames_enabled: true",
+            "local.camera_url",
+            "required",
+        ),
+        (
+            "edge",
+            "poll_s: 120",
+            "poll_s: 901",
+            "local.poll_s",
+            "outside",
+        ),
+        (
+            "edge",
+            "journal_days: 30",
+            "journal_days: 0",
+            "local.journal_days",
+            "outside",
+        ),
+        (
+            "edge",
+            "frame_ttl_h: 6",
+            "frame_ttl_h: 7",
+            "local.frame_ttl_h",
+            "outside",
+        ),
+        ("lab", "version: 1", "version: 2", "version", "must be 1"),
+        (
+            "lab",
+            "mode: synthetic",
+            "mode: operational",
+            "mode",
+            "must be synthetic",
+        ),
+        (
+            "lab",
+            "stream: demo-compact-v1",
+            "stream: \"\"",
+            "stream",
+            "80 characters",
+        ),
+        (
+            "lab",
+            "root: ../var/lab",
+            "root: /",
+            "root",
+            "must not be /",
+        ),
+        ("lab", "00:02:00Z", "00:02:00+06:00", "clock_utc", "valid"),
+        (
+            "lab",
+            "terrain: ../doc/ala-archa-rust-spec-v1.0/geo/data/compact_dem.f32le",
+            "terrain: \"\"",
+            "terrain",
+            "empty",
+        ),
+        (
+            "lab",
+            "ice: ../doc/ala-archa-rust-spec-v1.0/geo/data/compact_glacier.u8",
+            "ice: \"\"",
+            "ice",
+            "empty",
+        ),
+        (
+            "lab",
+            "threads: 10",
+            "threads: 0",
+            "valley.threads",
+            "outside",
+        ),
+        (
+            "lab",
+            "memory_mib: 16384",
+            "memory_mib: 1",
+            "valley.memory_mib",
+            "outside",
+        ),
+        (
+            "lab",
+            "threads: 2,",
+            "threads: 0,",
+            "edge.threads",
+            "outside",
+        ),
+        (
+            "lab",
+            "memory_mib: 512",
+            "memory_mib: 1",
+            "edge.memory_mib",
+            "outside",
+        ),
+        (
+            "lab",
+            "rate_bps: 800000",
+            "rate_bps: 1",
+            "link.rate_bps",
+            "outside",
+        ),
+        (
+            "lab",
+            "rtt_ms: 300",
+            "rtt_ms: 60001",
+            "link.rtt_ms",
+            "outside",
+        ),
+    ];
+    for (name, from, to, field, reason) in cases {
+        assert_rejected("range", name, &[(from, to)], field, reason);
+    }
+}
+
+#[test]
+fn operational_mode_rejects_sample_addresses() {
+    let on = ("mode: shadow", "mode: operational");
+    let test = "operational";
+
+    let url = "https://edge.test:9443";
+    for (host, reason) in [
+        ("https://edge.test:9443", "test host"),
+        ("https://localhost:9443", "test host"),
+        ("https://127.0.0.1:9443", "loopback"),
+        ("https://[::1]:9443", "loopback"),
+    ] {
+        assert_rejected(test, "valley", &[on, (url, host)], "link.url", reason);
+    }
+    let valley = altered(test, "valley", &[on, (url, "https://10.0.0.7:9443")]);
+    assert_eq!(load("valley", &valley), Ok(()));
+
+    let listen = ("127.0.0.1:9443", "10.0.0.7:9443");
+    let san = ("valley.test", "valley.ala.kg");
+    assert_rejected(test, "edge", &[on, san], "sync.listen", "loopback");
+    assert_rejected(test, "edge", &[on, listen], "sync.client_san", "test host");
+    let any = ("127.0.0.1:9443", "0.0.0.0:9443");
+    assert_rejected(
+        test,
+        "edge",
+        &[on, san, any],
+        "sync.listen",
+        "one interface",
+    );
+    let edge = altered(test, "edge", &[on, san, listen]);
+    assert_eq!(load("edge", &edge), Ok(()));
+}
+
+#[test]
+fn all_problems_are_reported_at_once() {
+    let project = altered(
+        "all",
+        "project",
+        &[
+            ("rows: 167", "rows: 1"),
+            ("reserve_hours: 12", "reserve_hours: 99"),
+        ],
+    );
+    let valley = altered("all", "valley", &[("threads: 20", "threads: 0")]);
+    let error = load_valley(&project, &valley).unwrap_err();
+    let fields: Vec<_> = error
+        .problems
+        .iter()
+        .filter_map(|problem| problem.field.as_deref())
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "area.rows",
+            "clock.reserve_hours",
+            "clock.fetch_lead_h",
+            "threads"
+        ]
+    );
+    assert_eq!(error.to_string().lines().count(), 4);
+}
+
+#[test]
+fn unusable_files() {
+    let missing = Path::new(CONFIG).join("no-such-file.yaml");
+    assert!(load("valley", &missing).is_err());
+    assert!(load("valley", Path::new(CONFIG)).is_err());
+
+    let mut large = fs::read(original("valley")).unwrap();
+    large.push(b'#');
+    large.resize(64 * 1024, b'x');
+    assert_eq!(load("valley", &write("files", "valley", &large)), Ok(()));
+    large.push(b'x');
+    let error = load("valley", &write("files", "valley", &large)).unwrap_err();
+    assert!(error.to_string().contains("larger"), "{error}");
+
+    for bytes in [&b""[..], b"# only a comment\n", b"version: \xff\n"] {
+        assert!(load("valley", &write("files", "valley", bytes)).is_err());
+    }
+}
+
+#[test]
+fn camera_credentials_are_never_printed() {
+    let secret = "hunter2";
+    let good = format!("camera_url: http://user:{secret}@10.0.0.9/snapshot");
+    let file = altered("secret", "edge", &[("camera_url: null", &good)]);
+    let loaded = load_edge(&original("project"), &file).unwrap();
+    assert!(!format!("{loaded:?}").contains(secret));
+    let camera = loaded.node.local.camera_url.unwrap();
+    assert_eq!(camera.expose().password(), Some(secret));
+
+    for bad in [
+        format!("camera_url: ftp://user:{secret}@10.0.0.9/"),
+        format!("camera_url: http://user:{secret}@:bad/"),
+        format!("{good}\n  {good}"),
+        format!("{good}\n  camera: http://user:{secret}@10.0.0.9/"),
+        format!("camera_url: [\"http://user:{secret}@10.0.0.9/\"]"),
+        format!("frame_url: http://user:{secret}@10.0.0.9/"),
+    ] {
+        let file = altered("secret", "edge", &[("camera_url: null", &bad)]);
+        let error = load_edge(&original("project"), &file).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains(secret), "{error}");
+    }
+}
