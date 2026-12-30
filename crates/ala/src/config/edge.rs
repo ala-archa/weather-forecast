@@ -56,7 +56,7 @@ pub struct EdgeLocal {
 pub struct LocalUrl(Url);
 
 impl LocalUrl {
-    fn parse(text: &str) -> Result<Self, &'static str> {
+    pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
         match Url::parse(text) {
             Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(Self(url)),
             Ok(_) => Err("must use http or https"),

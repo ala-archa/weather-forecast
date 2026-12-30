@@ -31,6 +31,7 @@ fn context() -> SnapshotContext {
         calibration: None,
         project_sha256: Sha256Digest::of(PROJECT),
         node_sha256: Sha256Digest::of(b"node"),
+        lab_sha256: None,
     }
 }
 
@@ -113,9 +114,9 @@ fn run_scenario(name: &str, disturbance: Disturbance) -> Vec<(String, Vec<u8>)> 
             && [15, 69, 128].contains(&minute)
         {
             clock.step(step).unwrap();
-            assert_eq!(guard.now(&clock), Err(ClockError::Jumped(step)));
+            assert!(matches!(guard.now(&clock), Err(ClockError::Jumped(_))));
             clock.advance(20).unwrap();
-            assert_eq!(guard.now(&clock), Err(ClockError::Jumped(step)));
+            assert!(matches!(guard.now(&clock), Err(ClockError::Jumped(_))));
             clock.step(-step).unwrap();
             clock.advance(40).unwrap();
         } else {

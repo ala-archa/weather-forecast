@@ -21,6 +21,7 @@ fn unsupported_arguments_are_rejected() {
         &["--unknown"],
         &["--version", "extra"],
         &["check-config", "one"],
+        &["run-lab"],
     ] {
         let out = run(args).unwrap();
         assert_eq!(out.status.code(), Some(2), "args: {args:?}");
@@ -30,6 +31,15 @@ fn unsupported_arguments_are_rejected() {
                 .unwrap()
                 .starts_with("Usage: valley")
         );
+    }
+}
+
+#[test]
+fn run_is_refused_outside_of_the_stand() {
+    for args in [&["run"][..], &["run", "project.yaml", "node.yaml"]] {
+        let out = run(args).unwrap();
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        assert!(String::from_utf8(out.stderr).unwrap().contains("--lab"));
     }
 }
 

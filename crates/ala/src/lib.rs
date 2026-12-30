@@ -7,6 +7,7 @@ pub mod clock;
 pub mod config;
 pub mod domain;
 pub mod ingest;
+pub mod node;
 pub mod store;
 
 /// Version of the forecast package format, the `schema` field of a manifest.

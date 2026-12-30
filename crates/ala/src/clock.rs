@@ -1,19 +1,26 @@
 //! Sources of time and detection of clock changes.
 
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::time::{ClockId, clock_gettime};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{TimeError, UtcSecond};
+use crate::store::files::{read_bounded, write_atomic};
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Error)]
 pub enum ClockError {
     #[error("system clock is outside of the supported range")]
     OutOfRange,
     #[error("clock jumped by {0} s and cannot be trusted")]
     Jumped(i64),
+    #[error("{}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
 }
 
 impl From<TimeError> for ClockError {
@@ -92,6 +99,111 @@ impl Clock for ManualClock {
     }
 }
 
+const MAX_CLOCK_FILE_BYTES: u64 = 1024;
+
+/// Clock shared by all processes of the test stand.
+///
+/// Follows the system clock at a fixed distance. The file is read every time, so
+/// the stand can let time pass for running processes.
+#[derive(Debug, Clone)]
+pub struct LabClock {
+    file: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabTime {
+    /// Distance from the system clock when the stand was created.
+    offset_s: i64,
+    /// Time passed on request, moves both clocks.
+    advanced_s: u64,
+}
+
+impl LabClock {
+    pub fn open(file: impl Into<PathBuf>) -> Self {
+        Self { file: file.into() }
+    }
+
+    /// Starts the clock at the given time, unless it runs already.
+    pub fn create(file: impl Into<PathBuf>, start: UtcSecond) -> Result<Self, ClockError> {
+        let clock = Self::open(file);
+        match clock.load() {
+            Ok(_) => {}
+            Err(ClockError::File { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                clock.store(LabTime {
+                    offset_s: start.unix() - SystemClock.read()?.utc.unix(),
+                    advanced_s: 0,
+                })?;
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(clock)
+    }
+
+    /// Lets time pass for every process that uses the clock.
+    pub fn advance(&self, seconds: u32) -> Result<(), ClockError> {
+        let mut time = self.load()?;
+        time.advanced_s = time
+            .advanced_s
+            .checked_add(u64::from(seconds))
+            .ok_or(ClockError::OutOfRange)?;
+        time.apply(SystemClock.read()?)?;
+        self.store(time)
+    }
+
+    fn load(&self) -> Result<LabTime, ClockError> {
+        let bytes =
+            read_bounded(&self.file, MAX_CLOCK_FILE_BYTES).map_err(|error| self.failed(error))?;
+        serde_json::from_slice(&bytes).map_err(|error| self.failed(error.into()))
+    }
+
+    fn store(&self, time: LabTime) -> Result<(), ClockError> {
+        let bytes = serde_json::to_vec(&time).map_err(|error| self.failed(error.into()))?;
+        let (Some(dir), Some(name)) = (
+            self.file.parent(),
+            self.file.file_name().and_then(OsStr::to_str),
+        ) else {
+            return Err(self.failed(io::ErrorKind::InvalidFilename.into()));
+        };
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        write_atomic(dir, name, &bytes).map_err(|error| self.failed(error))
+    }
+
+    fn failed(&self, source: io::Error) -> ClockError {
+        ClockError::File {
+            path: self.file.clone(),
+            source,
+        }
+    }
+}
+
+impl LabTime {
+    fn apply(self, system: ClockReading) -> Result<ClockReading, ClockError> {
+        let advanced = i64::try_from(self.advanced_s).map_err(|_| ClockError::OutOfRange)?;
+        let shift = self
+            .offset_s
+            .checked_add(advanced)
+            .ok_or(ClockError::OutOfRange)?;
+        Ok(ClockReading {
+            utc: system.utc.checked_add(shift)?,
+            since_boot: system
+                .since_boot
+                .checked_add(Duration::from_secs(self.advanced_s))
+                .ok_or(ClockError::OutOfRange)?,
+        })
+    }
+}
+
+impl Clock for LabClock {
+    fn read(&self) -> Result<ClockReading, ClockError> {
+        self.load()?.apply(SystemClock.read()?)
+    }
+}
+
 /// Refuses time after the wall clock was changed.
 ///
 /// Trust returns when the clock is set back, or with a new guard after a restart.
@@ -150,7 +262,7 @@ mod tests {
             let result = guard.now(&clock);
             assert_eq!(result.is_ok(), ok, "{step}: {result:?}");
             if !ok {
-                assert_eq!(result, Err(ClockError::Jumped(step)));
+                assert!(matches!(result, Err(ClockError::Jumped(drift)) if drift == step));
             }
         }
     }
@@ -174,7 +286,8 @@ mod tests {
             clock.step(jump).unwrap();
             for _ in 0..48 {
                 clock.advance(3600).unwrap();
-                assert_eq!(guard.now(&clock), Err(ClockError::Jumped(jump)));
+                let result = guard.now(&clock);
+                assert!(matches!(result, Err(ClockError::Jumped(drift)) if drift == jump));
             }
             assert!(ClockGuard::new(120).now(&clock).is_ok());
             clock.step(-jump).unwrap();
@@ -189,5 +302,30 @@ mod tests {
         assert!(first.utc > "2026-01-01T00:00:00Z".parse().unwrap());
         assert!(SystemClock.read().unwrap().since_boot >= first.since_boot);
         assert!(guard.now(&SystemClock).is_ok() && guard.now(&SystemClock).is_ok());
+    }
+
+    #[test]
+    fn lab_clock_is_shared_and_moves_without_a_jump() {
+        let dir = std::env::temp_dir().join(format!("ala-lab-clock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clock.json");
+        let start = "2026-01-01T00:02:00Z".parse().unwrap();
+        assert!(LabClock::open(&file).read().is_err());
+
+        let clock = LabClock::create(&file, start).unwrap();
+        let (mut guard, other) = (ClockGuard::new(120), LabClock::open(&file));
+        let first = guard.now(&clock).unwrap();
+        assert!((0..60).contains(&(first.unix() - start.unix())));
+        other.advance(3600).unwrap();
+        let second = guard.now(&clock).unwrap();
+        assert!((3600..3660).contains(&(second.unix() - first.unix())));
+
+        // Creating it again does not start over.
+        let again = LabClock::create(&file, start).unwrap();
+        assert!(again.read().unwrap().utc >= second);
+
+        std::fs::write(&file, "{}").unwrap();
+        assert!(LabClock::create(&file, start).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

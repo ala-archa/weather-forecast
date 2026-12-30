@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 pub use self::edge::{EdgeLocal, EdgeMap, EdgeSettings, EdgeSync, LocalUrl};
-pub use self::lab::{Egress, LabLimits, LabLink, LabSettings};
+pub use self::lab::{
+    EDGE_ADDRESS, EDGE_HOST, Egress, LabLimits, LabLink, LabSettings, VALLEY_ADDRESS,
+};
 pub use self::project::{
     Algorithm, Area, Clock, Ensemble, Family, Forecast, Ice, ProjectSettings, ShadowModel, Station,
     Terrain,
@@ -82,6 +84,15 @@ pub struct Loaded<T> {
     pub project_bytes: Vec<u8>,
     pub project_digest: Sha256Digest,
     pub node_digest: Sha256Digest,
+    /// Present only on the test stand.
+    pub lab: Option<LabRun>,
+}
+
+/// What a node has to know about the stand it runs on.
+#[derive(Debug, Clone)]
+pub struct LabRun {
+    pub digest: Sha256Digest,
+    pub clock_file: PathBuf,
 }
 
 impl<T> Loaded<T> {
@@ -94,6 +105,7 @@ impl<T> Loaded<T> {
             calibration: None,
             project_sha256: self.project_digest,
             node_sha256: self.node_digest,
+            lab_sha256: self.lab.as_ref().map(|lab| lab.digest),
         }
     }
 }
@@ -110,6 +122,49 @@ pub fn load_lab(project: &Path, lab: &Path) -> Result<Loaded<LabSettings>, Confi
     load(project, lab, lab::check)
 }
 
+/// Valley settings as they apply on the test stand.
+pub fn load_valley_in_lab(
+    project: &Path,
+    valley: &Path,
+    lab: &Path,
+) -> Result<Loaded<ValleySettings>, ConfigError> {
+    overlay(load_valley(project, valley), lab, LabSettings::apply_valley)
+}
+
+/// Edge settings as they apply on the test stand.
+pub fn load_edge_in_lab(
+    project: &Path,
+    edge: &Path,
+    lab: &Path,
+) -> Result<Loaded<EdgeSettings>, ConfigError> {
+    overlay(load_edge(project, edge), lab, LabSettings::apply_edge)
+}
+
+fn overlay<T>(
+    loaded: Result<Loaded<T>, ConfigError>,
+    lab_file: &Path,
+    apply: fn(&LabSettings, &mut T),
+) -> Result<Loaded<T>, ConfigError> {
+    match (loaded, load_file(lab_file, lab::check)) {
+        (Ok(mut loaded), Ok((lab, file))) => {
+            lab.apply_project(&mut loaded.project);
+            apply(&lab, &mut loaded.node);
+            loaded.lab = Some(LabRun {
+                digest: file.digest,
+                clock_file: lab.clock_file(),
+            });
+            Ok(loaded)
+        }
+        (loaded, lab) => Err(ConfigError {
+            problems: [loaded.err().map(|error| error.problems), lab.err()]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect(),
+        }),
+    }
+}
+
 fn load<Raw: DeserializeOwned, T>(
     project_file: &Path,
     node_file: &Path,
@@ -124,6 +179,7 @@ fn load<Raw: DeserializeOwned, T>(
             project_bytes: project_file.bytes,
             project_digest: project_file.digest,
             node_digest: node_file.digest,
+            lab: None,
         }),
         (project, node) => Err(ConfigError {
             problems: [project.err(), node.err()]

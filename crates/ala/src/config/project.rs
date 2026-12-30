@@ -44,6 +44,9 @@ pub struct Area {
 pub enum Terrain {
     #[serde(rename = "hma8_mos_v1")]
     Hma8MosV1,
+    /// Set only by the test stand, never read from a file.
+    #[serde(skip_deserializing)]
+    Cop30DemoRgi7,
 }
 
 impl Terrain {
@@ -51,6 +54,7 @@ impl Terrain {
     pub fn id(self) -> &'static str {
         match self {
             Self::Hma8MosV1 => "hma8_mos_v1",
+            Self::Cop30DemoRgi7 => "cop30-demo-rgi7",
         }
     }
 }
@@ -114,6 +118,9 @@ pub struct Forecast {
 pub enum Algorithm {
     #[serde(rename = "baseline-1")]
     Baseline1,
+    /// Set only by the test stand, never read from a file.
+    #[serde(skip_deserializing)]
+    SyntheticV1,
 }
 
 impl Algorithm {
@@ -121,6 +128,7 @@ impl Algorithm {
     pub fn id(self) -> &'static str {
         match self {
             Self::Baseline1 => "baseline-1",
+            Self::SyntheticV1 => "synthetic-v1",
         }
     }
 }

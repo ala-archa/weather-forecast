@@ -1,10 +1,24 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use url::Url;
 
-use super::Problem;
 use super::check::Check;
+use super::{Algorithm, EdgeSettings, LocalUrl, Problem, ProjectSettings, Terrain, ValleySettings};
 use crate::domain::{Mode, StreamId, UtcSecond};
+
+/// Addresses of the private link between the nodes of the stand.
+pub const VALLEY_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
+pub const EDGE_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
+/// Name of the edge node in its test certificate.
+pub const EDGE_HOST: &str = "edge.test";
+
+const SYNC_PORT: u16 = 9443;
+const MAP_PORT: u16 = 9080;
+const SYNC_URL: &str = "https://edge.test:9443/sync/v1";
+const VALLEY_SAN: &str = "valley.test";
+const PROMETHEUS_URL: &str = "http://127.0.0.1:9090";
 
 /// Overrides of the isolated test stand.
 #[derive(Debug, Clone)]
@@ -19,6 +33,69 @@ pub struct LabSettings {
     pub valley: LabLimits,
     pub edge: LabLimits,
     pub link: LabLink,
+    sync_url: Url,
+    prometheus_url: LocalUrl,
+}
+
+impl LabSettings {
+    pub fn valley_root(&self) -> PathBuf {
+        self.root.join("valley")
+    }
+
+    pub fn edge_root(&self) -> PathBuf {
+        self.root.join("edge")
+    }
+
+    pub fn pki_dir(&self) -> PathBuf {
+        self.root.join("pki")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    pub fn clock_file(&self) -> PathBuf {
+        self.root.join("clock.json")
+    }
+
+    pub(super) fn apply_project(&self, project: &mut ProjectSettings) {
+        project.area.terrain = Terrain::Cop30DemoRgi7;
+        project.forecast.algorithm = Algorithm::SyntheticV1;
+    }
+
+    /// Every address and secret of the original file is replaced, none may be used here.
+    pub(super) fn apply_valley(&self, valley: &mut ValleySettings) {
+        valley.mode = self.mode;
+        valley.stream = self.stream.clone();
+        valley.root = self.valley_root();
+        valley.threads = self.valley.threads;
+        valley.memory_mib = self.valley.memory_mib;
+        valley.network.earthdata_token_file = None;
+        let pki = self.pki_dir();
+        valley.link.url = self.sync_url.clone();
+        valley.link.client_cert = pki.join("valley.pem");
+        valley.link.client_key = pki.join("valley.key");
+        valley.link.ca = pki.join("test-ca.pem");
+        valley.link.rate_bps = self.link.rate_bps;
+    }
+
+    /// Every address and secret of the original file is replaced, none may be used here.
+    pub(super) fn apply_edge(&self, edge: &mut EdgeSettings) {
+        edge.mode = self.mode;
+        edge.stream = self.stream.clone();
+        edge.root = self.edge_root();
+        let pki = self.pki_dir();
+        edge.sync.listen = SocketAddr::new(IpAddr::V4(EDGE_ADDRESS), SYNC_PORT);
+        edge.sync.server_cert = pki.join("edge.pem");
+        edge.sync.server_key = pki.join("edge.key");
+        edge.sync.ca = pki.join("test-ca.pem");
+        edge.sync.client_san = VALLEY_SAN.to_owned();
+        edge.map.listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), MAP_PORT);
+        edge.local.prometheus_url = self.prometheus_url.clone();
+        edge.local.frames_enabled = false;
+        edge.local.camera_url = None;
+        edge.local.analyzer_url = None;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -77,19 +154,28 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<LabSettings, Vec<Problem>> 
     check.range("edge.memory_mib", raw.edge.memory_mib, 64..=1_048_576);
     check.range("link.rate_bps", raw.link.rate_bps, 8_000..=80_000_000);
     check.range("link.rtt_ms", raw.link.rtt_ms, 0..=60_000);
-    let settings = stream
-        .zip(clock_utc)
-        .map(|(stream, clock_utc)| LabSettings {
-            mode: raw.mode,
-            stream,
-            root,
-            egress: raw.egress,
-            clock_utc,
-            terrain,
-            ice,
-            valley: raw.valley,
-            edge: raw.edge,
-            link: raw.link,
-        });
+    let urls = check
+        .parsed("link", Url::parse(SYNC_URL))
+        .zip(check.parsed("link", LocalUrl::parse(PROMETHEUS_URL)));
+    let settings =
+        stream
+            .zip(clock_utc)
+            .zip(urls)
+            .map(
+                |((stream, clock_utc), (sync_url, prometheus_url))| LabSettings {
+                    mode: raw.mode,
+                    stream,
+                    root,
+                    egress: raw.egress,
+                    clock_utc,
+                    terrain,
+                    ice,
+                    valley: raw.valley,
+                    edge: raw.edge,
+                    link: raw.link,
+                    sync_url,
+                    prometheus_url,
+                },
+            );
     check.finish(settings)
 }

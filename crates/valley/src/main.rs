@@ -1,10 +1,14 @@
 //! Valley server: ingest, forecast and delivery.
 
+use std::convert::Infallible;
+use std::error::Error;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use ala::config::load_valley;
+use ala::config::{ConfigError, Loaded, ValleySettings, load_valley, load_valley_in_lab};
+use ala::node::{Node, log};
+use ala::store::{Ledger, SnapshotStore};
 
 const USAGE_ERROR: u8 = 2;
 
@@ -23,12 +27,51 @@ fn main() -> ExitCode {
         [command, project, node] if command == "check-config" => {
             check_config(Path::new(project), Path::new(node))
         }
+        [command, lab_flag, lab, project, node] if command == "run" && lab_flag == "--lab" => {
+            let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
+            run(config)
+        }
+        [command, ..] if command == "run" => {
+            eprintln!("valley: only the test stand is supported yet, use run --lab");
+            ExitCode::from(USAGE_ERROR)
+        }
         _ => {
             eprintln!("Usage: valley --version");
             eprintln!("       valley check-config <project.yaml> <valley.yaml>");
+            eprintln!("       valley run --lab <lab.yaml> <project.yaml> <valley.yaml>");
             ExitCode::from(USAGE_ERROR)
         }
     }
+}
+
+fn run(config: Result<Loaded<ValleySettings>, ConfigError>) -> ExitCode {
+    // A node never finishes by itself, only an error ends it.
+    let Err(error) = config.map_err(Into::into).and_then(|config| serve(&config));
+    eprintln!("valley: {error}");
+    ExitCode::FAILURE
+}
+
+/// Closes every hour with a snapshot of its inputs.
+fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> {
+    let node = Node::start("valley", &config.node.root, config)?;
+    let store = SnapshotStore::open(&config.node.root)?;
+    store.put_object(&config.project_bytes)?;
+    let mut ledger = Ledger::new();
+    if let Some(cutoff) = store.last_cutoff()? {
+        ledger.restore_cutoff(cutoff);
+    }
+    node.run(|now| {
+        if let Some(cutoff) = ledger.advance(now) {
+            let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
+            store.save(&snapshot)?;
+            let inputs = snapshot.inputs.len();
+            log(
+                "valley",
+                format_args!("cutoff {cutoff} closed, {inputs} inputs"),
+            );
+        }
+        Ok(())
+    })
 }
 
 fn check_config(project: &Path, node: &Path) -> ExitCode {

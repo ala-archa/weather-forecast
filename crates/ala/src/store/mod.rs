@@ -2,7 +2,9 @@
 
 pub(crate) mod files;
 mod ledger;
+mod lock;
 mod snapshots;
 
 pub use self::ledger::{Admission, Ledger, LedgerError};
+pub use self::lock::{FileLock, LockError};
 pub use self::snapshots::{SnapshotStore, StoreError};

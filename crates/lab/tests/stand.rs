@@ -1,0 +1,316 @@
+//! Every test builds a real stand, unprivileged user namespaces are required.
+// Clippy exempts only test functions, not the helpers they share.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashSet;
+use std::fs;
+use std::net::TcpListener;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const LAB: &str = env!("CARGO_BIN_EXE_lab");
+const REPOSITORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+fn text(output: &Output) -> String {
+    let (out, err) = (&output.stdout, &output.stderr);
+    String::from_utf8_lossy(out).into_owned() + &String::from_utf8_lossy(err)
+}
+
+fn sh(script: &str) -> Output {
+    Command::new("sh").args(["-c", script]).output().unwrap()
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Stand of one test, stopped even when the test fails.
+struct Stand {
+    dir: PathBuf,
+}
+
+impl Stand {
+    fn prepared(test: &str) -> Self {
+        for node in ["valley", "edge"] {
+            let file = Path::new(LAB).with_file_name(node);
+            assert!(file.is_file(), "build the whole workspace first");
+        }
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(dir.join("config")).unwrap();
+        for name in ["project", "valley", "edge", "lab"] {
+            let text = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
+            let text = text.replace("root: ../var/lab", "root: ../state");
+            fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
+        }
+        let stand = Self {
+            dir: dir.canonicalize().unwrap(),
+        };
+        stand.prepare();
+        stand
+    }
+
+    fn prepare(&self) {
+        let script = format!("{REPOSITORY}/doc/ala-archa-rust-spec-v1.0/lab/make-test-pki.sh");
+        let output = self.lab("prepare", &[&script]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    fn lab(&self, command: &str, args: &[&str]) -> Output {
+        Command::new(LAB)
+            .arg(command)
+            .arg(self.dir.join("config"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn up(&self) {
+        let output = self.lab("up", &[]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    fn down(&self) {
+        let output = self.lab("down", &[]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    fn is_running(&self) -> bool {
+        text(&self.lab("status", &[])).starts_with("running")
+    }
+
+    fn state(&self, path: &str) -> PathBuf {
+        self.dir.join("state").join(path)
+    }
+
+    fn log(&self, name: &str) -> String {
+        fs::read_to_string(self.state(&format!("logs/{name}.log"))).unwrap()
+    }
+
+    /// Processes of this stand that run the given program and command.
+    fn processes(&self, program: &str, command: &str) -> Vec<u32> {
+        let config = self.dir.join("config");
+        let config = config.to_str().unwrap();
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().to_str()?.parse().ok())
+            .filter(|pid| {
+                let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                let line = String::from_utf8_lossy(&line);
+                let mut args = line.split('\0');
+                args.next().is_some_and(|name| name.ends_with(program))
+                    && args.any(|arg| arg == command)
+                    && line.contains(config)
+            })
+            .collect()
+    }
+
+    fn process(&self, program: &str, command: &str) -> u32 {
+        let found = self.processes(program, command);
+        assert_eq!(found.len(), 1, "{program} {command}: {found:?}");
+        found[0]
+    }
+
+    fn snapshots(&self) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = fs::read_dir(self.state("valley/snapshots"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, fs::read(entry.path()).unwrap())
+            })
+            .filter(|(name, _)| !name.starts_with('.'))
+            .collect();
+        files.sort();
+        files
+    }
+}
+
+impl Drop for Stand {
+    fn drop(&mut self) {
+        self.lab("down", &[]);
+    }
+}
+
+fn namespace(pid: u32, kind: &str) -> PathBuf {
+    fs::read_link(format!("/proc/{pid}/ns/{kind}")).unwrap()
+}
+
+#[test]
+fn two_isolated_processes_with_their_own_directories() {
+    let stand = Stand::prepared("isolated");
+    stand.up();
+    let (valley, edge) = (stand.process("valley", "run"), stand.process("edge", "run"));
+
+    let networks: HashSet<_> = [valley, edge, std::process::id()]
+        .map(|pid| namespace(pid, "net"))
+        .into();
+    assert_eq!(networks.len(), 3);
+    assert!(stand.state("valley/lock").is_file() && stand.state("edge/lock").is_file());
+    assert!(stand.state("valley/snapshots").is_dir() && !stand.state("edge/snapshots").exists());
+
+    // Repeat the check from the network of the running node. The host listens on its
+    // loopback, and the test itself can reach it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap();
+    assert!(std::net::TcpStream::connect(host).is_ok());
+    let supervisor = stand.process("lab", "supervise");
+    for (node, peer) in [(valley, "10.77.0.2:9"), (edge, "10.77.0.1:9")] {
+        let output = sh(&format!(
+            "exec nsenter --preserve-credentials --user=/proc/{supervisor}/ns/user \
+             --pid=/proc/{supervisor}/ns/pid \
+             --net=/proc/{node}/ns/net --mount=/proc/{node}/ns/mnt \
+             \"$(readlink -f \"$(command -v unshare)\")\" --user --map-user 1000 \
+             '{LAB}' probe {peer} {host}"
+        ));
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    let limits = fs::read_to_string(format!("/proc/{edge}/limits")).unwrap();
+    let data = limits.lines().find(|line| line.starts_with("Max data"));
+    assert!(data.unwrap().contains(&(512_u64 << 20).to_string()));
+    let environment = fs::read(format!("/proc/{valley}/environ")).unwrap();
+    assert!(environment.is_empty());
+}
+
+#[test]
+fn probe_finds_a_broken_isolation() {
+    // Not in the directory for test files: a socket path has to be short.
+    let dir = std::env::temp_dir().join(format!("ala-probe-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let _socket = UnixListener::bind(dir.join("socket")).unwrap();
+    let shown = dir.display();
+    let base = "ip link set lo up";
+    let route = "ip link add eth0 type dummy && ip addr add 10.77.0.1/30 dev eth0 \
+                 && ip link set eth0 up && ip route add default dev eth0";
+    let device = "ip link add other type dummy";
+    let mount = format!("mount --bind '{shown}' /run");
+    for (setup, expected) in [
+        (route, "IPv4 route outside"),
+        (device, "unexpected network device other"),
+        (&mount, "socket of the host /run/socket is visible"),
+        ("true", "the process has privileges"),
+    ] {
+        let script = format!("{base} && {setup} && exec '{LAB}' probe 127.0.0.1:9");
+        let output = Command::new("unshare")
+            .args(["-rnm", "sh", "-c", &script])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{setup}");
+        assert!(text(&output).contains(expected), "{}", text(&output));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
+    let stand = Stand::prepared("hours");
+    stand.up();
+    wait_until("first snapshot", || stand.snapshots().len() == 1);
+    assert_eq!(stand.snapshots()[0].0, "20260101T00Z.json");
+
+    assert!(stand.lab("advance", &["3600"]).status.success());
+    wait_until("second snapshot", || stand.snapshots().len() == 2);
+    let before = stand.snapshots();
+    assert_eq!(before[1].0, "20260101T01Z.json");
+    let content = String::from_utf8(before[1].1.clone()).unwrap();
+    assert!(content.contains("synthetic-v1") && content.contains("\"inputs\": []"));
+
+    stand.down();
+    assert!(!stand.is_running());
+    stand.prepare();
+    stand.up();
+    // Longer than the period of the node, so it has looked at the clock again.
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(stand.snapshots(), before);
+    assert!(!stand.log("valley").contains("time is unknown"));
+    assert_eq!(stand.log("valley").matches("closed").count(), 2);
+}
+
+#[test]
+fn state_belongs_to_one_process() {
+    let stand = Stand::prepared("single");
+    // Nothing to stop yet.
+    stand.down();
+    stand.up();
+    let valley = stand.process("valley", "run");
+    let again = stand.lab("up", &[]);
+    assert!(again.status.success() && text(&again).contains("already running"));
+    assert_eq!(stand.process("valley", "run"), valley);
+
+    let config = stand.dir.join("config");
+    for node in ["valley", "edge"] {
+        let output = Command::new(Path::new(LAB).with_file_name(node))
+            .args(["run", "--lab"])
+            .arg(config.join("lab.yaml"))
+            .arg(config.join("project.yaml"))
+            .arg(config.join(format!("{node}.yaml")))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(text(&output).contains("held by another process"));
+    }
+    let script = "/nonexistent";
+    let output = stand.lab("prepare", &[script]);
+    assert!(text(&output).contains("stop the stand first"));
+    stand.down();
+    assert!(stand.processes("valley", "run").is_empty());
+}
+
+#[test]
+fn nothing_survives_a_failure() {
+    let stand = Stand::prepared("failure");
+    // A node, the first process of the stand and its parent on the host.
+    for (program, command) in [
+        ("edge", "run"),
+        ("lab", "supervise"),
+        ("unshare", "supervise"),
+    ] {
+        stand.up();
+        let victim = stand.process(program, command);
+        assert!(sh(&format!("kill -9 {victim}")).status.success());
+        wait_until(program, || {
+            !stand.is_running()
+                && stand.processes("valley", "run").is_empty()
+                && stand.processes("edge", "run").is_empty()
+        });
+    }
+    assert!(stand.log("stand").contains("edge ended unexpectedly"));
+}
+
+#[test]
+fn stand_does_not_start_without_valid_certificates() {
+    let stand = Stand::prepared("certificates");
+    let certificate = stand.state("pki/edge.pem");
+    let output = sh(&format!(
+        "openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=x -keyout /dev/null \
+         -not_before 20250101000000Z -not_after 20250102000000Z -out '{}'",
+        certificate.display()
+    ));
+    assert!(output.status.success(), "{}", text(&output));
+    let output = stand.lab("up", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output).contains("edge.pem") && text(&output).contains("lab-prepare"));
+    assert!(!stand.is_running());
+
+    stand.prepare();
+    stand.up();
+}
+
+#[test]
+fn unsupported_arguments_are_rejected() {
+    for args in [&[][..], &["up"], &["advance", "config", "-1"], &["reset"]] {
+        let output = Command::new(LAB).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(text(&output).starts_with("Usage: lab"));
+    }
+}

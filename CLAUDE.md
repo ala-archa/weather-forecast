@@ -27,6 +27,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
 make spec-check     # целостность ТЗ и эталонный стенд
+make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки
+make lab-up         # оба узла в изолированной сети, состояние в var/lab
+make lab-status     # и lab-down: остановка с сохранением состояния
+cargo run -p lab -- advance config 3600  # сдвинуть время стенда на час
 # Проверка конфигурации узла, для edge аналогично
 cargo run -p valley -- check-config config/project.yaml config/valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест
@@ -83,7 +87,7 @@ Prometheus, камера → edge (RPi 4: журнал наблюдений, п�
 ```
 
 - `edge` не считает прогноз и не ходит в интернет. Без связи он отдаёт последний целый выпуск с честным возрастом.
-- `crates/ala` — общая библиотека, `crates/valley` и `crates/edge` — бинарники. Модули создаются на своём шаге, без пустых заготовок. Границы модулей: `domain` (типы и единицы, без часов ОС, сети и SQL), `ingest`, `geo`, `core` (чистый расчёт над неизменяемым снимком), `store`, `wire` (формат пакета, общий для обеих платформ), `valley`, `edge`, `lab`. GDAL/PROJ и ecCodes подключаются только в `crates/valley`, не через feature в `ala`: Cargo объединяет features при сборке workspace, и библиотеки попали бы в `edge`.
+- `crates/ala` — общая библиотека, `crates/valley` и `crates/edge` — бинарники, `crates/lab` — стенд, который запускает их же в отдельных пространствах имён без выхода в сеть. Тестам `lab` нужны собранные `valley` и `edge`, поэтому запускать их со всем workspace. Модули создаются на своём шаге, без пустых заготовок. Границы модулей: `domain` (типы и единицы, без часов ОС, сети и SQL), `ingest`, `geo`, `core` (чистый расчёт над неизменяемым снимком), `store`, `wire` (формат пакета, общий для обеих платформ), `valley`, `edge`, `lab`. GDAL/PROJ и ecCodes подключаются только в `crates/valley`, не через feature в `ala`: Cargo объединяет features при сборке workspace, и библиотеки попали бы в `edge`.
 - `unwrap`, `expect`, `panic!` и `unsafe` вне тестов запрещены линтами workspace.
 - Выпуск: манифест, `static` (2 плоскости) и 72–84 часовых объекта по 18 плоскостей i16 LE, каждый отдельным Zstd-фреймом. Передаётся блоками по 256 КиБ, активируется атомарно через commit.
 - Python в комплекте только вспомогательный. Код продукта, включая декодирование и синхронизацию, — на Rust.

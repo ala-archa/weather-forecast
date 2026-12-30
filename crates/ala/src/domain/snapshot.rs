@@ -32,6 +32,8 @@ pub struct SnapshotContext {
     pub project_sha256: Sha256Digest,
     /// Only the digest is kept, the file names private addresses.
     pub node_sha256: Sha256Digest,
+    /// Present only on the test stand.
+    pub lab_sha256: Option<Sha256Digest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

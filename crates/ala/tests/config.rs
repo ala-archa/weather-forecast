@@ -4,7 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ala::config::{ConfigError, load_edge, load_lab, load_valley};
+use ala::config::{
+    ConfigError, load_edge, load_edge_in_lab, load_lab, load_valley, load_valley_in_lab,
+};
 use ala::domain::Mode;
 
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
@@ -949,4 +951,65 @@ fn camera_credentials_are_never_printed() {
         let error = load_edge(&original("project"), &file).unwrap_err();
         assert!(!format!("{error} {error:?}").contains(secret), "{error}");
     }
+}
+
+#[test]
+fn lab_profile_replaces_every_address_and_secret() {
+    let (project, lab) = (original("project"), original("lab"));
+    let root = Path::new(CONFIG).join("../var/lab");
+
+    let plain = load_valley(&project, &original("valley")).unwrap();
+    let valley = load_valley_in_lab(&project, &original("valley"), &lab).unwrap();
+    assert_eq!(valley.node.mode, Mode::Synthetic);
+    assert_eq!(valley.node.stream.as_str(), "demo-compact-v1");
+    assert_eq!(valley.node.root, root.join("valley"));
+    assert_eq!((valley.node.threads, valley.node.memory_mib), (10, 16384));
+    assert_eq!(
+        valley.node.link.url.as_str(),
+        "https://edge.test:9443/sync/v1"
+    );
+    assert_eq!(valley.node.link.client_key, root.join("pki/valley.key"));
+    assert_eq!(valley.node.network.earthdata_token_file, None);
+    let text = format!("{:?}", valley.node);
+    assert!(!text.contains("/run/") && !text.contains("/etc/"), "{text}");
+    // Everything else stays as it was written.
+    assert_eq!(valley.node.link.poll_seconds, plain.node.link.poll_seconds);
+    assert_eq!(valley.node_digest, plain.node_digest);
+
+    let edge = load_edge_in_lab(&project, &original("edge"), &lab).unwrap();
+    assert_eq!(edge.node.mode, Mode::Synthetic);
+    assert_eq!(edge.node.root, root.join("edge"));
+    assert_eq!(edge.node.sync.listen.to_string(), "10.77.0.2:9443");
+    assert!(edge.node.map.listen.ip().is_loopback());
+    let text = format!("{:?}", edge.node);
+    assert!(!text.contains("/run/") && !text.contains("/etc/"), "{text}");
+
+    let context = valley.snapshot_context();
+    assert_eq!(context.terrain, "cop30-demo-rgi7");
+    assert_eq!(context.algorithm, "synthetic-v1");
+    assert!(context.lab_sha256.is_some());
+    assert_eq!(plain.snapshot_context().lab_sha256, None);
+}
+
+#[test]
+fn synthetic_values_are_not_accepted_from_files() {
+    let demo = [("terrain: hma8_mos_v1", "terrain: cop30-demo-rgi7")];
+    let file = altered("synthetic", "project", &demo);
+    assert!(load("project", &file).is_err());
+    let demo = [("algorithm: baseline-1", "algorithm: synthetic-v1")];
+    let file = altered("synthetic", "project", &demo);
+    assert!(load("project", &file).is_err());
+}
+
+#[test]
+fn problems_of_all_three_files_are_reported() {
+    let valley = altered("three", "valley", &[("threads: 20", "threads: 0")]);
+    let lab = altered("three", "lab", &[("rtt_ms: 300", "rtt_ms: 90000")]);
+    let error = load_valley_in_lab(&original("project"), &valley, &lab).unwrap_err();
+    let fields: Vec<_> = error
+        .problems
+        .iter()
+        .map(|problem| problem.field.as_deref().unwrap())
+        .collect();
+    assert_eq!(fields, ["threads", "link.rtt_ms"]);
 }
