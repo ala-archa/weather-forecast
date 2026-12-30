@@ -1013,3 +1013,27 @@ fn problems_of_all_three_files_are_reported() {
         .collect();
     assert_eq!(fields, ["threads", "link.rtt_ms"]);
 }
+
+#[test]
+fn station_must_be_inside_of_the_area() {
+    let (lat, lon) = ("lat: 42.53494", "lon: 74.528937");
+    for (from, to, reason) in [
+        (lat, "lat: 42.5400", "outside of the area"),
+        (lat, "lat: 42.4940", "outside of the area"),
+        (lon, "lon: 74.5190", "outside of the area"),
+        (lon, "lon: 74.5820", "outside of the area"),
+        ("north: 4709805", "north: 4709280", "outside of the area"),
+        (lon, "lon: 71.0", "UTM zone 43"),
+        (lat, "lat: -42.53494", "UTM zone 43"),
+    ] {
+        assert_rejected("station-area", "project", &[(from, to)], "station", reason);
+    }
+    let swapped = [(lat, "lat: 74.528937"), (lon, "lon: 42.53494")];
+    assert_rejected(
+        "station-area",
+        "project",
+        &swapped,
+        "station",
+        "UTM zone 43",
+    );
+}

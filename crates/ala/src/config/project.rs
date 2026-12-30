@@ -5,9 +5,8 @@ use serde::Deserialize;
 
 use super::Problem;
 use super::check::Check;
+use crate::geo::{Cell, EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
 
-/// Side of the grid in format v1.
-const GRID_CELLS: u32 = 167;
 const PUBLISH_HOURS: u32 = 72;
 
 /// Settings shared by both nodes.
@@ -20,6 +19,14 @@ pub struct ProjectSettings {
     pub station: Station,
     pub clock: Clock,
     pub forecast: Forecast,
+}
+
+impl ProjectSettings {
+    /// The cell of the station, absent when it is outside of the grid.
+    pub fn station_cell(&self) -> Result<Option<Cell>, ProjectionError> {
+        let point = Utm43::try_from(self.station.location())?;
+        Ok(self.area.grid().locate(point))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -38,6 +45,12 @@ pub struct Area {
     pub halo_cells: u32,
     pub terrain: Terrain,
     pub ice: Ice,
+}
+
+impl Area {
+    pub fn grid(&self) -> Grid {
+        Grid::new(self.west, self.north)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -85,6 +98,15 @@ pub struct Station {
     pub use_rh: bool,
     pub use_lux: bool,
     pub use_camera_features: bool,
+}
+
+impl Station {
+    pub fn location(&self) -> LonLat {
+        LonLat {
+            lon: self.lon,
+            lat: self.lat,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -159,8 +181,17 @@ pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings
     let mut check = Check::new(file);
     check.version(raw.version);
     check.equal("timezone", raw.timezone.as_str(), "Asia/Bishkek");
+    let known = check.problem_count();
     check_area(&mut check, &raw.area);
     check_station(&mut check, &raw.station);
+    // A wrong edge or coordinate is already reported, the cell would only repeat it.
+    if check.problem_count() == known {
+        match raw.station_cell() {
+            Ok(Some(_)) => {}
+            Ok(None) => check.fail("station", "is outside of the area"),
+            Err(error) => check.fail("station", error),
+        }
+    }
     check_clock(&mut check, &raw.clock);
     check_forecast(&mut check, &raw.forecast);
     check.finish(Some(raw))
@@ -168,13 +199,13 @@ pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings
 
 fn check_area(check: &mut Check<'_>, area: &Area) {
     check.ensure(!area.id.is_empty(), "area.id", "must not be empty");
-    check.equal("area.pixel_m", area.pixel_m, 30);
-    check.equal("area.crs", area.crs.as_str(), "EPSG:32643");
+    check.equal("area.pixel_m", area.pixel_m, PIXEL_M);
+    check.equal("area.crs", area.crs.as_str(), &format!("EPSG:{EPSG}"));
     check.equal("area.vertical", area.vertical.as_str(), "EGM2008");
     check.range("area.west", area.west, 100_000..=900_000);
     check.range("area.north", area.north, 0..=10_000_000);
-    check.equal("area.cols", area.cols, GRID_CELLS);
-    check.equal("area.rows", area.rows, GRID_CELLS);
+    check.equal("area.cols", area.cols, SIDE);
+    check.equal("area.rows", area.rows, SIDE);
     check.range("area.halo_cells", area.halo_cells, 0..=1000);
 }
 

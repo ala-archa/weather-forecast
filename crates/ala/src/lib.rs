@@ -6,6 +6,7 @@
 pub mod clock;
 pub mod config;
 pub mod domain;
+pub mod geo;
 pub mod ingest;
 pub mod node;
 pub mod store;

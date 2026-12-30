@@ -60,6 +60,9 @@ fn check_config(project: &Path, node: &Path) -> ExitCode {
         Ok(config) => {
             println!("mode {}", config.node.mode);
             println!("stream {}", config.node.stream);
+            if let Ok(Some(cell)) = config.project.station_cell() {
+                println!("station cell [{}, {}]", cell.row(), cell.col());
+            }
             println!("project sha256 {}", config.project_digest);
             println!("edge sha256 {}", config.node_digest);
             ExitCode::SUCCESS

@@ -30,6 +30,10 @@ impl<'a> Check<'a> {
         }
     }
 
+    pub(super) fn problem_count(&self) -> usize {
+        self.problems.len()
+    }
+
     pub(super) fn fail(&mut self, field: &str, reason: impl Display) {
         self.problems
             .push(Problem::new(self.file, Some(field), reason));
