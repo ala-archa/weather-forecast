@@ -46,10 +46,28 @@ pub enum Terrain {
     Hma8MosV1,
 }
 
+impl Terrain {
+    /// Identifier used in snapshots and manifests.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Hma8MosV1 => "hma8_mos_v1",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Ice {
     #[serde(rename = "rgi7")]
     Rgi7,
+}
+
+impl Ice {
+    /// Identifier used in snapshots and manifests.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Rgi7 => "rgi7",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,6 +114,15 @@ pub struct Forecast {
 pub enum Algorithm {
     #[serde(rename = "baseline-1")]
     Baseline1,
+}
+
+impl Algorithm {
+    /// Identifier used in snapshots and manifests.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Baseline1 => "baseline-1",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]

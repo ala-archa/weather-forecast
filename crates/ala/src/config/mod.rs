@@ -21,7 +21,8 @@ pub use self::project::{
     Terrain,
 };
 pub use self::valley::{ValleyLink, ValleyNetwork, ValleySettings};
-pub use self::yaml::FileDigest;
+
+use crate::domain::{Sha256Digest, SnapshotContext};
 
 /// One violation, never quoting values that may hold credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,8 +78,24 @@ impl std::error::Error for ConfigError {}
 pub struct Loaded<T> {
     pub project: ProjectSettings,
     pub node: T,
-    pub project_digest: FileDigest,
-    pub node_digest: FileDigest,
+    /// Exact contents of the project file, it holds no secrets.
+    pub project_bytes: Vec<u8>,
+    pub project_digest: Sha256Digest,
+    pub node_digest: Sha256Digest,
+}
+
+impl<T> Loaded<T> {
+    /// Versions and settings that a calculation depends on.
+    pub fn snapshot_context(&self) -> SnapshotContext {
+        SnapshotContext {
+            algorithm: self.project.forecast.algorithm.id().to_owned(),
+            terrain: self.project.area.terrain.id().to_owned(),
+            ice: self.project.area.ice.id().to_owned(),
+            calibration: None,
+            project_sha256: self.project_digest,
+            node_sha256: self.node_digest,
+        }
+    }
 }
 
 pub fn load_valley(project: &Path, valley: &Path) -> Result<Loaded<ValleySettings>, ConfigError> {
@@ -101,11 +118,12 @@ fn load<Raw: DeserializeOwned, T>(
     let project = load_file(project_file, project::check);
     let node = load_file(node_file, check_node);
     match (project, node) {
-        (Ok((project, project_digest)), Ok((node, node_digest))) => Ok(Loaded {
+        (Ok((project, project_file)), Ok((node, node_file))) => Ok(Loaded {
             project,
             node,
-            project_digest,
-            node_digest,
+            project_bytes: project_file.bytes,
+            project_digest: project_file.digest,
+            node_digest: node_file.digest,
         }),
         (project, node) => Err(ConfigError {
             problems: [project.err(), node.err()]
@@ -117,10 +135,20 @@ fn load<Raw: DeserializeOwned, T>(
     }
 }
 
+/// Contents of a file that passed every check.
+struct Checked {
+    digest: Sha256Digest,
+    bytes: Vec<u8>,
+}
+
 fn load_file<Raw: DeserializeOwned, T>(
     file: &Path,
     check: fn(&Path, Raw) -> Result<T, Vec<Problem>>,
-) -> Result<(T, FileDigest), Vec<Problem>> {
+) -> Result<(T, Checked), Vec<Problem>> {
     let document = yaml::read(file).map_err(|reason| vec![Problem::new(file, None, reason)])?;
-    Ok((check(file, document.value)?, document.digest))
+    let checked = Checked {
+        digest: document.digest,
+        bytes: document.bytes,
+    };
+    Ok((check(file, document.value)?, checked))
 }

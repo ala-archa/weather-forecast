@@ -3,8 +3,11 @@
 //! Native decoders and geospatial libraries must not be linked here:
 //! they belong to the `valley` crate only.
 
+pub mod clock;
 pub mod config;
 pub mod domain;
+pub mod ingest;
+pub mod store;
 
 /// Version of the forecast package format, the `schema` field of a manifest.
 pub const PACKAGE_SCHEMA: u32 = 1;

@@ -4,6 +4,8 @@ use std::str::FromStr;
 use serde::Deserialize;
 use thiserror::Error;
 
+use super::text::is_name;
+
 const STREAM_ID_MAX_LEN: usize = 80;
 
 /// Purpose of a release stream. Data of different modes must never mix.
@@ -43,8 +45,7 @@ impl FromStr for StreamId {
     type Err = StreamIdError;
 
     fn from_str(text: &str) -> Result<Self, StreamIdError> {
-        let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte);
-        if (1..=STREAM_ID_MAX_LEN).contains(&text.len()) && text.bytes().all(allowed) {
+        if is_name(text, STREAM_ID_MAX_LEN, b"_.-") {
             Ok(Self(text.to_owned()))
         } else {
             Err(StreamIdError)

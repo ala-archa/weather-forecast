@@ -5,6 +5,8 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::text::serde_as_text;
+
 const SECONDS_PER_HOUR: i64 = 3600;
 /// 0000-01-01T00:00:00Z.
 const MIN_UNIX: i64 = -62_167_219_200;
@@ -146,6 +148,16 @@ impl fmt::Display for UtcHour {
         self.0.fmt(f)
     }
 }
+
+impl FromStr for UtcHour {
+    type Err = TimeError;
+
+    fn from_str(text: &str) -> Result<Self, TimeError> {
+        text.parse::<UtcSecond>()?.try_into()
+    }
+}
+
+serde_as_text!(UtcSecond, UtcHour);
 
 /// Non-empty time span `(start, end]` of a sum, mean or maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

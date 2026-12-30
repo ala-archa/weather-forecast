@@ -14,14 +14,21 @@
 //! station(WindSpeed::new(5.0, SpeedUnit::MetersPerSecond).unwrap());
 //! ```
 
+mod digest;
 mod pressure;
 mod reading;
+mod record;
 mod release;
+mod snapshot;
+mod text;
 mod time;
 mod wind;
 
+pub use self::digest::{DigestError, Sha256Digest};
 pub use self::pressure::{Pressure, PressureError, PressureUnit};
 pub use self::reading::{Gap, Reading};
+pub use self::record::{Record, RecordKey, RecordNameError, SourceId};
 pub use self::release::{Mode, StreamId, StreamIdError};
+pub use self::snapshot::{Excluded, Exclusion, Input, SNAPSHOT_SCHEMA, Snapshot, SnapshotContext};
 pub use self::time::{Interval, TimeError, UtcHour, UtcSecond};
 pub use self::wind::{SpeedUnit, WindError, WindFrom, WindSpeed, WindVector};
