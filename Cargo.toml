@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The reference lab inside the spec bundle is a standalone package.
+exclude = ["doc"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.dependencies]
+ala = { path = "crates/ala" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# External data must never be able to abort a node.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+# Offsets and lengths come from external data, silent wrapping is not acceptable.
+overflow-checks = true

@@ -1,0 +1,13 @@
+[package]
+name = "valley"
+description = "Valley server: ingest, forecast and delivery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ala.workspace = true
+
+[lints]
+workspace = true

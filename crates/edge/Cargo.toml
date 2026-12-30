@@ -1,0 +1,13 @@
+[package]
+name = "edge"
+description = "Hut node: observation journal, package receiver and map"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ala.workspace = true
+
+[lints]
+workspace = true
