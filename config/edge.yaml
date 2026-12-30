@@ -1,0 +1,23 @@
+version: 1
+mode: shadow
+stream: compact-shadow-v1
+root: /var/lib/ala
+sync:
+  listen: "127.0.0.1:9443"
+  server_cert: /run/credentials/ala/edge.pem
+  server_key: /run/credentials/ala/edge.key
+  ca: /etc/ala/sync-ca.pem
+  client_san: valley.test
+map:
+  listen: "127.0.0.1:9080"
+  active_previous_count: 2
+  cache_mib: 32
+  min_free_mib: 512
+local:
+  prometheus_url: http://127.0.0.1:9090
+  poll_s: 120
+  journal_days: 30
+  frames_enabled: false
+  camera_url: null
+  analyzer_url: null
+  frame_ttl_h: 6

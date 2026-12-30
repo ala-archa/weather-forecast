@@ -1,0 +1,113 @@
+version: 1
+missing: -32768
+order: field,row,col
+dtype: int16-le
+fields:
+- index: 0
+  id: t2
+  unit: degC
+  multiply_for_storage: 10
+  time: start
+  name: температура воздуха 2 м
+- index: 1
+  id: u10
+  unit: m/s
+  multiply_for_storage: 10
+  time: start
+  name: восточная компонента 10 м
+- index: 2
+  id: v10
+  unit: m/s
+  multiply_for_storage: 10
+  time: start
+  name: северная компонента 10 м
+- index: 3
+  id: gust
+  unit: m/s
+  multiply_for_storage: 10
+  time: interval
+  name: максимальный порыв 10 м
+- index: 4
+  id: rh2
+  unit: '%'
+  multiply_for_storage: 1
+  time: start
+  name: влажность у поверхности
+- index: 5
+  id: ps
+  unit: hPa
+  multiply_for_storage: 10
+  time: start
+  name: давление у поверхности
+- index: 6
+  id: precip
+  unit: mm
+  multiply_for_storage: 100
+  time: interval
+  name: вода за интервал
+- index: 7
+  id: phase
+  unit: code
+  multiply_for_storage: 1
+  time: interval
+  name: фаза
+- index: 8
+  id: snowline
+  unit: m
+  multiply_for_storage: 1
+  time: interval
+  name: граница выпадения снега
+- index: 9
+  id: freezing
+  unit: m
+  multiply_for_storage: 1
+  time: start
+  name: изотерма 0 °C
+- index: 10
+  id: cloud
+  unit: '%'
+  multiply_for_storage: 1
+  time: start
+  name: общая облачность
+- index: 11
+  id: p_wet
+  unit: '%'
+  multiply_for_storage: 1
+  time: interval
+  name: осадки ≥ 0,1 мм за час
+- index: 12
+  id: p_gust
+  unit: '%'
+  multiply_for_storage: 1
+  time: interval
+  name: порыв ≥ 15 м/с за час
+- index: 13
+  id: chill
+  unit: degC
+  multiply_for_storage: 10
+  time: start
+  name: ветрохолодовой индекс
+- index: 14
+  id: t_p10
+  unit: degC
+  multiply_for_storage: 10
+  time: start
+  name: квантиль 10% температуры
+- index: 15
+  id: t_p90
+  unit: degC
+  multiply_for_storage: 10
+  time: start
+  name: квантиль 90% температуры
+- index: 16
+  id: snow_state
+  unit: code
+  multiply_for_storage: 1
+  time: interval
+  name: статус границы снега
+- index: 17
+  id: flags
+  unit: bits
+  multiply_for_storage: 1
+  time: start
+  name: битовая маска

@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "kind",
+    "stream",
+    "seq",
+    "anchor",
+    "cutoff",
+    "generated",
+    "hours",
+    "grid",
+    "algorithm",
+    "terrain",
+    "sources",
+    "objects"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "synthetic",
+        "operational",
+        "shadow"
+      ]
+    },
+    "stream": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "anchor": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "cutoff": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "generated": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "hours": {
+      "type": "integer",
+      "minimum": 72,
+      "maximum": 84
+    },
+    "grid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "epsg",
+        "west",
+        "north",
+        "size",
+        "cols",
+        "rows"
+      ],
+      "properties": {
+        "epsg": {
+          "const": 32643
+        },
+        "west": {
+          "type": "integer",
+          "minimum": 100000,
+          "maximum": 900000
+        },
+        "north": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        },
+        "size": {
+          "const": 30
+        },
+        "cols": {
+          "const": 167
+        },
+        "rows": {
+          "const": 167
+        }
+      }
+    },
+    "algorithm": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+    },
+    "terrain": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "init",
+          "ready"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+          },
+          "init": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "ready": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          }
+        }
+      },
+      "minItems": 1,
+      "maxItems": 80
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "bytes",
+          "raw_bytes",
+          "sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(static|h0[0-8][0-9])$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1100000
+          },
+          "raw_bytes": {
+            "type": "integer",
+            "enum": [
+              111556,
+              1004004
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "minItems": 73,
+      "maxItems": 85
+    }
+  }
+}
