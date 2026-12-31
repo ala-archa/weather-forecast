@@ -5,6 +5,7 @@
 //! queue, must hold back neither the server nor the forecast itself.
 
 mod corrected;
+mod history;
 
 use std::error::Error;
 use std::path::PathBuf;

@@ -30,7 +30,7 @@ pub use self::excerpt::Excerpt;
 pub use self::iodc::{Cycle, IodcEntry, IodcError, IodcProduct, iodc_entry};
 pub use self::label::{
     HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT, Label, LabelError,
-    hourly_label, is_strict, label_window,
+    QC_VERSION, hourly_label, is_strict, label_window,
 };
 pub use self::last_hour::{LastHour, Slice, last_hour, last_hour_window};
 pub use self::local::{LocalError, LocalItem, LocalSource};

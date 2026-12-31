@@ -15,6 +15,7 @@ mod forecast;
 mod ground;
 mod humidity;
 mod interval;
+mod learned;
 mod moment;
 mod profile;
 mod scenarios;
@@ -47,6 +48,7 @@ pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
 pub use self::interval::{
     NoPart, Part, Total, amount_over, gust_of_hour, round_together, share, spread,
 };
+pub use self::learned::{Correction, Learned, Outcome, PastPair, learned};
 pub use self::moment::{Interpolated, Moment, Series, value_at};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
 pub use self::scenarios::{

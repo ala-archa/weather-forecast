@@ -17,7 +17,7 @@ pub const HUT_TEMPERATURE_UNIT: &str = "degC";
 /// The lowest and the highest possible value.
 pub const HUT_TEMPERATURE_LIMITS: (f64, f64) = (-70.0, 55.0);
 /// Changes together with the rules, so that labels of different rules are not mixed.
-const QC_VERSION: &str = "hut-t1";
+pub const QC_VERSION: &str = "hut-t1";
 
 pub(super) const MAX_OFFSET: Duration = Duration::from_secs(900);
 const STRICT_OFFSET: Duration = Duration::from_secs(60);

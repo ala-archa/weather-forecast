@@ -10,7 +10,7 @@ use super::output::{Leads, cell, errors, groups};
 use super::{Findings, Pair};
 
 /// Every one is compared with those before it.
-const METHODS: [&str; 2] = ["static", "short"];
+const METHODS: [&str; 3] = ["static", "month", "short"];
 
 /// Case with the marks of the method and of the control, whether each was corrected.
 type Marked = (Case, bool, bool);

@@ -737,8 +737,8 @@ fn candidates_are_compared_with_the_forecast() {
     }
     valley.close(10);
     let report = valley.replay("operational", [6, 7, 10], "report");
-    // The control, three families and 57 candidates.
-    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 61);
+    // The control, three families and 64 candidates.
+    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 68);
     let codes = |method: &str| {
         let target = hour(8).to_string();
         let cells = [("method", method), ("target", &target)];
@@ -1156,5 +1156,116 @@ fn without_a_sound_last_hour_the_forecast_stays_as_it_is() {
         let is_same = temperatures_of(&valley, 8, "baseline-1/short")
             == temperatures_of(&valley, 8, "baseline-1");
         assert_eq!(is_same, expected != "applied", "{name}");
+    }
+}
+
+/// What is wrong with one of the 240 pairs of the first lead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Flaw {
+    None,
+    /// The forecast was fixed too late.
+    Late,
+    /// It comes from another grid.
+    Grid,
+    /// It has no temperature.
+    Missing,
+    /// The measurement was withdrawn before or after the cutoff.
+    Withdrawn,
+    WithdrawnLater,
+}
+
+/// The forecast of 6 with its 240 forerunners that were 2.5 degrees too cold.
+fn with_past(name: &str, flaw: Flaw) -> Valley {
+    let mut valley = Valley::new(name);
+    valley.icon(0, -8.0, minute(5, 0));
+    valley.catalog.close(hour(6)).unwrap();
+    valley.freeze(6, minute(6, 3));
+    let present = frozen(&valley, 6, "baseline-1");
+    // 96 hours before the first lead and further.
+    let first = 6 - 96 - 239;
+    for number in first..=6 - 96 {
+        let is_flawed = number == first + 100;
+        let mut past = present.clone();
+        past.hours.truncate(2);
+        for (lead, one) in (0..).zip(&mut past.hours) {
+            one.start = hour(number + lead).start();
+            one.temperature = Ok(-10.5);
+            if is_flawed && flaw == Flaw::Missing {
+                one.temperature = Err("no run".to_owned());
+            }
+        }
+        if is_flawed && flaw == Flaw::Grid {
+            past.details = past.details.replace("r3b07", "r3b08");
+            assert_ne!(past.details, present.details);
+        }
+        let station = &valley.config.project.station;
+        let key = hut::key(station, hour(number), "baseline-1".to_owned());
+        let late = i64::from(is_flawed && flaw == Flaw::Late);
+        let contents = (past.details.as_str(), past.hours.as_slice());
+        let frozen_at = minute(number, 8).shifted(late).unwrap();
+        let kept = valley
+            .log
+            .freeze(&key, past.snapshot, contents, || Some(frozen_at));
+        kept.unwrap();
+        let time = minute(number + 1, 1);
+        valley.measure(time, -8.0, Quality::Ok, time);
+    }
+    let withdraw = |valley: &mut Valley, ready| {
+        let time = minute(first + 101, 1);
+        valley.measure(time, -8.0, Quality::Suspect, ready);
+    };
+    if flaw == Flaw::Withdrawn {
+        withdraw(&mut valley, minute(5, 0));
+    }
+    valley.archive.close(hour(6)).unwrap();
+    if flaw == Flaw::WithdrawnLater {
+        withdraw(&mut valley, minute(6, 1));
+    }
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    let closed = (hour(6), valley.snapshot(6));
+    worker.freeze(closed, || Some(minute(6, 4))).unwrap();
+    valley
+}
+
+#[test]
+fn learned_correction_needs_the_past_of_its_own_series() {
+    for (name, flaw) in [
+        ("past", Flaw::None),
+        ("past-late", Flaw::Late),
+        ("past-grid", Flaw::Grid),
+        ("past-missing", Flaw::Missing),
+        ("past-withdrawn", Flaw::Withdrawn),
+        ("past-withdrawn-later", Flaw::WithdrawnLater),
+    ] {
+        let valley = with_past(name, flaw);
+        let base = temperatures_of(&valley, 6, "baseline-1");
+        let month = frozen(&valley, 6, "baseline-1/month");
+        let of = |lead: usize| {
+            let details: Value = serde_json::from_str(&month.hours[lead].details).unwrap();
+            let count = details["correction"]["errors"]["count"].as_u64();
+            let outcome = details["correction"]["outcome"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let change = month.hours[lead].temperature.clone().unwrap() - base[lead];
+            (outcome, count, change)
+        };
+        let is_whole = matches!(flaw, Flaw::None | Flaw::WithdrawnLater);
+        let (outcome, count, change) = of(1);
+        if is_whole {
+            assert_eq!((outcome.as_str(), count), ("applied", Some(240)), "{name}");
+            assert!((change - 2.5).abs() < 1e-9, "{name}: {change}");
+        } else {
+            assert_eq!(
+                (outcome.as_str(), count),
+                ("insufficient", Some(239)),
+                "{name}"
+            );
+            assert_eq!(change, 0.0);
+        }
+        // The hour of the cutoff is never ahead, and the second lead has no past at all.
+        for lead in [0, 2] {
+            assert_eq!(of(lead), ("insufficient".to_owned(), Some(0), 0.0));
+        }
     }
 }

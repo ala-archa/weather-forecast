@@ -6,12 +6,13 @@ use std::error::Error;
 use serde::Serialize;
 
 use ala::config::Algorithm;
-use ala::core::{SLICES, faded, short_error};
-use ala::domain::{UtcHour, UtcInstant};
-use ala::ingest::{LastHour, Slice, last_hour, last_hour_window};
+use ala::core::{Grid, Learned, Mix, PastPair, SLICES, faded, learned, short_error};
+use ala::domain::{Sha256Digest, UtcHour, UtcInstant};
+use ala::ingest::{AIFS, LastHour, QC_VERSION, Slice, last_hour, last_hour_window};
 use ala::store::{Archive, Frozen, FrozenHour};
 
-use super::{Journal, PROTOCOL};
+use super::history::{History, Inputs, Labels};
+use super::{COMMON, Journal, PROTOCOL, variant};
 use crate::hut;
 
 const SHORT: &str = "short";
@@ -20,7 +21,18 @@ const SHORT: &str = "short";
 const EARLIER_H: i64 = 2;
 
 pub fn variants() -> Vec<String> {
-    vec![name(Algorithm::Baseline1.id(), SHORT)]
+    let learned = |base: String| Learned::ALL.map(|way| name(&base, way.id()));
+    let short = name(Algorithm::Baseline1.id(), SHORT);
+    let all = series().into_iter().flat_map(learned);
+    all.chain([short]).collect()
+}
+
+/// Forecasts that the learned corrections are tried on.
+fn series() -> Vec<String> {
+    let sources = Mix::ALL.map(Mix::id).into_iter().chain([AIFS.source]);
+    let of_source = |source| Grid::ALL.map(|grid| variant(source, grid, COMMON));
+    let all = sources.flat_map(of_source);
+    all.chain([Algorithm::Baseline1.id().to_owned()]).collect()
 }
 
 fn name(base: &str, method: &str) -> String {
@@ -33,9 +45,8 @@ struct Details<'a, T> {
     protocol: &'static str,
     experiment: &'a str,
     method: &'static str,
-    /// The uncorrected forecast of the same cutoff.
+    /// The uncorrected forecast of the same cutoff in the same journal.
     base: &'a str,
-    base_frozen_at: Option<String>,
     history: T,
 }
 
@@ -59,6 +70,12 @@ struct SliceDetails {
     forecast: f64,
 }
 
+/// What a learned correction is made of, the pairs are named by the hours.
+#[derive(Serialize)]
+struct LearnedHistory {
+    qc_version: &'static str,
+}
+
 #[derive(Serialize)]
 struct HourDetails {
     correction: CorrectionDetails,
@@ -70,6 +87,28 @@ struct CorrectionDetails {
     outcome: &'static str,
     /// What was added to the uncorrected temperature.
     shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<ErrorDetails>,
+}
+
+/// Past errors of an hour.
+#[derive(Serialize)]
+struct ErrorDetails {
+    count: usize,
+    /// The same for all forecasts whose errors may be put together.
+    series: Sha256Digest,
+    /// Of the hours with both temperatures and the events of the measurements.
+    sha256: Sha256Digest,
+}
+
+impl CorrectionDetails {
+    fn new(outcome: &'static str, shift: Option<f64>) -> Self {
+        Self {
+            outcome,
+            shift,
+            errors: None,
+        }
+    }
 }
 
 /// Keeps the corrections of a cutoff whose uncorrected forecasts are in the journal.
@@ -80,16 +119,66 @@ pub fn keep<N: Fn() -> Option<UtcInstant>>(
     let baseline = Algorithm::Baseline1.id();
     let base = read(journal, baseline, journal.closed.0)?;
     let history = short_history(journal, &archive, baseline)?;
-    let hours = corrected(journal.closed.0, base.as_ref(), |lead| {
-        match (history.error, history.unavailable) {
+    let hours = corrected(journal.closed.0, base.as_ref(), |lead, _| {
+        Ok(match (history.error, history.unavailable) {
             (Some(error), _) => match faded(error, lead) {
-                Some(shift) => ("applied", Some(shift)),
-                None => ("faded", None),
+                Some(shift) => CorrectionDetails::new("applied", Some(shift)),
+                None => CorrectionDetails::new("faded", None),
             },
-            (None, reason) => (reason.unwrap_or("too_few_slices"), None),
-        }
+            (None, reason) => CorrectionDetails::new(reason.unwrap_or("too_few_slices"), None),
+        })
     })?;
-    fix(journal, baseline, SHORT, base.as_ref(), history, &hours)
+    fix(journal, baseline, SHORT, history, &hours)?;
+
+    let labels = Labels::read(&archive, journal.closed.0)?;
+    for series in series() {
+        keep_learned(journal, &labels, &series)?;
+    }
+    Ok(())
+}
+
+fn keep_learned<N: Fn() -> Option<UtcInstant>>(
+    journal: &mut Journal<'_, N>,
+    labels: &Labels,
+    variant: &str,
+) -> Result<(), Box<dyn Error>> {
+    let cutoff = journal.closed.0;
+    let base = read(journal, variant, cutoff)?;
+    let history = History::read(labels, cutoff, |former| read(journal, variant, former))?;
+    let inputs = base.as_ref().map(Inputs::new).transpose()?;
+    for way in Learned::ALL {
+        let hours = corrected(cutoff, base.as_ref(), |lead, hour| {
+            let inputs = inputs.as_ref().ok_or("an hour without its forecast")?;
+            let series = inputs.series(hour)?;
+            let past = history.of(usize::try_from(lead)?, &series);
+            let pairs: Vec<PastPair> = past.iter().map(|one| one.pair).collect();
+            let target = UtcHour::try_from(hour.start)?;
+            let found = learned(way, target, cutoff, &pairs);
+            let mut used = String::new();
+            for one in past
+                .iter()
+                .filter(|one| found.hours.binary_search(&one.pair.valid).is_ok())
+            {
+                let (pair, (epoch, id)) = (one.pair, &one.event);
+                let (told, measured) = (pair.forecast, pair.measured);
+                used += &format!("{} {told} {measured} {epoch} {id}\n", pair.valid);
+            }
+            Ok(CorrectionDetails {
+                outcome: found.outcome.id(),
+                shift: found.bias.map(|bias| -bias),
+                errors: Some(ErrorDetails {
+                    count: found.hours.len(),
+                    series: series.digest()?,
+                    sha256: Sha256Digest::of(used.as_bytes()),
+                }),
+            })
+        })?;
+        let details = LearnedHistory {
+            qc_version: QC_VERSION,
+        };
+        fix(journal, variant, way.id(), details, &hours)?;
+    }
+    Ok(())
 }
 
 fn read<N>(
@@ -106,26 +195,22 @@ fn read<N>(
 fn corrected(
     cutoff: UtcHour,
     base: Option<&Frozen>,
-    of_lead: impl Fn(u32) -> (&'static str, Option<f64>),
+    of_hour: impl Fn(u32, &FrozenHour) -> Result<CorrectionDetails, Box<dyn Error>>,
 ) -> Result<Vec<FrozenHour>, Box<dyn Error>> {
     let hours = base.map_or(&[][..], |base| &base.hours);
     let hour = |(lead, hour): (u32, &FrozenHour)| {
-        let (outcome, shift) = match &hour.temperature {
-            Ok(_) => of_lead(lead),
-            Err(_) => ("no_forecast", None),
+        let correction = match &hour.temperature {
+            Ok(_) => of_hour(lead, hour)?,
+            Err(_) => CorrectionDetails::new("no_forecast", None),
         };
         if hour.start != cutoff.checked_add(i64::from(lead))?.start() {
             return Err("the hours of a forecast have a gap".into());
         }
         Ok(FrozenHour {
             start: hour.start,
-            temperature: hour
-                .temperature
-                .clone()
-                .map(|one| one + shift.unwrap_or(0.0)),
-            details: serde_json::to_string(&HourDetails {
-                correction: CorrectionDetails { outcome, shift },
-            })?,
+            temperature: (hour.temperature.clone())
+                .map(|one| one + correction.shift.unwrap_or(0.0)),
+            details: serde_json::to_string(&HourDetails { correction })?,
         })
     };
     (0..).zip(hours).map(hour).collect()
@@ -135,7 +220,6 @@ fn fix<N: Fn() -> Option<UtcInstant>>(
     journal: &mut Journal<'_, N>,
     base: &str,
     method: &'static str,
-    frozen: Option<&Frozen>,
     history: impl Serialize,
     hours: &[FrozenHour],
 ) -> Result<(), Box<dyn Error>> {
@@ -145,7 +229,6 @@ fn fix<N: Fn() -> Option<UtcInstant>>(
         experiment: &journal.worker.experiment,
         method,
         base,
-        base_frozen_at: frozen.map(|one| one.frozen_at.to_string()),
         history,
     })?;
     journal.fix(name(base, method), &details, hours)
