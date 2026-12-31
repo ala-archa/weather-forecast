@@ -287,6 +287,23 @@ impl Worker {
     }
 }
 
+/// The stores create themselves, a mistake in the path must not leave empty ones.
+fn check_state(root: &Path, names: &[&str]) -> Result<(), String> {
+    let absent = |name: &&&str| !root.join(name).is_dir();
+    let Some(name) = names.iter().find(absent) else {
+        return Ok(());
+    };
+    let dir = root.join(name);
+    Err(if *name == DIRECTORY {
+        format!(
+            "{}: no outings yet, the server calculates them with --window-eval in shadow",
+            dir.display()
+        )
+    } else {
+        format!("{}: there is no such state", dir.display())
+    })
+}
+
 /// Of a closed hour. Nothing when the hour was not closed, and it will not be any more.
 fn snapshot_of(store: &SnapshotStore, cutoff: UtcHour) -> Result<Option<Sha256Digest>, StoreError> {
     match store.load(cutoff) {

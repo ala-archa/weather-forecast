@@ -21,7 +21,7 @@ use ala::node::SharedClock;
 use ala::store::{ForecastLog, Stations, is_in_time, write_new};
 use serde_json::json;
 
-use super::{DAY_H, DIRECTORY};
+use super::{DAY_H, DIRECTORY, check_state};
 
 /// The reports of the last hour of an outing need so long, those that come later are of no
 /// use for the trial.
@@ -209,13 +209,7 @@ impl<'a> Source<'a> {
         truth_delay_h: u32,
     ) -> Result<Self, Box<dyn Error>> {
         let root = &config.node.root;
-        // The stores create themselves, a mistake in the path must not leave empty ones.
-        for name in [DIRECTORY, "stations"] {
-            let dir = root.join(name);
-            if !dir.is_dir() {
-                return Err(format!("{}: there is no such state", dir.display()).into());
-            }
-        }
+        check_state(root, &["stations", DIRECTORY])?;
         Ok(Self {
             settings,
             days,

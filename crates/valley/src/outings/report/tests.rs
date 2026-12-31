@@ -856,8 +856,15 @@ fn j21_unclear_questions_leave_nothing_behind() {
     assert!(refused(&stand, [first, last, last]).contains("only for the limit of 0.2"));
     stand.settings.0.experiment.alert_cut = 0.2;
     stand.config.node.root.push("nowhere");
+    let root = stand.config.node.root.clone();
     assert!(refused(&stand, [first, last, last]).contains("there is no such state"));
-    assert!(!stand.config.node.root.exists());
+    assert!(!root.exists());
+    // The server works, but this experiment was never on.
+    for name in ["events", "stations"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+    }
+    assert!(refused(&stand, [first, last, last]).contains("no outings yet"));
+    assert!(!root.join(DIRECTORY).exists());
     stand.config.node.root.pop();
 }
 

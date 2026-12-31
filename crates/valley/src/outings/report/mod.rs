@@ -35,7 +35,7 @@ use ala::store::{
 
 use self::facts::{Facts, STEPS};
 use super::evening::{Plan, REGION, TRIAL};
-use super::{DAY_H, DIRECTORY};
+use super::{DAY_H, DIRECTORY, check_state};
 
 /// Experiments that the specification names and nobody has made, and what this report cannot tell.
 const NOT_RUN: [&str; 3] = [
@@ -277,13 +277,7 @@ fn find(
         return Err(format!("the report is only for the limit of {MAIN_CUT}").into());
     }
     let root = &config.node.root;
-    // The stores create themselves, a mistake in the path must not leave empty ones.
-    for name in [DIRECTORY, "events", "stations"] {
-        let dir = root.join(name);
-        if !dir.is_dir() {
-            return Err(format!("{}: there is no such state", dir.display()).into());
-        }
-    }
+    check_state(root, &["events", "stations", DIRECTORY])?;
     let as_of = UtcInstant::from(period.as_of.start());
     let events = EventLog::open(root)?;
     let events = events.known_at(as_of, events.last_number()?)?;
