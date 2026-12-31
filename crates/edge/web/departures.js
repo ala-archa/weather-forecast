@@ -3,7 +3,7 @@
 
 import { pickHour, reading } from './app.js';
 import { HOUR_MS, local } from './data.js';
-import { span, summarize, tomorrow } from './summary.js';
+import { damageText, rowsOf, span, summarize, tomorrow } from './summary.js';
 
 const el = (id) => document.getElementById(id);
 const field = (name) => el(`plan-${name}`);
@@ -12,6 +12,7 @@ const MESSAGES = {
 };
 
 const TABS = ['by-hour', 'by-departure'];
+const damage = document.createElement('p');
 /** Dates whose parts are unfolded, by the place of the card. */
 const unfolded = new Set();
 /** What the cards were drawn from. They are drawn anew only when it changes. */
@@ -71,7 +72,10 @@ function hourButton(start, text) {
 }
 
 function periodNodes(period) {
-  return [hourButton(period.start, 'По часам с')];
+  const rows = rowsOf(period).map(([name, value]) => node('div', [node('dt', name), node('dd', value)]));
+  const buttons = [hourButton(period.start, 'По часам с')];
+  if (period.gap !== null) buttons.push(hourButton(period.gap, 'Первый пропуск:'));
+  return [node('dl', rows), ...buttons];
 }
 
 function cardNode({ date, main, current, stages, reserve }, place, plan) {
@@ -94,6 +98,7 @@ function cardNode({ date, main, current, stages, reserve }, place, plan) {
     card.append(node('h4', `Если задержитесь${reserve ? `: ${span(reserve)}` : ` на ${plan.reserve} ч`}`));
     card.append(...(reserve ? periodNodes(reserve) : [node('p', 'Прогноз не покрывает запас времени.')]));
   }
+  card.append(node('p', 'Грозы в этой сводке не оцениваются. Вода — сумма показанных часов.', 'small'));
   return card;
 }
 
@@ -109,6 +114,7 @@ function update() {
     field('date').value = tomorrow(Date.parse(now.status.now) + now.elapsed);
     dated = true;
   }
+  put(damage, now ? damageText(now.point.series[Number(el('hour').value) - now.first]) : '');
   if (!isOpen()) {
     el('cards').hidden = true;
     return;
@@ -135,6 +141,8 @@ hours.id = 'hours';
 hours.setAttribute('role', 'tabpanel');
 hours.setAttribute('aria-labelledby', 'by-hour');
 hours.removeAttribute('aria-label');
+damage.className = 'caution';
+el('values').before(damage);
 
 fill('hour', count(0, 23).map((hour) => [hour, `${String(hour).padStart(2, '0')}:00`]), 6);
 fill('length', count(1, 24).map((length) => [length, `${length} ч`]), 12);

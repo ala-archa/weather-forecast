@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { SIDE } from '../data.js';
-import { isValid, span, summarize, tomorrow } from '../summary.js';
+import { checked, damageText, isValid, rowsOf, span, summarize, tomorrow } from '../summary.js';
 
 const doc = '../../../../doc/ala-archa-spec-v1.3.1-weather-windows/client/fixture.json';
 const fixture = readFileSync(new URL(doc, import.meta.url), 'utf8');
@@ -28,6 +28,7 @@ function aged(hours, now) {
 
 const cardsOf = (plan = {}, change = undefined) => summarize(sample(change), { ...PLAN, ...plan }).cards;
 const utc = (ms) => new Date(ms).toISOString().slice(0, 16);
+const firstHour = (values) => cardsOf(ONE_HOUR, ({ point }) => Object.assign(point.series[0], values))[0].main;
 
 test('dates, parts and delay come from one series', () => {
   const [first, , third] = cardsOf();
@@ -83,3 +84,80 @@ test('tomorrow is that of Bishkek', () => {
   assert.equal(tomorrow(Date.parse('2026-01-01T18:00:00Z')), '2026-01-03');
   assert.equal(tomorrow(Date.parse('2026-12-31T00:00:00Z')), '2027-01-01');
 });
+
+test('extremes and sums of the reference release', () => {
+  const reading = sample();
+  const before = JSON.stringify(reading);
+  const [first, second, third] = summarize(reading, PLAN).cards;
+  assert.equal(JSON.stringify(reading), before);
+  assert.deepEqual(first.main.t2, { count: 12, value: -3.4 });
+  assert.ok(Math.abs(first.main.wind.value - Math.hypot(3.6, 3.3)) < 1e-12);
+  assert.equal(first.main.gust.value, 8.6);
+  assert.deepEqual(first.main.water.map(({ mm }) => mm), [0, 0]);
+  assert.deepEqual(second.main.water.map(({ mm }) => mm), [8.03, 1.18]);
+  assert.equal(third.main.gust.value, 13.2);
+  const lengths = (length) => cardsOf({ length, split: null, days: 1 })[0].main.water.map(({ hours }) => hours);
+  assert.deepEqual([lengths(24), lengths(11), lengths(1)], [[24], [6, 3, 1, 1], [1]]);
+});
+
+test('the hour at the end of a period is not in it', () => {
+  const [card] = cardsOf({}, ({ point }) => Object.assign(point.series[24], { gust: 55, t2: -77 }));
+  assert.deepEqual([card.main.t2.value, card.main.gust.value], [-3.4, 8.6]);
+  assert.deepEqual([card.reserve.t2.value, card.reserve.gust.value], [-77, 55]);
+});
+
+test('a gap is told and takes away only its own numbers', () => {
+  const [card] = cardsOf({}, ({ point }) => {
+    Object.assign(point.series[12], { t2: null, precip: null, p_gust: null, flags: 64 | 16 | 8 });
+  });
+  assert.deepEqual(card.main.t2, { count: 11, value: null });
+  assert.equal(card.main.gust.value, 8.6);
+  assert.deepEqual(card.main.water.map(({ mm, damaged, byModel }) => [mm, damaged, byModel]), [[null, false, true], [0, false, false]]);
+  assert.deepEqual(card.stages[1], cardsOf()[0].stages[1]);
+  assert.equal(utc(card.main.gap), '2026-01-02T00:00');
+  const rows = Object.fromEntries(rowsOf(card.main));
+  assert.equal(rows['Температура, минимум'], 'неполные данные, 11 из 12\u00a0ч');
+  assert.equal(rows['Порывы, максимум, приближённая оценка'], '8,6\u00a0м/с');
+  const [first, second] = Object.entries(rows).filter(([name]) => name.startsWith('Вода'));
+  assert.match(first[0], /^Вода 2 янв.*, 06:00–12:00$/);
+  assert.equal(first[1], 'неполные данные, распределено по часам моделью');
+  assert.equal(second[1], '0,00\u00a0мм');
+  assert.match(rows['Замечания'], /косвенная оценка/);
+});
+
+test('an impossible value is told apart from a gap', () => {
+  const [card] = cardsOf({}, ({ point }) => Object.assign(point.series[12], { gust: 0, wind_speed: 4.88, precip: 1e307 }));
+  const [whole] = cardsOf();
+  assert.deepEqual(card.main.damaged, ['gust', 'precip']);
+  assert.deepEqual(card.main.gust, { count: 11, value: null });
+  assert.equal(card.main.wind.count, 12);
+  assert.notEqual(card.main.wind.value, null);
+  assert.deepEqual(card.main.water.map(({ mm, damaged }) => [mm, damaged]), [[null, true], [0, false]]);
+  assert.deepEqual([card.main.t2, card.stages[1], card.reserve], [whole.main.t2, whole.stages[1], whole.reserve]);
+  const texts = rowsOf(card.main).map(([, value]) => value);
+  assert.equal(texts[2], 'неполные данные, 11 из 12\u00a0ч, есть ошибочные значения');
+  assert.equal(texts[3], 'неполные данные, есть ошибочные значения');
+  assert.match(damageText({ t2: 1, wind_speed: 4.88, gust: 0, precip: 1e307 }), /порывы, осадки/);
+  assert.equal(damageText({ t2: null, wind_speed: null, gust: null, precip: null }), '');
+});
+
+test('limits of values are those of the stored numbers', () => {
+  for (const mm of [0, 0.01, 0.29, 327.67]) assert.equal(firstHour({ precip: mm }).water[0].mm, mm);
+  for (const mm of [-0.01, 0.001, 327.68, 1e307]) {
+    const [block] = firstHour({ precip: mm }).water;
+    assert.deepEqual([block.mm, block.damaged], [null, true], String(mm));
+  }
+  const full = cardsOf({ length: 24, split: null, days: 1 }, ({ point }) => point.series.forEach((hour) => { hour.precip = 327.67; }));
+  assert.equal(full[0].main.water[0].mm, 7864.08);
+  const damaged = (values) => checked({ t2: 0, wind_speed: 0, gust: 0, precip: 0, ...values }).damaged;
+  assert.deepEqual(damaged({ wind_speed: 5, gust: 4.9 }), []);
+  assert.deepEqual(damaged({ wind_speed: 4.2, gust: 4.1 }), []);
+  assert.deepEqual(damaged({ wind_speed: 4.20001, gust: 4.1 }), ['gust']);
+  assert.deepEqual(damaged({ wind_speed: null, gust: 4.1 }), []);
+  assert.deepEqual(damaged({ wind_speed: 4.2, gust: null }), []);
+  assert.deepEqual(damaged({ gust: 3276.8 }), ['gust']);
+  assert.deepEqual(damaged({ wind_speed: -1 }), ['wind_speed']);
+  assert.deepEqual(damaged({ t2: -3276.7 }), []);
+  assert.deepEqual(damaged({ t2: -3.45 }), ['t2']);
+});
+
