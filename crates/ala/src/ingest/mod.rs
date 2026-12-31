@@ -30,8 +30,8 @@ pub use self::models::{
     read_models,
 };
 pub use self::outing::{
-    Absence, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs, OutingQuantity,
-    Role, Row, Support,
+    Absence, Difference, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, Kept, Lost, OutingError,
+    OutingInputs, OutingQuantity, Role, Row, Support,
 };
 pub use self::profile::{
     AIFS_COLUMN, ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile,

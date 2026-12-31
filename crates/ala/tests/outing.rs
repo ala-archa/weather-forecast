@@ -1,8 +1,9 @@
-//! Values of the ensemble for the outings: J02 of the addendum about whole outings.
+//! Values of the ensemble for the outings: J02 and J03 of the addendum about whole outings.
 
 #![allow(clippy::unwrap_used)]
 
 use std::collections::{BTreeSet, HashSet};
+use std::fs;
 use std::path::PathBuf;
 
 use ala::core::{Loss, MEMBERS, NoPart, Outing, Window};
@@ -12,9 +13,10 @@ use ala::domain::{
     UtcSecond,
 };
 use ala::ingest::{
-    Absence, Excerpt, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs, OutingQuantity, Role, Row,
+    Absence, Difference, Excerpt, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs,
+    OutingQuantity, Role, Row,
 };
-use ala::store::{Available, Catalog, SnapshotStore};
+use ala::store::{Admission, Available, Catalog, ForecastKey, ForecastLog, SnapshotStore};
 
 mod common;
 
@@ -169,30 +171,24 @@ impl Stand {
             .collect()
     }
 
-    fn try_read<'a>(&self, known: &'a [Available]) -> Result<OutingInputs<'a>, OutingError> {
+    fn try_read(&self, known: &[Available]) -> Result<OutingInputs, OutingError> {
         let place = (&self.geometry, NODE);
         OutingInputs::read(known, cutoff(), hour(0), place, &self.store)
     }
 
-    fn read<'a>(&self, known: &'a [Available]) -> OutingInputs<'a> {
+    fn read(&self, known: &[Available]) -> OutingInputs {
         self.try_read(known).unwrap()
     }
 }
 
-fn outing(inputs: &OutingInputs<'_>, days: u32, hours: u32) -> Outing {
+fn outing(inputs: &OutingInputs, days: u32, hours: u32) -> Outing {
     let window = Window::after(cutoff(), days, 6, hours).unwrap();
     Outing::new(window, &inputs.id, &inputs.samples())
 }
 
-fn row<'a, 'b>(
-    inputs: &'b OutingInputs<'a>,
-    member: u8,
-    quantity: OutingQuantity,
-    timing: Timing,
-) -> &'b Row<'a> {
-    let is_it = |row: &&Row<'_>| {
-        (row.member, row.quantity, row.key.field.timing) == (member, quantity, timing)
-    };
+fn row(inputs: &OutingInputs, member: u8, quantity: OutingQuantity, timing: Timing) -> &Row {
+    let is_it =
+        |row: &&Row| (row.member, row.quantity, row.key.field.timing) == (member, quantity, timing);
     let mut found = inputs.rows.iter().filter(is_it);
     let row = found.next().unwrap();
     assert!(found.next().is_none());
@@ -200,7 +196,7 @@ fn row<'a, 'b>(
 }
 
 fn reason(
-    inputs: &OutingInputs<'_>,
+    inputs: &OutingInputs,
     member: u8,
     quantity: OutingQuantity,
     timing: Timing,
@@ -265,11 +261,10 @@ fn control_and_fifty_members_give_all_days_with_the_reserve() {
         assert_eq!(members, (0..MEMBERS).collect::<Vec<_>>());
     }
 
-    // The source keeps its own value and unit next to ours.
+    // The source keeps its own value next to ours.
     let coldest = row(&inputs, 1, OutingQuantity::Temperature, at(36));
     let coldest = coldest.found.as_ref().unwrap();
     assert_eq!(coldest.original.to_bits(), 251.0_f32.to_bits());
-    assert_eq!(coldest.field.record.unit, SourceUnit::Kelvin);
     assert!((coldest.value + 22.15).abs() < 1e-9);
     let sum = row(&inputs, 1, OutingQuantity::Water, total(36))
         .found
@@ -289,7 +284,7 @@ fn control_and_fifty_members_give_all_days_with_the_reserve() {
 fn run_has_one_control() {
     let stand = Stand::new("control");
     let mut known = stand.whole();
-    let source = |inputs: &OutingInputs<'_>| -> BTreeSet<(String, Option<u16>)> {
+    let source = |inputs: &OutingInputs| -> BTreeSet<(String, Option<u16>)> {
         let ours = inputs.rows.iter().filter(|row| row.member == 0);
         ours.map(|row| (row.key.field.source.to_string(), row.key.field.member))
             .collect()
@@ -350,17 +345,17 @@ fn wrong_members_are_refused() {
     let mut known = whole.clone();
     let one = find(&mut known, Some(7), "2t", at(84));
     one.record.key.grid = "0p4-beta".to_owned();
-    refused(&known, &[(7, Absence::Incompatible("grid"))]);
+    refused(&known, &[(7, Absence::Incompatible(Difference::Grid))]);
     let mut known = whole.clone();
     let one = find(&mut known, Some(7), "2t", at(84));
     one.record.geometry = geometry(3249.0).id();
-    refused(&known, &[(7, Absence::Incompatible("surface"))]);
+    refused(&known, &[(7, Absence::Incompatible(Difference::Surface))]);
     let mut known = whole.clone();
     find(&mut known, Some(7), "2t", at(84)).record.key.run = hour(12);
-    refused(&known, &[(7, Absence::Incompatible("run"))]);
+    refused(&known, &[(7, Absence::Incompatible(Difference::Run))]);
     let mut known = whole.clone();
     find(&mut known, None, "2t", at(84)).record.key.access = Access::SingleRunApi;
-    refused(&known, &[(0, Absence::Incompatible("access"))]);
+    refused(&known, &[(0, Absence::Incompatible(Difference::Access))]);
 
     // Nobody knows whether this is the control.
     for (source, member) in [
@@ -512,7 +507,7 @@ fn later_revision_does_not_change_the_old_cutoff() {
     let found = row(&inputs, 4, OutingQuantity::Temperature, at(36));
     let found = found.found.as_ref().unwrap();
     assert_eq!(
-        (found.field.revision, found.original.to_bits()),
+        (found.revision, found.original.to_bits()),
         (2, 200.0_f32.to_bits())
     );
     // The good revisions before it do not come back.
@@ -550,7 +545,7 @@ fn lost_values_are_not_zeros() {
         Absence::NoValue
     );
     let unit = reason(3, OutingQuantity::Gust, largest(60, 63));
-    assert_eq!(unit, Absence::Incompatible("unit"));
+    assert_eq!(unit, Absence::Incompatible(Difference::Unit));
     let nodes = reason(4, OutingQuantity::Temperature, at(84));
     assert_eq!(nodes, Absence::Unreadable("other nodes".to_owned()));
     let start = Timing::Over(hours(72, 75), Statistic::Sum);
@@ -577,5 +572,246 @@ fn lost_values_are_not_zeros() {
             Loss::Absent(5, hours(75, 78)),
             Loss::Absent(6, hours(81, 84)),
         ])
+    );
+}
+
+/// J03: the numbers that the specification asks for, counted in what lies in the database
+/// by the hours alone.
+fn count_of_normalised(text: &str, days: &[i64], blocks: std::ops::Range<i64>) -> usize {
+    let contents: serde_json::Value = serde_json::from_str(text).unwrap();
+    let time = |lead_h: i64| hour(lead_h).to_string();
+    let mut count = 0;
+    for member in contents["members"].as_array().unwrap() {
+        let has = |quantity: &str, timing: serde_json::Value| {
+            let rows = member["rows"].as_array().unwrap().iter();
+            let ours = rows.filter(|row| row["quantity"] == quantity && row["timing"] == timing);
+            ours.filter(|row| row["found"]["Ok"]["value"].is_f64())
+                .count()
+        };
+        let sum = |lead_h| {
+            let over = serde_json::json!({"over": [[time(0), time(lead_h)], "sum"]});
+            has("water", over)
+        };
+        for day in days {
+            let start = 24 * day;
+            // The first moment of the main hours has no block before it.
+            if blocks.start == 0 {
+                count += has("temperature", serde_json::json!({"instant": time(start)}));
+            }
+            for block in blocks.clone() {
+                let (from, to) = (start + 3 * block, start + 3 * block + 3);
+                let over = serde_json::json!({"over": [[time(from), time(to)], "max"]});
+                count += has("temperature", serde_json::json!({"instant": time(to)}));
+                count += has("gust", over) + sum(from) * sum(to);
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn kept_values_outlive_the_fields() {
+    let stand = Stand::new("kept");
+    let snapshot = Sha256Digest::of(b"snapshot");
+    let mut records = stand.whole();
+    // A gap is kept too.
+    find(&mut records, Some(8), "2t", at(63)).record.rejection = Some("withdrawn".to_owned());
+    let mut catalog = Catalog::open(&stand.dir, Mode::Shadow).unwrap();
+    catalog.put_geometry(&stand.geometry).unwrap();
+    let records: Vec<_> = records.into_iter().map(|one| one.record).collect();
+    let ready: UtcInstant = "2026-11-16T09:00:00.000000007Z".parse().unwrap();
+    catalog
+        .admit(Origin::Live, &records, || Some(ready))
+        .unwrap();
+    catalog.close(cutoff()).unwrap();
+    let mut known = Vec::new();
+    for source in [CONTROL, IFS_ENSEMBLE] {
+        let runs = (hour(0), hour(0));
+        let source = source.parse().unwrap();
+        known.extend(catalog.known_at(cutoff(), &source, runs).unwrap());
+    }
+    let inputs = stand.read(&known);
+    let mut log = ForecastLog::open(&stand.dir).unwrap();
+    let place = (stand.geometry.id(), NODE);
+    assert_eq!(OutingInputs::kept(&log, cutoff(), place).unwrap(), None);
+    let frozen_at: UtcInstant = "2026-11-16T12:03:00Z".parse().unwrap();
+    let kept = inputs.keep(&mut log, snapshot, || Some(frozen_at));
+    assert_eq!(kept.unwrap(), Admission::New(1));
+
+    // A forecast says which set it is made of.
+    let id = |log: &ForecastLog| {
+        let kept = OutingInputs::kept(log, cutoff(), place).unwrap();
+        kept.unwrap().id.to_string()
+    };
+    let forecast = ForecastKey {
+        cutoff: cutoff(),
+        site: "0p25-2".to_owned(),
+        site_version: stand.geometry.id(),
+        variant: "window-w1".to_owned(),
+    };
+    let name = id(&log);
+    log.freeze(&forecast, snapshot, (&name, &[]), || Some(frozen_at))
+        .unwrap();
+
+    drop((catalog, log));
+    for lost in ["objects", "catalog"] {
+        fs::remove_dir_all(stand.dir.join(lost)).unwrap();
+    }
+    let store = SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap();
+    let place_there = (&stand.geometry, NODE);
+    let empty = OutingInputs::read(&known, cutoff(), hour(0), place_there, &store).unwrap();
+    assert!(empty.rows.iter().all(|row| row.found.is_err()));
+
+    let mut log = ForecastLog::open(&stand.dir).unwrap();
+    let kept = OutingInputs::kept(&log, cutoff(), place).unwrap().unwrap();
+    assert_eq!((kept.snapshot, kept.frozen_at), (snapshot, frozen_at));
+    let forecast = log.read(&forecast).unwrap().unwrap();
+    assert_eq!(
+        (forecast.details, forecast.snapshot),
+        (kept.id.to_string(), kept.snapshot)
+    );
+    assert_eq!(kept.inputs, inputs);
+    for (days, hours) in [(1, 12), (2, 12), (3, 12), (1, 18), (2, 18)] {
+        let again = outing(&kept.inputs, days, hours);
+        assert_eq!(again, outing(&inputs, days, hours));
+        assert_eq!(again.has_all(), (days, hours) != (2, 18));
+    }
+    let first = row(&kept.inputs, 1, OutingQuantity::Temperature, at(36));
+    let first = first.found.as_ref().unwrap();
+    assert_eq!(first.ready_at, ready);
+    assert_eq!(first.original.to_bits(), 251.0_f32.to_bits());
+    assert_eq!(kept.inputs.surface.surface_m, Some(3205.0));
+
+    // The first set stays.
+    let again = inputs.keep(&mut log, snapshot, || None);
+    assert_eq!(again.unwrap(), Admission::Repeated(1));
+    let other = empty.keep(&mut log, snapshot, || None);
+    assert_eq!(other.unwrap(), Admission::Conflict);
+    assert_eq!(id(&log), name);
+}
+
+#[test]
+fn whole_set_has_all_the_numbers_of_the_specification() {
+    let stand = Stand::new("numbers");
+    let known = stand.whole();
+    let mut log = ForecastLog::open(&stand.dir).unwrap();
+    let inputs = stand.read(&known);
+    let snapshot = Sha256Digest::of(b"snapshot");
+    let now = || Some("2026-11-16T12:03:00Z".parse().unwrap());
+    inputs.keep(&mut log, snapshot, now).unwrap();
+    let key = ForecastKey {
+        cutoff: cutoff(),
+        site: "0p25-2".to_owned(),
+        site_version: stand.geometry.id(),
+        variant: "window-w1-inputs".to_owned(),
+    };
+    let text = log.read(&key).unwrap().unwrap().details;
+    assert_eq!(count_of_normalised(&text, &[1, 2, 3], 0..4), 1989);
+    assert_eq!(count_of_normalised(&text, &[1, 2], 4..6), 612);
+    // The third day has no reserve, although the run is longer.
+    assert_eq!(count_of_normalised(&text, &[3], 4..6), 0);
+    assert!(text.len() < 1_000_000, "{} bytes", text.len());
+    assert!(inputs.losses().is_empty());
+
+    let kept = OutingInputs::kept(&log, cutoff(), (stand.geometry.id(), NODE));
+    assert_eq!(kept.unwrap().unwrap().id, Sha256Digest::of(text.as_bytes()));
+    // The same text under the name of the other node.
+    let wrong = ForecastKey {
+        site: "0p25-1".to_owned(),
+        ..key
+    };
+    log.freeze(&wrong, snapshot, (&text, &[]), now).unwrap();
+    let kept = OutingInputs::kept(&log, cutoff(), (stand.geometry.id(), 1));
+    assert!(matches!(kept, Err(OutingError::Kept(_))));
+}
+
+#[test]
+fn losses_tell_the_member_the_time_and_the_quantity() {
+    let stand = Stand::new("losses");
+    let whole = stand.whole();
+    let read = |known: &[Available]| {
+        let inputs = stand.read(known);
+        let losses = inputs.losses().into_iter().map(|one| {
+            let support = one.support;
+            let use_of = (support.days, support.is_reserve, support.role);
+            (
+                one.member,
+                support.quantity,
+                use_of,
+                support.target,
+                one.reason,
+            )
+        });
+        (losses.collect::<Vec<_>>(), inputs)
+    };
+    let amount = |start_h, end_h| Timing::Over(hours(start_h, end_h), Statistic::Sum);
+
+    // +42 h takes the cold away from the longer first day alone.
+    let mut known = whole.clone();
+    known.retain(|one| {
+        let key = &one.record.key;
+        (key.member, key.variable.as_str(), key.timing) != (Some(7), "2t", at(42))
+    });
+    let (losses, inputs) = read(&known);
+    let temperature = OutingQuantity::Temperature;
+    assert_eq!(
+        losses,
+        [(
+            7,
+            temperature,
+            (1, true, Role::Instant),
+            at(42),
+            Absence::Missing
+        )]
+    );
+    let longer = outing(&inputs, 1, 18);
+    assert!(longer.temperature.is_err() && longer.gust.is_ok() && longer.water.is_ok());
+    assert!(outing(&inputs, 1, 12).has_all() && outing(&inputs, 2, 18).has_all());
+
+    // Without its start the first amount is not made of a sum of another run.
+    let mut known = whole.clone();
+    find(&mut known, Some(3), "tp", total(24)).record.key.run = hour(-24);
+    let (losses, inputs) = read(&known);
+    let run = Absence::Incompatible(Difference::Run);
+    let water = OutingQuantity::Water;
+    assert_eq!(
+        losses,
+        [(3, water, (1, false, Role::AccStart), amount(24, 27), run)]
+    );
+    assert_eq!(inputs.water(3, hours(24, 27)), Err(NoPart::Absent));
+    assert!(inputs.water(3, hours(27, 30)).is_ok());
+    let first = outing(&inputs, 1, 12);
+    assert!(first.water.is_err() && first.has_wind_and_cold());
+
+    // Both sums are there, but the later one is less. A shared bound is lost twice.
+    let mut known = whole;
+    find(&mut known, Some(6), "tp", total(84)).record.sha256 = stand.keep(Some(0.0)).0;
+    find(&mut known, Some(9), "tp", total(54)).record.sha256 = stand.keep(None).0;
+    let (losses, _) = read(&known);
+    assert_eq!(
+        losses,
+        [
+            (
+                9,
+                water,
+                (2, false, Role::AccEnd),
+                amount(51, 54),
+                Absence::NoValue
+            ),
+            (
+                9,
+                water,
+                (2, false, Role::AccStart),
+                amount(54, 57),
+                Absence::NoValue
+            ),
+            (
+                6,
+                water,
+                (3, false, Role::AccEnd),
+                amount(81, 84),
+                Absence::Decreased
+            ),
+        ]
     );
 }

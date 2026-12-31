@@ -395,4 +395,33 @@ mod tests {
         // A period that covers only a part of the hour or none of it says nothing.
         assert_eq!(of(&[(hours(71, 74), speed(30.0))], None), None);
     }
+
+    /// J03: the same water as a sum from the start of the run and as a mean flow.
+    #[test]
+    fn one_amount_is_the_same_however_it_is_told() {
+        let sum = |origin, end: i64, metres: f64| Total {
+            origin,
+            interval: hours(0, end),
+            amount: metres * 1000.0,
+            error: 0.0,
+        };
+        let three = amount_over(&"a", hours(6, 9), &[sum("a", 6, 0.001), sum("a", 9, 0.004)]);
+        assert!((three.unwrap().amount - 3.0).abs() < 1e-12);
+        // Kilograms on a square metre in a second.
+        let flow = |amount: f64| Total::from_mean("a", hours(6, 9), amount, 0.0);
+        let given = amount_over(&"a", hours(6, 9), &[flow(0.0002)]).unwrap();
+        assert!((given.amount - 2.16).abs() < 1e-12);
+        let same = amount_over(&"a", hours(6, 9), &[flow(3.0 / 10_800.0)]).unwrap();
+        assert!((same.amount - 3.0).abs() < 1e-12);
+
+        // Another member or node, or a sum that has started anew.
+        let other = amount_over(&"a", hours(6, 9), &[sum("b", 6, 0.001), sum("a", 9, 0.004)]);
+        assert_eq!(other, Err(NoPart::Absent));
+        let anew = Total {
+            interval: hours(3, 6),
+            ..sum("a", 6, 0.001)
+        };
+        let broken = amount_over(&"a", hours(6, 9), &[anew, sum("a", 9, 0.004)]);
+        assert_eq!(broken, Err(NoPart::Absent));
+    }
 }

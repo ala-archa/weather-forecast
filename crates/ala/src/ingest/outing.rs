@@ -4,8 +4,11 @@
 //! its physical keys and the parts that the values play in the outings. Whatever is not
 //! there stays in the list with a reason. Nothing is asked of a provider.
 
+mod kept;
+
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::profile::ZERO_CELSIUS_K;
@@ -13,9 +16,12 @@ use super::{Excerpt, IFS_COLUMN};
 use crate::core::{MEMBERS, NoPart, Part, Sample, Samples, Total, Window, amount_over};
 use crate::domain::{
     Access, FieldKey, Geometry, Interval, Level, PhysicalKey, RecordNameError, Sha256Digest,
-    SourceId, SourceUnit, Statistic, TimeError, Timing, UtcHour, UtcSecond,
+    SourceId, SourceUnit, Statistic, SurfaceNode, TimeError, Timing, UtcHour, UtcInstant,
+    UtcSecond,
 };
-use crate::store::{Available, SnapshotStore, StoreError};
+use crate::store::{Available, ForecastError, SnapshotStore, StoreError};
+
+pub use self::kept::Kept;
 
 /// Source of the perturbed members, and of the control in the files up to 2026.
 pub const IFS_ENSEMBLE: &str = "ifs_ens025";
@@ -31,7 +37,8 @@ const WITH_RESERVE_H: u32 = 18;
 
 const MILLIMETRES_IN_METRE: f64 = 1000.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OutingQuantity {
     /// Of the air at 2 m, in degrees Celsius.
     Temperature,
@@ -77,7 +84,8 @@ impl OutingQuantity {
 }
 
 /// What a value is for its target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Role {
     Instant,
     /// The whole period in one value.
@@ -89,7 +97,8 @@ pub enum Role {
 }
 
 /// One use of a field by an outing. Every member has the same ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Support {
     /// From the local date of the cutoff to that of the outing.
     pub days: u32,
@@ -104,7 +113,8 @@ pub struct Support {
 }
 
 /// Why a value is not there. The first reasons say more than the last ones.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Absence {
     /// Several records claim to be this value.
     Conflict,
@@ -113,18 +123,38 @@ pub enum Absence {
     /// The field covers another time up to the same end, such as one hour out of three.
     OtherTiming(Timing),
     /// A field of the same member has another run, grid, surface or unit.
-    Incompatible(&'static str),
+    Incompatible(Difference),
     /// The kept bytes are lost or damaged.
     Unreadable(String),
     /// The source has a gap at the node.
     NoValue,
+    /// The sum is less than the one before it, by more than packing explains.
+    Decreased,
     Missing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Found<'a> {
-    /// With the revision, the times, the digest and the unit of the source.
-    pub field: &'a Available,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Difference {
+    Access,
+    Grid,
+    Run,
+    Surface,
+    Unit,
+}
+
+/// A value with the revision of the field that it comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Found {
+    pub revision: u32,
+    pub received_at: UtcInstant,
+    pub ready_at: UtcInstant,
+    /// Of the kept field with all its nodes.
+    pub sha256: Sha256Digest,
+    /// Code that has read the field.
+    pub parser: String,
+    /// In the unit of the source, which is the same for all fields of the quantity.
     pub original: f32,
     /// In the unit of the quantity.
     pub value: f64,
@@ -133,12 +163,12 @@ pub struct Found<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Row<'a> {
+pub struct Row {
     /// The control is 0, whichever product it comes from. The key tells the product.
     pub member: u8,
     pub quantity: OutingQuantity,
     pub key: PhysicalKey,
-    pub found: Result<Found<'a>, Absence>,
+    pub found: Result<Found, Absence>,
 }
 
 /// What all members of one set have in common.
@@ -163,18 +193,34 @@ pub enum OutingError {
     Time(#[from] TimeError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Forecast(#[from] ForecastError),
+    #[error("the kept values cannot be read: {0}")]
+    Kept(String),
+}
+
+/// A value that an outing needs and does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    pub member: u8,
+    /// With the day, the quantity and the time.
+    pub support: Support,
+    pub reason: Absence,
 }
 
 /// Values of one run at one node for all outings after a cutoff.
 #[derive(Debug, Clone, PartialEq)]
-pub struct OutingInputs<'a> {
+pub struct OutingInputs {
+    pub cutoff: UtcHour,
     pub id: EnsembleId,
+    /// Place of the node and the height of the model there.
+    pub surface: SurfaceNode,
     pub supports: Vec<Support>,
     /// By the member, every field once.
-    pub rows: Vec<Row<'a>>,
+    pub rows: Vec<Row>,
 }
 
-impl<'a> OutingInputs<'a> {
+impl OutingInputs {
     /// Collects the values out of what was known at the cutoff, that is the last
     /// revisions of the fields of IFS. Their order does not matter, and those of other
     /// sources do not take part.
@@ -182,7 +228,7 @@ impl<'a> OutingInputs<'a> {
     /// The control is the member 0 of the ensemble. Only a run without a single such
     /// field has the deterministic run for it.
     pub fn read(
-        known: &'a [Available],
+        known: &[Available],
         cutoff: UtcHour,
         run: UtcSecond,
         (geometry, node): (&Geometry, u32),
@@ -191,8 +237,10 @@ impl<'a> OutingInputs<'a> {
         if known.iter().any(|one| one.ready_at > cutoff.start().into()) {
             return Err(OutingError::AfterCutoff);
         }
-        let position = geometry.nodes().iter().position(|one| one.index == node);
-        let position = position.ok_or(OutingError::UnknownNode(node))?;
+        let mut nodes = geometry.nodes().iter().enumerate();
+        let (position, &surface) = nodes
+            .find(|(_, one)| one.index == node)
+            .ok_or(OutingError::UnknownNode(node))?;
         let ensemble: SourceId = IFS_ENSEMBLE.parse()?;
         let deterministic: SourceId = IFS_COLUMN.source.parse()?;
         for key in known.iter().map(|one| &one.record.key) {
@@ -230,23 +278,13 @@ impl<'a> OutingInputs<'a> {
         }
         let mut rows = Vec::with_capacity(usize::from(MEMBERS) * wanted.len());
         for member in 0..MEMBERS {
-            let (source, number) = if member == 0 && !has_own_control {
-                (&deterministic, None)
+            let source = if member == 0 && !has_own_control {
+                &deterministic
             } else {
-                (&ensemble, Some(u16::from(member)))
+                &ensemble
             };
             for &(quantity, timing) in &wanted {
-                let field = FieldKey {
-                    source: source.clone(),
-                    access: Access::NativeGrib,
-                    grid: IFS_GRID.to_owned(),
-                    place: geometry.place(),
-                    run,
-                    member: number,
-                    variable: quantity.variable().to_owned(),
-                    level: quantity.level(),
-                    timing,
-                };
+                let field = field_key(source, member, (geometry.place(), run), (quantity, timing));
                 rows.push(Row {
                     member,
                     quantity,
@@ -256,18 +294,20 @@ impl<'a> OutingInputs<'a> {
             }
         }
         Ok(Self {
+            cutoff,
             id: EnsembleId {
                 run,
                 geometry: geometry.id(),
                 node,
             },
+            surface,
             supports,
             rows,
         })
     }
 
     /// Values of all members for one use, in the order of the members.
-    pub fn rows_of(&self, support: &Support) -> impl Iterator<Item = &Row<'a>> {
+    pub fn rows_of(&self, support: &Support) -> impl Iterator<Item = &Row> {
         let wanted = (support.quantity, support.timing);
         self.rows
             .iter()
@@ -292,6 +332,31 @@ impl<'a> OutingInputs<'a> {
             })
             .collect();
         amount_over(&member, block, &totals)
+    }
+
+    /// Everything that the outings of all days have to do without, by the use and then by
+    /// the member. A bound of two periods is there for each of them.
+    pub fn losses(&self) -> Vec<Lost> {
+        let mut losses = Vec::new();
+        for &support in &self.supports {
+            for row in self.rows_of(&support) {
+                let reason = match (&row.found, support.role, support.target) {
+                    (Err(reason), ..) => reason.clone(),
+                    (Ok(_), Role::AccEnd, Timing::Over(block, _))
+                        if matches!(self.water(row.member, block), Err(NoPart::Negative(_))) =>
+                    {
+                        Absence::Decreased
+                    }
+                    _ => continue,
+                };
+                losses.push(Lost {
+                    member: row.member,
+                    support,
+                    reason,
+                });
+            }
+        }
+        losses
     }
 
     /// The same values for a check of whole outings. Absent ones are simply not there,
@@ -338,6 +403,27 @@ impl<'a> OutingInputs<'a> {
             time,
             value,
         }
+    }
+}
+
+/// Key of a field of IFS. The deterministic run has no number of a member.
+fn field_key(
+    source: &SourceId,
+    member: u8,
+    (place, run): (Sha256Digest, UtcSecond),
+    (quantity, timing): (OutingQuantity, Timing),
+) -> FieldKey {
+    let is_ensemble = source.to_string() == IFS_ENSEMBLE;
+    FieldKey {
+        source: source.clone(),
+        access: Access::NativeGrib,
+        grid: IFS_GRID.to_owned(),
+        place,
+        run,
+        member: is_ensemble.then_some(member.into()),
+        variable: quantity.variable().to_owned(),
+        level: quantity.level(),
+        timing,
     }
 }
 
@@ -404,22 +490,22 @@ fn supports(cutoff: UtcHour, run: UtcSecond) -> Result<Vec<Support>, TimeError> 
     Ok(all)
 }
 
-struct Reader<'a, 'b> {
+struct Reader<'a> {
     known: &'a [Available],
     fields: HashMap<&'a FieldKey, Vec<&'a Available>>,
-    geometry: &'b Geometry,
+    geometry: &'a Geometry,
     /// Of the value in the excerpts.
     position: usize,
-    store: &'b SnapshotStore,
+    store: &'a SnapshotStore,
 }
 
-impl<'a> Reader<'a, '_> {
+impl Reader<'_> {
     /// Fails only when the store does not work at all, a lost field is an absence.
     fn find(
         &self,
         key: &FieldKey,
         quantity: OutingQuantity,
-    ) -> Result<Result<Found<'a>, Absence>, StoreError> {
+    ) -> Result<Result<Found, Absence>, StoreError> {
         let field = match self.fields.get(key).map(Vec::as_slice) {
             Some(&[field]) => field,
             Some(_) => return Ok(Err(Absence::Conflict)),
@@ -430,10 +516,10 @@ impl<'a> Reader<'a, '_> {
             return Ok(Err(Absence::Rejected(reason.clone())));
         }
         if record.geometry != self.geometry.id() {
-            return Ok(Err(Absence::Incompatible("surface")));
+            return Ok(Err(Absence::Incompatible(Difference::Surface)));
         }
         if record.unit != quantity.unit() {
-            return Ok(Err(Absence::Incompatible("unit")));
+            return Ok(Err(Absence::Incompatible(Difference::Unit)));
         }
         let bytes = match self.store.object(record.sha256) {
             Ok(bytes) => bytes,
@@ -451,7 +537,11 @@ impl<'a> Reader<'a, '_> {
         Ok(value.ok_or(Absence::NoValue).map(|original| {
             let (value, error) = quantity.converted(original.into(), excerpt.packing_error());
             Found {
-                field,
+                revision: field.revision,
+                received_at: record.received_at,
+                ready_at: field.ready_at,
+                sha256: record.sha256,
+                parser: record.parser.clone(),
                 original,
                 value,
                 error,
@@ -478,11 +568,11 @@ impl<'a> Reader<'a, '_> {
         })
         .map(|key| {
             if key.run != wanted.run {
-                Absence::Incompatible("run")
+                Absence::Incompatible(Difference::Run)
             } else if key.access != wanted.access {
-                Absence::Incompatible("access")
+                Absence::Incompatible(Difference::Access)
             } else if (&key.grid, key.place) != (&wanted.grid, wanted.place) {
-                Absence::Incompatible("grid")
+                Absence::Incompatible(Difference::Grid)
             } else {
                 Absence::OtherTiming(key.timing)
             }

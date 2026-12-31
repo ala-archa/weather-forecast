@@ -2,6 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -268,10 +269,25 @@ impl FromStr for UtcHour {
 serde_as_text!(UtcSecond, UtcInstant, UtcHour);
 
 /// Non-empty time span `(start, end]` of a sum, mean or maximum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "(UtcSecond, UtcSecond)", into = "(UtcSecond, UtcSecond)")]
 pub struct Interval {
     start: UtcSecond,
     end: UtcSecond,
+}
+
+impl TryFrom<(UtcSecond, UtcSecond)> for Interval {
+    type Error = TimeError;
+
+    fn try_from((start, end): (UtcSecond, UtcSecond)) -> Result<Self, TimeError> {
+        Self::new(start, end)
+    }
+}
+
+impl From<Interval> for (UtcSecond, UtcSecond) {
+    fn from(interval: Interval) -> Self {
+        (interval.start, interval.end)
+    }
 }
 
 impl Interval {

@@ -88,7 +88,8 @@ pub struct Frozen {
     pub frozen_at: UtcInstant,
     /// Inputs as JSON.
     pub details: String,
-    /// From the hour of the cutoff on, those without a temperature too.
+    /// From the hour of the cutoff on, those without a temperature too. Kept inputs alone
+    /// have none.
     pub hours: Vec<FrozenHour>,
 }
 

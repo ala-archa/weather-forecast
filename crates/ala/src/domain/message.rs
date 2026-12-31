@@ -24,7 +24,8 @@ pub struct Message {
 }
 
 /// A momentary value has no duration, so it cannot be mistaken for a sum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Timing {
     Instant(UtcSecond),
     Over(Interval, Statistic),
