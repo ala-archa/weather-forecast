@@ -113,11 +113,22 @@ start() {
     done
 }
 
+# The version to return to while the current one has not shown yet that it works: a power loss
+# in between starts it unchecked. Nothing if there is no such doubt.
+sound() {
+    one=$(target unchecked)
+    [ "$one" = "$(target current)" ] || echo "$one"
+}
+
 switch() {
-    new=$1 old=$(target current)
+    new=$1 old=$(target current) good=$(sound)
     [ -d "$opt/versions/$new" ] || fail "there is no $new"
-    [ "$new" != "$old" ] || fail "$new is used already"
+    [ "$new" != "$old" ] || [ -n "$good" ] || fail "$new is used already"
     check "$opt/versions/$new"
+    good=${good:-$old}
+    # Where to go if the new one does not work.
+    other=$good
+    [ "$new" != "$good" ] || other=$old
     # The connection to the hut may break at any time, that must not leave it stopped.
     trap '' HUP INT TERM
     if [ -n "$old" ]; then
@@ -126,20 +137,44 @@ switch() {
         for unit in $(units "$opt/versions/$old"); do systemctl stop "$unit"; done
         keep_state "$opt/versions/$old" \
             || fail 'the state could not be copied, nothing is changed. Is there enough space?'
-        point previous "$old"
+        point unchecked "$good"
+        # The mark has to be on the disk before the version that it is about.
+        sync
     fi
     point current "$new"
     trap - EXIT
     sync
-    if start; then echo "$new works"; return; fi
+    if start; then
+        # A return to the sound version leaves the one before it as it was, like a failure.
+        if [ "$new" != "$good" ]; then
+            [ -z "$good" ] || point previous "$good"
+        fi
+        rm -f "$opt/unchecked"
+        sync
+        echo "$new works"
+        return
+    fi
     [ -n "$old" ] || fail "$new does not work, see the journal"
     trap 'start || true' EXIT
     for unit in $(units "$opt/versions/$new"); do systemctl stop "$unit"; done
-    point previous "$new"
-    point current "$old"
+    point current "$other"
     trap - EXIT
-    start || fail "neither $new nor $old works, see the journal"
-    fail "$new does not work, $old is back"
+    start || fail "neither $new nor $other works, see the journal"
+    fail "$new does not work, $other is back"
+}
+
+back() {
+    to=$(sound)
+    to=${to:-$(target previous)}
+    [ -n "$to" ] || fail 'there is no previous version'
+    switch "$to"
+}
+
+show() {
+    echo "current $(target current)"
+    echo "previous $(target previous)"
+    good=$(sound)
+    [ -z "$good" ] || echo "unchecked: the switch from $good broke off, \`use $(target current)\` checks it, \`back\` returns"
 }
 
 # Two at once would stop and copy under each other's hands.
@@ -151,7 +186,7 @@ esac
 case "${1:-} $#" in
     'add 2') add "$2" ;;
     'use 2') switch "$2" ;;
-    'back 1') previous=$(target previous); [ -n "$previous" ] || fail 'there is no previous version'; switch "$previous" ;;
-    'show 1') echo "current $(target current)"; echo "previous $(target previous)" ;;
+    'back 1') back ;;
+    'show 1') show ;;
     *) sed -n '2,6s/^# //p' "$0" >&2; exit 2 ;;
 esac

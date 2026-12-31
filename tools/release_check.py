@@ -226,6 +226,9 @@ def main():
     binary.write_text('#!/bin/sh\n[ "$1" = check-config ]\n')
     assert f"{first} is back" in install("use", second, ok=False)
     assert status()["state"] == "empty"
+    # The one that does not work is not what `back` would return to.
+    assert install("show") == f"current {first}\nprevious \n"
+    assert "no previous version" in install("back", ok=False)
     binary.write_bytes(whole)
 
     # No space for the copy of the state.
@@ -270,6 +273,37 @@ def main():
     assert f"current {second}" in install("show")
     install("back")
     print("neither a failure nor a broken connection leaves the node stopped")
+
+    # The power is lost while the new version has not shown yet that it works.
+    def lose_power():
+        os.environ["ALA_SETTLE_S"] = "60"
+        lost = subprocess.Popen(["sh", str(TOOLS / "install.sh"), "use", second],
+                                start_new_session=True)
+        while "unchecked" not in install("show"):
+            assert lost.poll() is None, "the switch is over too early"
+            time.sleep(0.05)
+        os.killpg(lost.pid, signal.SIGKILL)
+        lost.wait()
+        os.environ["ALA_SETTLE_S"] = "2"
+        assert install("show").startswith(f"current {second}\nprevious ")
+
+    (OPT / "previous").unlink()
+    lose_power()
+    install("back")
+    assert install("show") == f"current {first}\nprevious \n"
+    lose_power()
+    # It is running, so another file takes its place.
+    usual = binary.rename(binary.with_name("usual"))
+    binary.write_text('#!/bin/sh\n[ "$1" = check-config ]\n')
+    binary.chmod(0o755)
+    assert f"{first} is back" in install("use", second, ok=False)
+    usual.rename(binary)
+    assert install("show") == f"current {first}\nprevious \n"
+    lose_power()
+    install("use", second)
+    assert install("show") == f"current {second}\nprevious {first}\n"
+    install("back")
+    print("a switch that has lost the power is told of, checked again or taken back")
 
     # A power loss has left a link half way, and the old version was between two attempts
     # to start, so systemd remembers their number.
