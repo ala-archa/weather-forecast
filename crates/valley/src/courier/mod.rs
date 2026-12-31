@@ -5,7 +5,9 @@
 
 mod client;
 
+use std::collections::HashSet;
 use std::error::Error;
+use std::fmt;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -93,6 +95,7 @@ pub fn start(
         confirmed: 0,
         acknowledged: None,
         journal_problem: None,
+        effort: None,
     };
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
@@ -123,6 +126,45 @@ struct Courier {
     acknowledged: Option<Cursor>,
     /// The last reported problem with the observations.
     journal_problem: Option<String>,
+    /// Of the release that is being sent.
+    effort: Option<Effort>,
+}
+
+/// What the delivery of one release has cost since the start of the server.
+struct Effort {
+    seq: Seq,
+    attempts: u32,
+    /// Whether the node has got them is not known when the link breaks.
+    sent: HashSet<BlockId>,
+    sent_again: u32,
+}
+
+impl Effort {
+    fn new(seq: Seq) -> Self {
+        Self {
+            seq,
+            attempts: 0,
+            sent: HashSet::new(),
+            sent_again: 0,
+        }
+    }
+
+    fn note_block(&mut self, id: BlockId) {
+        if !self.sent.insert(id) {
+            self.sent_again += 1;
+        }
+    }
+}
+
+impl fmt::Display for Effort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            attempts,
+            sent_again,
+            ..
+        } = self;
+        write!(f, "attempts {attempts}, blocks sent again {sent_again}")
+    }
 }
 
 /// What happened to a release that was being sent.
@@ -138,6 +180,7 @@ impl Courier {
         let mut delay = FIRST_DELAY;
         // The same problem is not repeated on every attempt.
         let mut problem = None;
+        let mut failures = 0_u32;
         let mut next_check = Instant::now();
         loop {
             if Instant::now() >= next_check {
@@ -159,14 +202,19 @@ impl Courier {
             match delivered {
                 Ok(()) => {
                     if problem.take().is_some() {
-                        log("courier", "the node answers again");
+                        log(
+                            "courier",
+                            format_args!("the node answers again, failed attempts {failures}"),
+                        );
                     }
+                    failures = 0;
                     delay = FIRST_DELAY;
                     if !has_more {
                         wait_for_newer(&self.outbox, seen, self.poll).await;
                     }
                 }
                 Err(error) => {
+                    failures = failures.saturating_add(1);
                     let text = error.to_string();
                     if problem.as_ref() != Some(&text) {
                         log("courier", format_args!("delivery is delayed: {text}"));
@@ -282,6 +330,8 @@ impl Courier {
             };
             let seq = last.manifest().release().seq;
             if status.active == seq.get() {
+                // The answer to the last request may have been lost.
+                self.note_delivered(seq);
                 self.note_confirmed(seq);
                 return Ok(());
             }
@@ -292,12 +342,16 @@ impl Courier {
                 return Err(CourierError::Clock);
             }
             let (release, missing) = match self.unfinished(&mut session, &status, seq).await? {
-                Some(found) => found,
+                Some(found) => {
+                    self.note_attempt(found.0.manifest().release().seq);
+                    found
+                }
                 None if status.high_water >= seq.get() && status.pending != seq.get() => {
                     let high_water = status.high_water;
                     return Err(CourierError::OldNumber { seq, high_water });
                 }
                 None => {
+                    self.note_attempt(seq);
                     let announced = session.announce(last.manifest()).await;
                     let Some(missing) = self.unless_refused(last.manifest(), announced)? else {
                         return Ok(());
@@ -309,9 +363,30 @@ impl Courier {
             let manifest = release.manifest();
             if self.unless_refused(manifest, sent)? == Some(Sent::Active) {
                 let seq = manifest.release().seq;
-                log("courier", format_args!("release {seq} is delivered"));
+                self.note_delivered(seq);
                 self.note_confirmed(seq);
             }
+        }
+    }
+
+    /// Another release than before means that the previous one is given up.
+    fn note_attempt(&mut self, seq: Seq) {
+        if let Some(last) = self.effort.take_if(|last| last.seq != seq) {
+            let left = last.seq;
+            log(
+                "courier",
+                format_args!("release {left} is overtaken, {last}"),
+            );
+        }
+        self.effort.get_or_insert_with(|| Effort::new(seq)).attempts += 1;
+    }
+
+    fn note_delivered(&mut self, seq: Seq) {
+        if let Some(effort) = self.effort.take_if(|effort| effort.seq == seq) {
+            log(
+                "courier",
+                format_args!("release {seq} is delivered, {effort}"),
+            );
         }
     }
 
@@ -377,7 +452,6 @@ impl Courier {
             if latest(&self.outbox).is_some_and(|last| last > seq)
                 && !self.is_worth_finishing(manifest, left)
             {
-                log("courier", format_args!("release {seq} is overtaken"));
                 return Ok(Sent::Overtaken);
             }
             let entry = manifest
@@ -393,6 +467,9 @@ impl Courier {
                     object: object.id,
                     block,
                 };
+                if let Some(effort) = &mut self.effort {
+                    effort.note_block(id);
+                }
                 session.put_block(seq, id, part).await?;
                 left -= 1;
                 self.confirmed += 1;
@@ -419,6 +496,7 @@ impl Courier {
             {
                 let seq = manifest.release().seq;
                 log("courier", format_args!("release {seq} is refused: {error}"));
+                self.effort = None;
                 self.refused = Some((manifest.sha256(), Instant::now() + REFUSAL_PERIOD));
                 if let Some(now) = self.clock.trusted() {
                     let event = Event::Refused {

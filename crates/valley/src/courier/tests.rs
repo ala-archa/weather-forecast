@@ -38,6 +38,21 @@ fn half_received_release_is_finished_while_its_window_is_full() {
 }
 
 #[test]
+fn block_counts_as_repeated_from_the_second_time() {
+    let manifest = manifest();
+    let mut effort = Effort::new(manifest.release().seq);
+    effort.attempts = 2;
+    let id = |block| BlockId {
+        object: manifest.objects()[0].id,
+        block,
+    };
+    for block in [0, 1, 1, 2, 1] {
+        effort.note_block(id(block));
+    }
+    assert_eq!(effort.to_string(), "attempts 2, blocks sent again 2");
+}
+
+#[test]
 fn delays_differ_but_not_much() {
     let delays: Vec<_> = (0..50).map(|_| with_jitter(FIRST_DELAY)).collect();
     let bounds = FIRST_DELAY.mul_f64(0.75)..=FIRST_DELAY;

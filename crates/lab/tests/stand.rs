@@ -1457,6 +1457,22 @@ fn breaking_link_does_not_repeat_confirmed_blocks() {
         })
         .sum();
     // Every break loses one block at most, 10 kB are for the requests of a connection.
+    // The server tells what it has cost, once.
+    let told = stand.log("valley");
+    let numbers: Vec<u64> = told
+        .lines()
+        .filter_map(|line| line.split_once("release 1 is delivered, attempts "))
+        .flat_map(|(_, rest)| rest.split(", blocks sent again "))
+        .map(|number| number.parse().unwrap())
+        .collect();
+    let [attempts, sent_again] = numbers[..] else {
+        panic!("{told}");
+    };
+    assert!(attempts > breaks / 2 && attempts <= breaks + 1, "{told}");
+    assert!(sent_again <= breaks, "{told}");
+    assert!(told.contains("the node answers again, failed attempts "));
+    let version = concat!("valley: version ", env!("CARGO_PKG_VERSION"), ", sources ");
+    assert_eq!(told.matches(version).count(), 1, "{told}");
     let connections = polls(&log) as u64;
     let allowed = bytes + bytes / 20 + breaks * 262_144 + connections * 10_000;
     assert!(sent > bytes && sent < allowed, "{sent} of {bytes}: {log}");
