@@ -81,6 +81,10 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml vi
 cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data 2026-12-31T06:00:00Z <новый каталог>
 # Сравнить прогнозы хижины из журнала с измерениями: первая и последняя отсечка, на какой закрытый час известны измерения, новый каталог. simulated — с допущенными задержками моделей. operational пишет ещё stations.csv, neighbours.csv, station_outages.csv и transfer.csv. Сервер лучше остановить
 cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
+# Обучить поправку температуры по журналу и сохранить её в реестр: состав прогноза, первая отсечка, конец обучения. На прогноз не влияет. Сервер остановить
+cargo run --release -p valley -- train config/project.yaml config/valley.yaml <состав> <from> <until>
+# Показать выбранную модель, вернуть предыдущую или выбрать по SHA-256
+cargo run --release -p valley -- model config/project.yaml config/valley.yaml show|back|choose <sha256>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
