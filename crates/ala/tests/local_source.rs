@@ -7,9 +7,9 @@ use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use ala::domain::{Mode, Origin, Sha256Digest, UtcSecond};
+use ala::domain::{Mode, Origin, Quality, Sha256Digest, UtcInstant};
 use ala::ingest::{LocalError, LocalSource};
-use ala::store::{Admission, Ledger};
+use ala::store::{Admission, Arrival, Ledger};
 use common::fresh_dir;
 
 fn index(dir: &Path, items: &str) {
@@ -24,7 +24,8 @@ fn reading_again_admits_nothing_new() {
     fs::write(dir.join("run.bin"), b"GRIB").unwrap();
     index(
         &dir,
-        r#"{"source": "hut", "key": "t/1", "observed_at": "2026-12-30T09:50:00Z", "file": "t.json"},
+        r#"{"source": "hut", "key": "t/1", "observed_at": "2026-12-30T09:50:00.761Z", "version": 7,
+            "quality": "suspect", "file": "t.json"},
            {"source": "gfs025", "key": "run/12", "file": "run.bin"}"#,
     );
     let source = LocalSource::new(&dir);
@@ -35,15 +36,22 @@ fn reading_again_admits_nothing_new() {
     assert_eq!(items[0].record.sha256, Sha256Digest::of(b"-7.1"));
     assert_eq!(
         items[0].record.observed_at,
-        Some("2026-12-30T09:50:00Z".parse().unwrap())
+        Some("2026-12-30T09:50:00.761Z".parse().unwrap())
     );
+    let stated = |index: usize| (items[index].record.version, items[index].record.quality);
+    assert_eq!(stated(0), (Some(7), Quality::Suspect));
     assert_eq!(items[1].record.observed_at, None);
+    assert_eq!(stated(1), (None, Quality::Ok));
 
     let mut ledger = Ledger::new(Mode::Synthetic);
-    let now: UtcSecond = "2026-12-30T10:20:00Z".parse().unwrap();
+    let now: UtcInstant = "2026-12-30T10:20:00Z".parse().unwrap();
+    let arrival = Arrival {
+        received_at: now,
+        stored_at: now,
+    };
     for expected in [Admission::New(1), Admission::Repeated(1)] {
         for item in source.read().unwrap() {
-            assert_eq!(ledger.admit(item.record, now), Ok(expected));
+            assert_eq!(ledger.admit(item.record, arrival), Ok(expected));
         }
     }
 }
@@ -93,6 +101,8 @@ fn malformed_index_rejects_everything() {
         r#"{"source": "a", "key": "c", "file": "x", "ready_at": "2026-12-30T09:50:00Z"}"#,
         r#"{"source": "a", "key": "c", "file": "x", "origin": "live"}"#,
         r#"{"source": "a", "key": "c", "file": "x", "observed_at": "2026-12-30 09:50"}"#,
+        r#"{"source": "a", "key": "c", "file": "x", "quality": "good"}"#,
+        r#"{"source": "a", "key": "c", "file": "x", "version": -1}"#,
         r#"{"source": "a/b", "key": "c", "file": "x"}"#,
         r#"{"source": "a", "key": "", "file": "x"}"#,
         r#"{"source": "a", "key": "c"}"#,

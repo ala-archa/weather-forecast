@@ -3,10 +3,10 @@
 use std::error::Error;
 use std::path::Path;
 
-use ala::domain::{Sha256Digest, UtcSecond};
+use ala::domain::{Quality, Sha256Digest, UtcInstant};
 use ala::ingest::{Decoder, DemoDecoder, LocalItem, LocalSource};
 use ala::node::{TrustedClock, log};
-use ala::store::{Admission, Ledger, SnapshotStore};
+use ala::store::{Admission, Arrival, Ledger, SnapshotStore};
 
 /// Takes over the directory of the stand whenever its index changes.
 pub struct DemoInputs {
@@ -47,33 +47,44 @@ impl DemoInputs {
                 return Ok(());
             }
         };
-        let (mut new, mut repeated, mut rejected) = (0, 0, 0);
+        let (mut new, mut repeated, mut rejected, mut conflicts) = (0, 0, 0, 0);
         for item in items {
             // Without trusted time nothing can be admitted, the next tick starts again.
-            let Ok(now) = clock.now() else {
+            let Ok(received_at) = clock.now() else {
                 return Ok(());
             };
-            if let Err(reason) = check(&item, now) {
-                let (source, key) = (&item.record.source, &item.record.key);
-                log("valley", format_args!("{source} {key} rejected: {reason}"));
+            let name = format!("{} {}", item.record.source, item.record.key);
+            if let Err(reason) = check(&item, received_at) {
+                log("valley", format_args!("{name} rejected: {reason}"));
                 rejected += 1;
                 continue;
             }
             store.put_object(&item.content)?;
             // Decoding and writing took time, the record was not ready before.
-            let Ok(ready) = clock.now() else {
+            let Ok(stored_at) = clock.now() else {
                 return Ok(());
             };
-            match ledger.admit(item.record, ready)? {
+            let arrival = Arrival {
+                received_at,
+                stored_at,
+            };
+            match ledger.admit(item.record, arrival)? {
                 Admission::New(_) => new += 1,
                 Admission::Repeated(_) => repeated += 1,
+                Admission::Conflict => {
+                    let reason = "contradicts a known version";
+                    log("valley", format_args!("{name} conflict: {reason}"));
+                    conflicts += 1;
+                }
             }
         }
         self.taken = Some(revision);
         self.problem = None;
         log(
             "valley",
-            format_args!("inputs: {new} new, {repeated} repeated, {rejected} rejected"),
+            format_args!(
+                "inputs: {new} new, {repeated} repeated, {rejected} rejected, {conflicts} in conflict"
+            ),
         );
         Ok(())
     }
@@ -89,11 +100,18 @@ impl DemoInputs {
     }
 }
 
-fn check(item: &LocalItem, now: UtcSecond) -> Result<(), String> {
+fn check(item: &LocalItem, now: UtcInstant) -> Result<(), String> {
+    // Contents of a withdrawn record are never used, and it must not be lost.
+    if item.record.quality != Quality::Ok {
+        return Ok(());
+    }
     let messages = DemoDecoder
         .decode(&item.content)
         .map_err(|error| error.to_string())?;
-    match messages.iter().find(|message| message.run > now) {
+    match messages
+        .iter()
+        .find(|message| UtcInstant::from(message.run) > now)
+    {
         Some(message) => Err(format!("run {} is in the future", message.run)),
         None => Ok(()),
     }

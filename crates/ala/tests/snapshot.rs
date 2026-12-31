@@ -9,16 +9,25 @@ use std::path::Path;
 use ala::clock::{ClockError, ClockGuard, ManualClock};
 use ala::config::load_valley;
 use ala::domain::{
-    Exclusion, Mode, Origin, Record, Sha256Digest, Snapshot, SnapshotContext, UtcHour, UtcSecond,
+    Exclusion, Mode, Origin, Quality, Record, Sha256Digest, Snapshot, SnapshotContext, UtcHour,
+    UtcInstant,
 };
-use ala::store::{Admission, Ledger, LedgerError, SnapshotStore, StoreError};
+use ala::store::{Admission, Arrival, Ledger, LedgerError, SnapshotStore, StoreError};
 use common::fresh_dir;
 
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
 const PROJECT: &[u8] = b"project";
 
-fn at(text: &str) -> UtcSecond {
+fn at(text: &str) -> UtcInstant {
     text.parse().unwrap()
+}
+
+/// Received and stored at the same moment.
+fn arrival(now: UtcInstant) -> Arrival {
+    Arrival {
+        received_at: now,
+        stored_at: now,
+    }
 }
 
 fn hour(text: &str) -> UtcHour {
@@ -64,7 +73,8 @@ enum Disturbance {
     ClockStep(i64),
 }
 
-/// Minute from the start, key, end of measurement, content.
+/// Minute from the start, key, end of measurement, content. Every event of the
+/// numbered key has its minute as the version.
 const EVENTS: &[(u32, &str, Option<&str>, &str)] = &[
     (0, "gfs/12", None, "run 12"),
     (5, "t/21:50", Some("2026-12-30T21:50:00Z"), "-7.1"),
@@ -81,12 +91,19 @@ const EVENTS: &[(u32, &str, Option<&str>, &str)] = &[
     (200, "gfs/12", None, "run 12"),
 ];
 
+fn event_record(&(minute, key, observed_at, content): &(u32, &str, Option<&str>, &str)) -> Record {
+    Record {
+        version: (key == "gfs/12").then_some(u64::from(minute)),
+        ..record(key, observed_at, content)
+    }
+}
+
 /// Runs six hours across the new day and returns every cutoff with its file.
 fn run_scenario(name: &str, disturbance: Disturbance) -> Vec<(String, Vec<u8>)> {
     let root = fresh_dir(name);
     let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
     store.put_object(PROJECT).unwrap();
-    let clock = ManualClock::new(at("2026-12-30T21:50:30Z"));
+    let clock = ManualClock::new(at("2026-12-30T21:50:30Z").second());
     let mut guard = ClockGuard::new(120);
     let mut ledger = Ledger::new(Mode::Synthetic);
     let mut cutoffs = Vec::new();
@@ -99,20 +116,20 @@ fn run_scenario(name: &str, disturbance: Disturbance) -> Vec<(String, Vec<u8>)> 
                 .unwrap();
             cutoffs.push(cutoff);
         }
-        for (_, key, observed_at, content) in EVENTS.iter().filter(|event| event.0 == minute) {
-            store.put_object(content.as_bytes()).unwrap();
-            let offered = record(key, *observed_at, content);
-            let first = ledger.admit(offered.clone(), now).unwrap();
+        for event in EVENTS.iter().filter(|event| event.0 == minute) {
+            store.put_object(event.3.as_bytes()).unwrap();
+            let offered = event_record(event);
+            let first = ledger.admit(offered.clone(), arrival(now)).unwrap();
             assert!(matches!(first, Admission::New(_)));
             if disturbance == Disturbance::EveryEventTwice {
-                let again = ledger.admit(offered, now).unwrap();
+                let again = ledger.admit(offered, arrival(now)).unwrap();
                 assert!(matches!(again, Admission::Repeated(_)));
             }
         }
         if disturbance == Disturbance::EveryEventTwice {
             // The source is read again as a whole every minute.
             assert_eq!(ledger.advance(now), None);
-            repeat_latest(&mut ledger, minute, now);
+            repeat_all(&mut ledger, minute, now);
         }
         if let Disturbance::ClockStep(step) = disturbance
             && [15, 69, 128].contains(&minute)
@@ -142,18 +159,11 @@ fn run_scenario(name: &str, disturbance: Disturbance) -> Vec<(String, Vec<u8>)> 
         .collect()
 }
 
-fn repeat_latest(ledger: &mut Ledger, minute: u32, now: UtcSecond) {
-    for (index, event) in EVENTS.iter().enumerate() {
-        let is_latest = event.0 <= minute
-            && !EVENTS[index + 1..]
-                .iter()
-                .any(|later| later.1 == event.1 && later.0 <= minute);
-        if is_latest {
-            let outcome = ledger
-                .admit(record(event.1, event.2, event.3), now)
-                .unwrap();
-            assert!(matches!(outcome, Admission::Repeated(_)));
-        }
+/// Offers again everything received so far, old revisions as well.
+fn repeat_all(ledger: &mut Ledger, minute: u32, now: UtcInstant) {
+    for event in EVENTS.iter().filter(|event| event.0 <= minute) {
+        let outcome = ledger.admit(event_record(event), arrival(now)).unwrap();
+        assert!(matches!(outcome, Admission::Repeated(_)));
     }
 }
 
@@ -205,7 +215,7 @@ fn snapshot_selects_what_was_available() {
     ];
     for (key, observed_at, content, now) in admissions {
         ledger
-            .admit(record(key, observed_at, content), at(now))
+            .admit(record(key, observed_at, content), arrival(at(now)))
             .unwrap();
     }
     let cutoff = hour("2026-12-30T10:00:00Z");
@@ -242,8 +252,10 @@ fn late_arrivals_do_not_change_a_closed_snapshot() {
     let mut ledger = Ledger::new(Mode::Synthetic);
     let cutoff = hour("2026-12-30T10:00:00Z");
     let first = record("t", Some("2026-12-30T09:50:00Z"), "-7");
-    ledger.admit(first, at("2026-12-30T09:55:00Z")).unwrap();
-    ledger.advance(cutoff.start()).unwrap();
+    ledger
+        .admit(first, arrival(at("2026-12-30T09:55:00Z")))
+        .unwrap();
+    ledger.advance(cutoff.start().into()).unwrap();
     let before = ledger.snapshot(cutoff, context()).unwrap();
 
     // In the same second, and with the clock moved back within its tolerance.
@@ -254,7 +266,7 @@ fn late_arrivals_do_not_change_a_closed_snapshot() {
         ("later", "3", "2026-12-30T10:30:00Z"),
     ] {
         let late = record(key, Some("2026-12-30T09:50:00Z"), content);
-        ledger.admit(late, at(now)).unwrap();
+        ledger.admit(late, arrival(at(now))).unwrap();
     }
     assert_eq!(ledger.advance(at("2026-12-30T09:58:30Z")), None);
     assert_eq!(ledger.snapshot(cutoff, context()).unwrap(), before);
@@ -269,28 +281,200 @@ fn late_arrivals_do_not_change_a_closed_snapshot() {
 fn ready_time_never_decreases() {
     let mut ledger = Ledger::new(Mode::Synthetic);
     for (key, now) in [("a", "2026-12-30T10:20:00Z"), ("b", "2026-12-30T10:19:00Z")] {
-        ledger.admit(record(key, None, "x"), at(now)).unwrap();
+        ledger
+            .admit(record(key, None, "x"), arrival(at(now)))
+            .unwrap();
     }
     let next = ledger.advance(at("2026-12-30T11:00:00Z")).unwrap();
     let snapshot = ledger.snapshot(next, context()).unwrap();
     assert_eq!(snapshot.inputs[1].ready_at, at("2026-12-30T10:20:00Z"));
 }
 
+const CUTOFF: &str = "2026-12-30T10:00:00Z";
+const NEXT: &str = "2026-12-30T11:00:00Z";
+const MILLISECOND_LATER: &str = "2026-12-30T10:00:00.001Z";
+
+fn numbered(version: u64, content: &str) -> Record {
+    Record {
+        version: Some(version),
+        ..record("k", None, content)
+    }
+}
+
+fn close(ledger: &mut Ledger, cutoff: &str) -> Snapshot {
+    let cutoff = ledger.advance(at(cutoff)).unwrap();
+    ledger.snapshot(cutoff, context()).unwrap()
+}
+
+/// Content digests of the used records.
+fn contents(snapshot: &Snapshot) -> Vec<Sha256Digest> {
+    snapshot.inputs.iter().map(|input| input.sha256).collect()
+}
+
 #[test]
-fn returning_content_is_a_new_revision() {
+fn a_moment_after_the_cutoff_is_too_late() {
+    for (moment, visible) in [
+        ("2026-12-30T09:59:59.999999999Z", true),
+        (CUTOFF, true),
+        ("2026-12-30T10:00:00.000000001Z", false),
+        (MILLISECOND_LATER, false),
+        ("2026-12-30T10:00:00.7Z", false),
+    ] {
+        let mut ledger = Ledger::new(Mode::Synthetic);
+        let ready = record("ready", None, "1");
+        ledger.admit(ready, arrival(at(moment))).unwrap();
+        let snapshot = close(&mut ledger, "2026-12-30T10:00:00.8Z");
+        assert_eq!(snapshot.inputs.len(), usize::from(visible), "{moment}");
+        assert!(snapshot.excluded.is_empty());
+
+        let mut ledger = Ledger::new(Mode::Synthetic);
+        let observed = record("observed", Some(moment), "1");
+        let early = arrival(at("2026-12-30T09:00:00Z"));
+        ledger.admit(observed, early).unwrap();
+        let snapshot = close(&mut ledger, CUTOFF);
+        assert_eq!(snapshot.inputs.len(), usize::from(visible), "{moment}");
+        assert_eq!(snapshot.excluded.len(), usize::from(!visible));
+    }
+}
+
+#[test]
+fn a_withdrawn_measurement_does_not_return() {
+    let good = record("k", Some("2026-12-30T09:50:00Z"), "-7");
+    for quality in Quality::ALL.into_iter().filter(|q| *q != Quality::Ok) {
+        let mut ledger = Ledger::new(Mode::Synthetic);
+        let early = arrival(at("2026-12-30T09:55:00Z"));
+        ledger.admit(good.clone(), early).unwrap();
+        let withdrawn = Record {
+            quality,
+            ..good.clone()
+        };
+        let late = arrival(at(MILLISECOND_LATER));
+        assert_eq!(ledger.admit(withdrawn, late), Ok(Admission::New(2)));
+        // The old good message comes once more.
+        assert_eq!(ledger.admit(good.clone(), late), Ok(Admission::Repeated(1)));
+
+        let first = close(&mut ledger, CUTOFF);
+        assert_eq!(used(&first), [("k".to_owned(), 1)]);
+        let second = close(&mut ledger, NEXT);
+        assert!(second.inputs.is_empty(), "{quality}");
+        let reasons: Vec<_> = second.excluded.iter().map(|record| record.reason).collect();
+        assert_eq!(
+            reasons,
+            [Exclusion::Superseded, Exclusion::Quality(quality)]
+        );
+        assert_eq!(ledger.snapshot(first.cutoff, context()), Ok(first));
+
+        let text = serde_json::to_string(&second).unwrap();
+        assert!(text.contains(&format!("\"reason\":\"{quality}\"")));
+        assert_eq!(serde_json::from_str::<Snapshot>(&text).unwrap(), second);
+    }
+}
+
+#[test]
+fn an_unreliable_time_does_not_hide_a_withdrawal() {
     let mut ledger = Ledger::new(Mode::Synthetic);
-    let now = at("2026-12-30T10:20:00Z");
+    let now = arrival(at("2026-12-30T09:55:00Z"));
+    let good = record("k", Some("2026-12-30T09:50:00Z"), "-7");
+    ledger.admit(good, now).unwrap();
+    let withdrawn = Record {
+        quality: Quality::ClockUnknown,
+        ..record("k", Some("2027-05-01T00:00:00Z"), "-7")
+    };
+    ledger.admit(withdrawn, now).unwrap();
+    assert!(close(&mut ledger, CUTOFF).inputs.is_empty());
+}
+
+#[test]
+fn a_late_repeat_does_not_undo_a_correction() {
+    let mut ledger = Ledger::new(Mode::Synthetic);
+    let now = arrival(at("2026-12-30T09:20:00Z"));
     for (content, outcome) in [
         ("a", Admission::New(1)),
         ("a", Admission::Repeated(1)),
         ("b", Admission::New(2)),
-        ("a", Admission::New(3)),
+        ("a", Admission::Repeated(1)),
     ] {
         assert_eq!(ledger.admit(record("k", None, content), now), Ok(outcome));
     }
+    let snapshot = close(&mut ledger, CUTOFF);
+    assert_eq!(contents(&snapshot), [Sha256Digest::of(b"b")]);
     // The same bytes with another measurement time are other data.
     let moved = record("k", Some("2026-12-30T10:00:00Z"), "a");
-    assert_eq!(ledger.admit(moved, now), Ok(Admission::New(4)));
+    assert_eq!(ledger.admit(moved, now), Ok(Admission::New(3)));
+}
+
+#[test]
+fn versions_of_the_source_decide() {
+    let now = arrival(at("2026-12-30T09:20:00Z"));
+    let mut ledger = Ledger::new(Mode::Synthetic);
+    for (offered, outcome) in [
+        (numbered(1, "a"), Admission::New(1)),
+        (numbered(3, "b"), Admission::New(2)),
+        (numbered(3, "b"), Admission::Repeated(2)),
+        (numbered(1, "a"), Admission::Repeated(1)),
+        // Kept, but it does not replace the third version.
+        (numbered(2, "c"), Admission::New(3)),
+        (numbered(3, "other"), Admission::Conflict),
+        (record("k", None, "b"), Admission::Conflict),
+    ] {
+        assert_eq!(ledger.admit(offered, now), Ok(outcome));
+    }
+    let snapshot = close(&mut ledger, CUTOFF);
+    assert_eq!(used(&snapshot), [("k".to_owned(), 2)]);
+    assert_eq!(snapshot.excluded.len(), 2);
+
+    // A new version may return to the earlier contents.
+    let returned = ledger.admit(numbered(4, "a"), now);
+    assert_eq!(returned, Ok(Admission::New(4)));
+    let snapshot = close(&mut ledger, NEXT);
+    assert_eq!(contents(&snapshot), [Sha256Digest::of(b"a")]);
+
+    let mut ledger = Ledger::new(Mode::Synthetic);
+    ledger.admit(record("k", None, "a"), now).unwrap();
+    let mixed = ledger.admit(numbered(1, "a"), now);
+    assert_eq!(mixed, Ok(Admission::Conflict));
+}
+
+#[test]
+fn any_order_of_delivery_gives_the_same_choice() {
+    let now = arrival(at("2026-12-30T09:20:00Z"));
+    for order in [[1, 2, 3], [3, 2, 1], [2, 3, 1], [3, 1, 2]] {
+        let mut ledger = Ledger::new(Mode::Synthetic);
+        for version in order {
+            let offered = numbered(version, &version.to_string());
+            ledger.admit(offered, now).unwrap();
+        }
+        let snapshot = close(&mut ledger, CUTOFF);
+        assert_eq!(contents(&snapshot), [Sha256Digest::of(b"3")], "{order:?}");
+    }
+}
+
+#[test]
+fn first_arrival_is_kept_and_is_not_after_readiness() {
+    let mut ledger = Ledger::new(Mode::Synthetic);
+    let times = |received_at: &str, stored_at: &str| Arrival {
+        received_at: at(received_at),
+        stored_at: at(stored_at),
+    };
+    let first = times("2026-12-30T09:20:00.25Z", "2026-12-30T09:20:01Z");
+    // The clock was corrected backwards between the two readings.
+    let second = times("2026-12-30T09:30:00Z", "2026-12-30T09:29:59.5Z");
+    ledger.admit(record("a", None, "1"), first).unwrap();
+    ledger.admit(record("a", None, "1"), second).unwrap();
+    ledger.admit(record("b", None, "2"), second).unwrap();
+    let snapshot = close(&mut ledger, CUTOFF);
+    let actual: Vec<_> = snapshot
+        .inputs
+        .iter()
+        .map(|input| (input.received_at, input.ready_at))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (first.received_at, first.stored_at),
+            (second.received_at, second.received_at)
+        ]
+    );
 }
 
 #[test]
@@ -324,7 +508,10 @@ fn stored(name: &str) -> (std::path::PathBuf, SnapshotStore, Snapshot) {
     store.put_object(b"data").unwrap();
     let mut ledger = Ledger::new(Mode::Synthetic);
     ledger
-        .admit(record("k", None, "data"), at("2026-12-30T09:00:00Z"))
+        .admit(
+            record("k", None, "data"),
+            arrival(at("2026-12-30T09:00:00Z")),
+        )
         .unwrap();
     let cutoff = ledger.advance(at("2026-12-30T10:00:00Z")).unwrap();
     let snapshot = ledger.snapshot(cutoff, context()).unwrap();
@@ -367,9 +554,9 @@ fn damage_is_detected_and_repaired_by_the_same_bytes() {
     let text = fs::read_to_string(&file).unwrap();
     for bad in [
         text[..text.len() / 2].to_owned(),
-        text.replace("\"schema\": 2", "\"schema\": 3"),
+        text.replace("\"schema\": 3", "\"schema\": 4"),
         text.replace("2026-12-30T10:00:00Z", "2026-12-30T11:00:00Z"),
-        text.replace("\"schema\": 2", "\"schema\": 2, \"extra\": 1"),
+        text.replace("\"schema\": 3", "\"schema\": 3, \"extra\": 1"),
     ] {
         assert_ne!(bad, text);
         fs::write(&file, bad).unwrap();
@@ -384,7 +571,10 @@ fn interrupted_write_leaves_no_snapshot() {
     let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
     let mut ledger = Ledger::new(Mode::Synthetic);
     ledger
-        .admit(record("k", None, "data"), at("2026-12-30T09:00:00Z"))
+        .admit(
+            record("k", None, "data"),
+            arrival(at("2026-12-30T09:00:00Z")),
+        )
         .unwrap();
     let cutoff = ledger.advance(at("2026-12-30T10:00:00Z")).unwrap();
     let snapshot = ledger.snapshot(cutoff, context()).unwrap();
@@ -434,13 +624,16 @@ fn demo_and_live_data_never_mix() {
     ] {
         let mut ledger = Ledger::new(mode);
         assert_eq!(
-            ledger.admit(bad.clone(), now),
+            ledger.admit(bad.clone(), arrival(now)),
             Err(LedgerError::WrongOrigin(mode, bad.origin))
         );
         let cutoff = ledger.advance(at("2026-12-30T10:00:00Z")).unwrap();
         let own = SnapshotContext { mode, ..context() };
         assert!(ledger.snapshot(cutoff, own).unwrap().inputs.is_empty());
-        assert_eq!(ledger.admit(good.clone(), now), Ok(Admission::New(1)));
+        assert_eq!(
+            ledger.admit(good.clone(), arrival(now)),
+            Ok(Admission::New(1))
+        );
         for other in [Mode::Operational, Mode::Shadow, Mode::Synthetic] {
             let foreign = SnapshotContext {
                 mode: other,

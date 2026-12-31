@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::{Origin, Record, RecordKey, Sha256Digest, SourceId, UtcSecond};
+use crate::domain::{Origin, Quality, Record, RecordKey, Sha256Digest, SourceId, UtcInstant};
 use crate::store::files::read_bounded;
 
 const INDEX_NAME: &str = "index.json";
@@ -58,7 +58,10 @@ struct Index {
 struct IndexItem {
     source: SourceId,
     key: RecordKey,
-    observed_at: Option<UtcSecond>,
+    version: Option<u64>,
+    observed_at: Option<UtcInstant>,
+    /// Good unless stated otherwise.
+    quality: Option<Quality>,
     file: String,
 }
 
@@ -86,13 +89,17 @@ impl LocalSource {
                 .checked_sub(content.len() as u64)
                 .ok_or(LocalError::TooLarge)?;
             items.push(LocalItem {
-                record: Record::describe(
-                    Origin::Demo,
-                    item.source,
-                    item.key,
-                    item.observed_at,
-                    &content,
-                ),
+                record: Record {
+                    version: item.version,
+                    quality: item.quality.unwrap_or(Quality::Ok),
+                    ..Record::describe(
+                        Origin::Demo,
+                        item.source,
+                        item.key,
+                        item.observed_at,
+                        &content,
+                    )
+                },
                 content,
             });
         }

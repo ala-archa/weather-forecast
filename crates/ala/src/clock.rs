@@ -10,8 +10,10 @@ use rustix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::{TimeError, UtcSecond};
+use crate::domain::{TimeError, UtcInstant, UtcSecond};
 use crate::store::files::{read_bounded, write_atomic};
+
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 #[derive(Debug, Error)]
 pub enum ClockError {
@@ -32,7 +34,7 @@ impl From<TimeError> for ClockError {
 /// Wall clock and a clock that nobody can set, read together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockReading {
-    pub utc: UtcSecond,
+    pub utc: UtcInstant,
     pub since_boot: Duration,
 }
 
@@ -54,7 +56,7 @@ impl Clock for SystemClock {
         let boot = clock_gettime(ClockId::Boottime);
         let since_boot = Duration::try_from(boot).map_err(|_| ClockError::OutOfRange)?;
         Ok(ClockReading {
-            utc: UtcSecond::from_unix(seconds)?,
+            utc: UtcInstant::from_unix(seconds, wall.subsec_nanos())?,
             since_boot,
         })
     }
@@ -67,7 +69,7 @@ pub struct ManualClock(Mutex<ClockReading>);
 impl ManualClock {
     pub fn new(utc: UtcSecond) -> Self {
         Self(Mutex::new(ClockReading {
-            utc,
+            utc: utc.into(),
             since_boot: Duration::ZERO,
         }))
     }
@@ -75,15 +77,16 @@ impl ManualClock {
     /// Lets time pass.
     pub fn advance(&self, seconds: u32) -> Result<(), ClockError> {
         let mut reading = self.lock();
-        reading.utc = reading.utc.checked_add(i64::from(seconds))?;
-        reading.since_boot += Duration::from_secs(u64::from(seconds));
+        let passed = Duration::from_secs(u64::from(seconds));
+        reading.utc = reading.utc.checked_add(passed)?;
+        reading.since_boot += passed;
         Ok(())
     }
 
     /// Changes the wall clock without time passing.
     pub fn step(&self, seconds: i64) -> Result<(), ClockError> {
         let mut reading = self.lock();
-        reading.utc = reading.utc.checked_add(seconds)?;
+        reading.utc = reading.utc.shifted(seconds)?;
         Ok(())
     }
 
@@ -131,7 +134,7 @@ impl LabClock {
             Ok(_) => {}
             Err(ClockError::File { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 clock.store(LabTime {
-                    offset_s: start.unix() - SystemClock.read()?.utc.unix(),
+                    offset_s: start.unix() - SystemClock.read()?.utc.second().unix(),
                     advanced_s: 0,
                 })?;
             }
@@ -189,7 +192,7 @@ impl LabTime {
             .checked_add(advanced)
             .ok_or(ClockError::OutOfRange)?;
         Ok(ClockReading {
-            utc: system.utc.checked_add(shift)?,
+            utc: system.utc.shifted(shift)?,
             since_boot: system
                 .since_boot
                 .checked_add(Duration::from_secs(self.advanced_s))
@@ -223,12 +226,12 @@ impl ClockGuard {
     }
 
     /// Current time, if the clock can still be trusted.
-    pub fn now(&mut self, clock: &impl Clock) -> Result<UtcSecond, ClockError> {
+    pub fn now(&mut self, clock: &impl Clock) -> Result<UtcInstant, ClockError> {
         let reading = clock.read()?;
         if let Some(trusted) = self.trusted {
-            let drift = drift_s(trusted, reading);
-            if drift.unsigned_abs() > u64::from(self.tolerance_s) {
-                return Err(ClockError::Jumped(drift));
+            let drift = drift_ns(trusted, reading);
+            if drift.unsigned_abs() > u128::from(self.tolerance_s) * NANOS_PER_SECOND {
+                return Err(ClockError::Jumped(whole_seconds(drift)));
             }
         }
         // Comparing with the latest reading keeps slow corrections from adding up.
@@ -238,10 +241,17 @@ impl ClockGuard {
 }
 
 /// How much further the wall clock moved than the time that really passed.
-fn drift_s(from: ClockReading, to: ClockReading) -> i64 {
-    let passed = to.since_boot.saturating_sub(from.since_boot).as_secs();
-    let passed = i64::try_from(passed).unwrap_or(i64::MAX);
-    (to.utc.unix() - from.utc.unix()).saturating_sub(passed)
+fn drift_ns(from: ClockReading, to: ClockReading) -> i128 {
+    let passed = to.since_boot.saturating_sub(from.since_boot).as_nanos();
+    let passed = i128::try_from(passed).unwrap_or(i128::MAX);
+    to.utc.nanos_since(from.utc).saturating_sub(passed)
+}
+
+/// Rounded away from zero, so a refused jump never looks like an allowed one.
+fn whole_seconds(nanos: i128) -> i64 {
+    let seconds = nanos.unsigned_abs().div_ceil(NANOS_PER_SECOND);
+    let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
+    if nanos < 0 { -seconds } else { seconds }
 }
 
 #[cfg(test)]
@@ -264,6 +274,36 @@ mod tests {
             if !ok {
                 assert!(matches!(result, Err(ClockError::Jumped(drift)) if drift == step));
             }
+        }
+    }
+
+    #[test]
+    fn a_millisecond_over_the_tolerance_is_a_jump() {
+        struct Fixed(ClockReading);
+        impl Clock for Fixed {
+            fn read(&self) -> Result<ClockReading, ClockError> {
+                Ok(self.0)
+            }
+        }
+        let reading = |utc: &str| {
+            Fixed(ClockReading {
+                utc: utc.parse().unwrap(),
+                since_boot: Duration::ZERO,
+            })
+        };
+        for (utc, expected) in [
+            ("2026-12-30T10:02:00.5Z", None),
+            ("2026-12-30T10:02:00.501Z", Some(121)),
+            ("2026-12-30T09:58:00.5Z", None),
+            ("2026-12-30T09:58:00.499Z", Some(-121)),
+        ] {
+            let mut guard = ClockGuard::new(120);
+            guard.now(&reading("2026-12-30T10:00:00.5Z")).unwrap();
+            let jump = match guard.now(&reading(utc)) {
+                Err(ClockError::Jumped(seconds)) => Some(seconds),
+                other => other.map(|_| None).unwrap(),
+            };
+            assert_eq!(jump, expected, "{utc}");
         }
     }
 
@@ -300,6 +340,11 @@ mod tests {
         let mut guard = ClockGuard::new(120);
         let first = SystemClock.read().unwrap();
         assert!(first.utc > "2026-01-01T00:00:00Z".parse().unwrap());
+        // Whole seconds every time would mean that the fraction is lost.
+        assert!((0..5).any(|_| {
+            let utc = SystemClock.read().unwrap().utc;
+            utc != utc.second().into()
+        }));
         assert!(SystemClock.read().unwrap().since_boot >= first.since_boot);
         assert!(guard.now(&SystemClock).is_ok() && guard.now(&SystemClock).is_ok());
     }
@@ -309,16 +354,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ala-lab-clock-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("clock.json");
-        let start = "2026-01-01T00:02:00Z".parse().unwrap();
+        let start: UtcSecond = "2026-01-01T00:02:00Z".parse().unwrap();
         assert!(LabClock::open(&file).read().is_err());
 
         let clock = LabClock::create(&file, start).unwrap();
         let (mut guard, other) = (ClockGuard::new(120), LabClock::open(&file));
         let first = guard.now(&clock).unwrap();
-        assert!((0..60).contains(&(first.unix() - start.unix())));
+        assert!((0..60).contains(&(first.second().unix() - start.unix())));
         other.advance(3600).unwrap();
         let second = guard.now(&clock).unwrap();
-        assert!((3600..3660).contains(&(second.unix() - first.unix())));
+        assert!((3600..3660).contains(&(second.second().unix() - first.second().unix())));
 
         // Creating it again does not start over.
         let again = LabClock::create(&file, start).unwrap();

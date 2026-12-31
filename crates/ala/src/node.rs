@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::clock::{ClockError, ClockGuard, LabClock};
 use crate::config::{Loaded, NodeSettings};
-use crate::domain::UtcSecond;
+use crate::domain::UtcInstant;
 use crate::store::{FileLock, Owner};
 
 /// Written to the standard output once the node has started.
@@ -31,7 +31,7 @@ pub struct TrustedClock {
 }
 
 impl TrustedClock {
-    pub fn now(&mut self) -> Result<UtcSecond, ClockError> {
+    pub fn now(&mut self) -> Result<UtcInstant, ClockError> {
         self.guard.now(&self.clock)
     }
 }
@@ -66,7 +66,7 @@ impl Node {
             guard: ClockGuard::new(config.project.clock.clock_error_s),
         };
         let now = clock.now()?;
-        log(name, format_args!("started at {now}"));
+        log(name, format_args!("started at {}", now.second()));
         Ok(Self {
             name,
             clock,
@@ -78,7 +78,7 @@ impl Node {
     /// ask the clock again.
     pub fn run(
         mut self,
-        mut on_time: impl FnMut(UtcSecond, &mut TrustedClock) -> Result<(), Box<dyn Error>>,
+        mut on_time: impl FnMut(UtcInstant, &mut TrustedClock) -> Result<(), Box<dyn Error>>,
     ) -> Result<Infallible, Box<dyn Error>> {
         writeln!(io::stdout(), "{READY}")?;
         let mut trusted = true;
@@ -86,6 +86,7 @@ impl Node {
             match self.clock.now() {
                 Ok(now) => {
                     if !trusted {
+                        let now = now.second();
                         log(self.name, format_args!("clock is trusted again at {now}"));
                     }
                     trusted = true;

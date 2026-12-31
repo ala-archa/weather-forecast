@@ -148,7 +148,7 @@ pub fn status(config: &Path) -> Outcome<()> {
     println!("{state}");
     println!(
         "stand time {}",
-        LabClock::open(stand.lab.clock_file()).read()?.utc
+        LabClock::open(stand.lab.clock_file()).read()?.utc.second()
     );
     Ok(())
 }
@@ -158,7 +158,7 @@ pub fn advance(config: &Path, seconds: u32) -> Outcome<()> {
     stand.ensure_prepared()?;
     let clock = LabClock::open(stand.lab.clock_file());
     clock.advance(seconds)?;
-    println!("stand time {}", clock.read()?.utc);
+    println!("stand time {}", clock.read()?.utc.second());
     Ok(())
 }
 

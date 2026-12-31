@@ -1,3 +1,59 @@
+use std::fmt;
+use std::str::FromStr;
+
+use thiserror::Error;
+
+use super::text::serde_as_text;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0:?} is not a quality code")]
+pub struct QualityError(String);
+
+/// Quality of a record, in the codes of the observation contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Quality {
+    Ok,
+    Suspect,
+    Invalid,
+    Missing,
+    ClockUnknown,
+}
+
+impl Quality {
+    pub const ALL: [Self; 5] = [
+        Self::Ok,
+        Self::Suspect,
+        Self::Invalid,
+        Self::Missing,
+        Self::ClockUnknown,
+    ];
+}
+
+impl fmt::Display for Quality {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ok => "ok",
+            Self::Suspect => "suspect",
+            Self::Invalid => "invalid",
+            Self::Missing => "missing",
+            Self::ClockUnknown => "clock_unknown",
+        })
+    }
+}
+
+impl FromStr for Quality {
+    type Err = QualityError;
+
+    fn from_str(text: &str) -> Result<Self, QualityError> {
+        Self::ALL
+            .into_iter()
+            .find(|quality| quality.to_string() == text)
+            .ok_or_else(|| QualityError(text.to_owned()))
+    }
+}
+
+serde_as_text!(Quality);
+
 /// Why there is no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Gap {
@@ -29,14 +85,13 @@ impl<T> Reading<T> {
         }
     }
 
-    /// Quality code of the observation contract.
-    pub fn qc(&self) -> &'static str {
+    pub fn qc(&self) -> Quality {
         match self {
-            Self::Valid(_) => "ok",
-            Self::Suspect(_) => "suspect",
-            Self::Missing(Gap::Absent) => "missing",
-            Self::Missing(Gap::Invalid) => "invalid",
-            Self::Missing(Gap::ClockUnknown) => "clock_unknown",
+            Self::Valid(_) => Quality::Ok,
+            Self::Suspect(_) => Quality::Suspect,
+            Self::Missing(Gap::Absent) => Quality::Missing,
+            Self::Missing(Gap::Invalid) => Quality::Invalid,
+            Self::Missing(Gap::ClockUnknown) => Quality::ClockUnknown,
         }
     }
 }
@@ -71,9 +126,13 @@ mod tests {
             .split(',')
             .map(|code| code.trim().trim_matches('"'))
             .collect();
-        let mut actual: Vec<_> = STATES.iter().map(Reading::qc).collect();
+        let mut actual: Vec<_> = STATES.iter().map(|state| state.qc().to_string()).collect();
         expected.sort_unstable();
         actual.sort_unstable();
         assert_eq!(actual, expected);
+        for quality in Quality::ALL {
+            assert_eq!(quality.to_string().parse(), Ok(quality));
+        }
+        assert!("OK".parse::<Quality>().is_err());
     }
 }

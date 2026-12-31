@@ -4,7 +4,7 @@ use std::str::FromStr;
 use thiserror::Error;
 
 use super::text::{is_name, serde_as_text};
-use super::{Sha256Digest, UtcSecond};
+use super::{Quality, Sha256Digest, UtcInstant};
 
 const SOURCE_MAX_LEN: usize = 80;
 const KEY_MAX_LEN: usize = 200;
@@ -85,25 +85,32 @@ pub struct Record {
     pub origin: Origin,
     pub source: SourceId,
     pub key: RecordKey,
+    /// Number given by the source, a greater one replaces the smaller. Without it a
+    /// source cannot return to earlier contents: that looks like a late repeat.
+    pub version: Option<u64>,
     /// End of the measurement, absent for model runs.
-    pub observed_at: Option<UtcSecond>,
+    pub observed_at: Option<UtcInstant>,
+    pub quality: Quality,
     pub sha256: Sha256Digest,
     pub bytes: u64,
 }
 
 impl Record {
+    /// A good record without a version, set the other fields when the source has them.
     pub fn describe(
         origin: Origin,
         source: SourceId,
         key: RecordKey,
-        observed_at: Option<UtcSecond>,
+        observed_at: Option<UtcInstant>,
         content: &[u8],
     ) -> Self {
         Self {
             origin,
             source,
             key,
+            version: None,
             observed_at,
+            quality: Quality::Ok,
             sha256: Sha256Digest::of(content),
             bytes: content.len() as u64,
         }

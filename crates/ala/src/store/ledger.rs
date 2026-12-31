@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use thiserror::Error;
 
 use crate::domain::{
-    Excluded, Exclusion, Input, Mode, Origin, Record, RecordKey, SNAPSHOT_SCHEMA, Sha256Digest,
-    Snapshot, SnapshotContext, SourceId, TimeError, UtcHour, UtcSecond,
+    Excluded, Exclusion, Input, Mode, Origin, Quality, Record, RecordKey, SNAPSHOT_SCHEMA,
+    Sha256Digest, Snapshot, SnapshotContext, SourceId, TimeError, UtcHour, UtcInstant,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -25,8 +26,18 @@ pub enum LedgerError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
     New(u32),
-    /// Same content as the latest revision, nothing was changed.
+    /// Known already, nothing was changed.
     Repeated(u32),
+    /// Contradicts a known revision with the same version, nothing was changed.
+    Conflict,
+}
+
+/// When a record came to this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrival {
+    pub received_at: UtcInstant,
+    /// Checked and written to the disk.
+    pub stored_at: UtcInstant,
 }
 
 /// History of received records.
@@ -37,16 +48,32 @@ pub enum Admission {
 pub struct Ledger {
     mode: Mode,
     records: BTreeMap<(SourceId, RecordKey), Vec<Revision>>,
-    last_ready: Option<UtcSecond>,
+    last_ready: Option<UtcInstant>,
     closed: Option<UtcHour>,
 }
 
 #[derive(Debug)]
 struct Revision {
-    observed_at: Option<UtcSecond>,
-    ready_at: UtcSecond,
+    version: Option<u64>,
+    observed_at: Option<UtcInstant>,
+    quality: Quality,
+    received_at: UtcInstant,
+    ready_at: UtcInstant,
     sha256: Sha256Digest,
     bytes: u64,
+}
+
+impl Revision {
+    fn holds(&self, record: &Record) -> bool {
+        self.sha256 == record.sha256
+            && self.observed_at == record.observed_at
+            && self.quality == record.quality
+    }
+
+    /// An unreliable time cannot hide the record that says so.
+    fn is_observed_after(&self, limit: UtcInstant) -> bool {
+        self.quality != Quality::ClockUnknown && self.observed_at.is_some_and(|time| time > limit)
+    }
 }
 
 impl Ledger {
@@ -60,47 +87,67 @@ impl Ledger {
     }
 
     /// Registers a record whose bytes are already stored.
-    pub fn admit(&mut self, record: Record, now: UtcSecond) -> Result<Admission, LedgerError> {
+    pub fn admit(&mut self, record: Record, arrival: Arrival) -> Result<Admission, LedgerError> {
         if !self.mode.accepts(record.origin) {
             return Err(LedgerError::WrongOrigin(self.mode, record.origin));
         }
-        let ready_at = self.next_ready_at(now)?;
-        let revisions = self.records.entry((record.source, record.key)).or_default();
-        let count = u32::try_from(revisions.len()).map_err(|_| LedgerError::TooManyRevisions)?;
-        if let Some(latest) = revisions.last()
-            && latest.sha256 == record.sha256
-            && latest.observed_at == record.observed_at
+        let ready_at = self.next_ready_at(arrival)?;
+        let revisions = self
+            .records
+            .entry((record.source.clone(), record.key.clone()))
+            .or_default();
+        // Versions cannot be compared with their absence.
+        if revisions
+            .first()
+            .is_some_and(|first| first.version.is_some() != record.version.is_some())
         {
-            return Ok(Admission::Repeated(count));
+            return Ok(Admission::Conflict);
         }
-        let revision = count.checked_add(1).ok_or(LedgerError::TooManyRevisions)?;
+        let known = (1..).zip(revisions.iter()).find(|(_, revision)| {
+            revision.version == record.version
+                && (record.version.is_some() || revision.holds(&record))
+        });
+        if let Some((number, revision)) = known {
+            return Ok(if revision.holds(&record) {
+                Admission::Repeated(number)
+            } else {
+                Admission::Conflict
+            });
+        }
+        let number = u32::try_from(revisions.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or(LedgerError::TooManyRevisions)?;
         revisions.push(Revision {
+            version: record.version,
             observed_at: record.observed_at,
+            quality: record.quality,
+            received_at: arrival.received_at,
             ready_at,
             sha256: record.sha256,
             bytes: record.bytes,
         });
         self.last_ready = Some(ready_at);
-        Ok(Admission::New(revision))
+        Ok(Admission::New(number))
     }
 
-    /// Never decreases and is always later than the closed cutoff.
-    fn next_ready_at(&self, now: UtcSecond) -> Result<UtcSecond, TimeError> {
+    /// Never decreases, is not before the arrival and always later than the closed cutoff.
+    fn next_ready_at(&self, arrival: Arrival) -> Result<UtcInstant, TimeError> {
         let after_cutoff = self
             .closed
-            .map(|hour| hour.start().checked_add(1))
+            .map(|hour| UtcInstant::from(hour.start()).checked_add(Duration::from_nanos(1)))
             .transpose()?;
-        Ok([self.last_ready, after_cutoff]
+        Ok([Some(arrival.received_at), self.last_ready, after_cutoff]
             .into_iter()
             .flatten()
-            .fold(now, Ord::max))
+            .fold(arrival.stored_at, Ord::max))
     }
 
     /// Closes the current hour, if that has not been done yet.
     ///
     /// Hours missed while the node was off are skipped.
-    pub fn advance(&mut self, now: UtcSecond) -> Option<UtcHour> {
-        let hour = UtcHour::floor(now);
+    pub fn advance(&mut self, now: UtcInstant) -> Option<UtcHour> {
+        let hour = UtcHour::floor(now.second());
         if self.closed >= Some(hour) {
             return None;
         }
@@ -125,43 +172,49 @@ impl Ledger {
         if context.mode != self.mode {
             return Err(LedgerError::WrongMode(self.mode));
         }
-        let limit = cutoff.start();
+        let limit = UtcInstant::from(cutoff.start());
         let mut inputs = Vec::new();
         let mut excluded = Vec::new();
         for ((source, key), revisions) in &self.records {
-            let numbered: Vec<(u32, &Revision)> = (1..).zip(revisions).collect();
-            let mut chosen = None;
-            // Newest first, so the first suitable revision is the one to use.
-            let mut unused = Vec::new();
-            for (number, revision) in numbered.iter().rev().copied() {
-                if revision.ready_at > limit {
-                    continue;
-                }
-                let reason = if revision.observed_at.is_some_and(|time| time > limit) {
+            let visible = || {
+                (1..)
+                    .zip(revisions)
+                    .filter(|(_, revision)| revision.ready_at <= limit)
+            };
+            // The latest is chosen before looking at the quality, so a withdrawn
+            // measurement does not give way to its earlier value.
+            let latest = visible()
+                .filter(|(_, revision)| !revision.is_observed_after(limit))
+                .map(|(number, revision)| (revision.version, number))
+                .max();
+            for (number, revision) in visible() {
+                let reason = if revision.is_observed_after(limit) {
                     Exclusion::ObservedAfterCutoff
-                } else if chosen.is_some() {
+                } else if latest != Some((revision.version, number)) {
                     Exclusion::Superseded
+                } else if revision.quality != Quality::Ok {
+                    Exclusion::Quality(revision.quality)
                 } else {
-                    chosen = Some(Input {
+                    inputs.push(Input {
                         source: source.clone(),
                         key: key.clone(),
                         revision: number,
+                        version: revision.version,
                         observed_at: revision.observed_at,
+                        received_at: revision.received_at,
                         ready_at: revision.ready_at,
                         sha256: revision.sha256,
                         bytes: revision.bytes,
                     });
                     continue;
                 };
-                unused.push(Excluded {
+                excluded.push(Excluded {
                     source: source.clone(),
                     key: key.clone(),
                     revision: number,
                     reason,
                 });
             }
-            inputs.extend(chosen);
-            excluded.extend(unused.into_iter().rev());
         }
         Ok(Snapshot {
             schema: SNAPSHOT_SCHEMA,

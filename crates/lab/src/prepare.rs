@@ -58,7 +58,7 @@ pub fn prepare(config: &Path, spec: &Path) -> Outcome<()> {
     })?;
     println!("synthetic model run {run} created");
     let clock = LabClock::create(stand.lab.clock_file(), stand.lab.clock_utc)?;
-    println!("stand time {}", clock.read()?.utc);
+    println!("stand time {}", clock.read()?.utc.second());
     println!("prepared in {}", root.canonicalize()?.display());
     Ok(())
 }

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::{Mode, RecordKey, Sha256Digest, SourceId, UtcHour, UtcSecond};
+use super::{Mode, Quality, RecordKey, Sha256Digest, SourceId, UtcHour, UtcInstant};
 
-pub const SNAPSHOT_SCHEMA: u32 = 2;
+pub const SNAPSHOT_SCHEMA: u32 = 3;
 
 /// Exact inputs of one calculation.
 ///
@@ -43,8 +43,10 @@ pub struct Input {
     pub source: SourceId,
     pub key: RecordKey,
     pub revision: u32,
-    pub observed_at: Option<UtcSecond>,
-    pub ready_at: UtcSecond,
+    pub version: Option<u64>,
+    pub observed_at: Option<UtcInstant>,
+    pub received_at: UtcInstant,
+    pub ready_at: UtcInstant,
     pub sha256: Sha256Digest,
     pub bytes: u64,
 }
@@ -63,4 +65,7 @@ pub struct Excluded {
 pub enum Exclusion {
     ObservedAfterCutoff,
     Superseded,
+    /// The latest revision is not good. An earlier one is not used in its place.
+    #[serde(untagged)]
+    Quality(Quality),
 }

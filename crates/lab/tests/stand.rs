@@ -247,14 +247,22 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
 
 /// Adds a file to the inputs, the index is replaced in one step.
 fn add_input(stand: &Stand, key: &str, content: &str) {
-    let index = stand.state("inputs/index.json");
     let name = format!("{key}.json");
     fs::write(stand.state("inputs").join(&name), content).unwrap();
+    edit_index(stand, |text| {
+        let item = format!(
+            "\"items\": [{{\"source\": \"test\", \"key\": \"{key}\", \"file\": \"{name}\"}},"
+        );
+        text.replacen("\"items\": [", &item, 1)
+    });
+}
+
+fn edit_index(stand: &Stand, edit: impl Fn(&str) -> String) {
+    let index = stand.state("inputs/index.json");
     let text = fs::read_to_string(&index).unwrap();
-    let item =
-        format!("\"items\": [{{\"source\": \"test\", \"key\": \"{key}\", \"file\": \"{name}\"}},");
-    let text = text.replacen("\"items\": [", &item, 1);
-    fs::write(index.with_extension("new"), text).unwrap();
+    let changed = edit(&text);
+    assert_ne!(changed, text);
+    fs::write(index.with_extension("new"), changed).unwrap();
     fs::rename(index.with_extension("new"), index).unwrap();
 }
 
@@ -291,6 +299,71 @@ fn late_and_damaged_inputs_do_not_harm() {
     assert!(!next.contains("damaged") && !next.contains("\"key\": \"future\""));
     assert_eq!(stand.snapshots()[0], before[0]);
     assert_eq!(stand.log("valley").matches("not available").count(), 1);
+}
+
+#[test]
+fn corrections_and_withdrawals_reach_the_snapshot() {
+    let stand = Stand::prepared("revisions");
+    let file = |hour: u32| fs::read_to_string(stand.state(&format!("inputs/h{hour:03}.json")));
+    let (old, new) = (file(1).unwrap(), file(2).unwrap());
+    for key in ["fixed", "withdrawn", "doubtful"] {
+        add_input(&stand, key, &old);
+    }
+    let plain = |key: &str| format!("\"key\": \"{key}\", ");
+    let stated = |key: &str, state: &str| format!("\"key\": \"{key}\", {state}, ");
+    edit_index(&stand, |text| {
+        text.replace(&plain("doubtful"), &stated("doubtful", "\"version\": 5"))
+    });
+    stand.up();
+    wait_until("inputs", || stand.log("valley").contains("inputs: 100 new"));
+
+    fs::write(stand.state("inputs/fixed.json"), &new).unwrap();
+    // The same version with other contents.
+    fs::write(stand.state("inputs/doubtful.json"), &new).unwrap();
+    edit_index(&stand, |text| {
+        let state = stated("withdrawn", "\"quality\": \"suspect\"");
+        text.replace(&plain("withdrawn"), &state)
+    });
+    wait_until("changes", || {
+        let log = stand.log("valley");
+        log.contains("test doubtful conflict: contradicts a known version")
+            && log.contains("inputs: 2 new, 97 repeated, 0 rejected, 1 in conflict")
+    });
+    // The good message once more.
+    edit_index(&stand, |text| {
+        text.replace(", \"quality\": \"suspect\"", "")
+    });
+    wait_until("repeat", || {
+        stand.log("valley").contains("inputs: 0 new, 99 repeated")
+    });
+
+    assert!(stand.lab("advance", &["3600"]).status.success());
+    wait_until("second snapshot", || stand.snapshots().len() == 2);
+    let snapshot: serde_json::Value = serde_json::from_slice(&stand.snapshots()[1].1).unwrap();
+    let revisions = |list: &str| -> Vec<(String, u64, String)> {
+        let items = snapshot[list].as_array().unwrap().iter();
+        items
+            .filter(|item| item["source"] == "test")
+            .map(|item| {
+                let key = item["key"].as_str().unwrap().to_owned();
+                let reason = item["reason"].as_str().unwrap_or_default().to_owned();
+                (key, item["revision"].as_u64().unwrap(), reason)
+            })
+            .collect()
+    };
+    let entry = |key: &str, revision, reason: &str| (key.to_owned(), revision, reason.to_owned());
+    assert_eq!(
+        revisions("inputs"),
+        [entry("doubtful", 1, ""), entry("fixed", 2, "")]
+    );
+    assert_eq!(
+        revisions("excluded"),
+        [
+            entry("fixed", 1, "superseded"),
+            entry("withdrawn", 1, "superseded"),
+            entry("withdrawn", 2, "suspect"),
+        ]
+    );
 }
 
 #[test]

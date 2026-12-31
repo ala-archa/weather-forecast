@@ -1,5 +1,6 @@
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -8,6 +9,7 @@ use time::format_description::well_known::Rfc3339;
 use super::text::serde_as_text;
 
 const SECONDS_PER_HOUR: i64 = 3600;
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
 /// 0000-01-01T00:00:00Z.
 const MIN_UNIX: i64 = -62_167_219_200;
 /// 9999-12-31T23:59:59Z.
@@ -93,6 +95,99 @@ impl fmt::Display for UtcSecond {
     }
 }
 
+/// Exact moment of UTC time, for deciding what was known at a cutoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UtcInstant {
+    second: UtcSecond,
+    nanos: u32,
+}
+
+impl UtcInstant {
+    /// Takes seconds and nanoseconds since the Unix epoch, as clocks report them.
+    pub fn from_unix(seconds: i64, nanos: u32) -> Result<Self, TimeError> {
+        if nanos >= NANOS_PER_SECOND {
+            return Err(TimeError::OutOfRange);
+        }
+        let second = UtcSecond::from_unix(seconds)?;
+        Ok(Self { second, nanos })
+    }
+
+    /// The whole second that contains this moment.
+    pub fn second(self) -> UtcSecond {
+        self.second
+    }
+
+    pub fn checked_add(self, time: Duration) -> Result<Self, TimeError> {
+        let nanos = self.nanos + time.subsec_nanos();
+        let carry = nanos / NANOS_PER_SECOND;
+        let seconds = i64::try_from(time.as_secs())
+            .ok()
+            .and_then(|seconds| seconds.checked_add(i64::from(carry)))
+            .ok_or(TimeError::OutOfRange)?;
+        Ok(Self {
+            second: self.second.checked_add(seconds)?,
+            nanos: nanos % NANOS_PER_SECOND,
+        })
+    }
+
+    /// Moves by whole seconds in any direction.
+    pub fn shifted(self, seconds: i64) -> Result<Self, TimeError> {
+        Ok(Self {
+            second: self.second.checked_add(seconds)?,
+            nanos: self.nanos,
+        })
+    }
+
+    /// Signed distance from `earlier` to `self`.
+    pub fn nanos_since(self, earlier: Self) -> i128 {
+        let seconds = i128::from(self.second.0) - i128::from(earlier.second.0);
+        seconds * i128::from(NANOS_PER_SECOND) + i128::from(self.nanos) - i128::from(earlier.nanos)
+    }
+}
+
+impl From<UtcSecond> for UtcInstant {
+    fn from(second: UtcSecond) -> Self {
+        Self { second, nanos: 0 }
+    }
+}
+
+impl FromStr for UtcInstant {
+    type Err = TimeError;
+
+    /// Like `UtcSecond`, with up to nine digits of a fraction. More are refused,
+    /// rounding could move the moment across a cutoff.
+    fn from_str(text: &str) -> Result<Self, TimeError> {
+        let malformed = || TimeError::Malformed(text.to_owned());
+        let Some((whole, rest)) = text.split_once('.') else {
+            return text.parse().map(UtcSecond::into);
+        };
+        let digits = rest.strip_suffix('Z').ok_or_else(malformed)?;
+        if !(1..=9).contains(&digits.len()) || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(malformed());
+        }
+        let second = format!("{whole}Z").parse().map_err(|_| malformed())?;
+        let nanos = format!("{digits:0<9}").parse().map_err(|_| malformed())?;
+        Ok(Self { second, nanos })
+    }
+}
+
+impl fmt::Display for UtcInstant {
+    /// The shortest form, so equal moments always give the same text.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.nanos == 0 {
+            return self.second.fmt(f);
+        }
+        let whole = self.second.to_string();
+        let digits = format!("{:09}", self.nanos);
+        write!(
+            f,
+            "{}.{}Z",
+            whole.trim_end_matches('Z'),
+            digits.trim_end_matches('0')
+        )
+    }
+}
+
 /// Start of a whole UTC hour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UtcHour(UtcSecond);
@@ -157,7 +252,7 @@ impl FromStr for UtcHour {
     }
 }
 
-serde_as_text!(UtcSecond, UtcHour);
+serde_as_text!(UtcSecond, UtcInstant, UtcHour);
 
 /// Non-empty time span `(start, end]` of a sum, mean or maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -249,6 +344,73 @@ mod tests {
                 Err(TimeError::Malformed(text.to_owned()))
             );
         }
+    }
+
+    #[test]
+    fn exact_moments_keep_every_digit() {
+        for (text, shortest) in [
+            ("2026-12-30T10:00:00Z", "2026-12-30T10:00:00Z"),
+            ("2026-12-30T10:00:00.000Z", "2026-12-30T10:00:00Z"),
+            ("2026-12-30T10:00:00.7Z", "2026-12-30T10:00:00.7Z"),
+            ("2026-12-30T10:00:00.700Z", "2026-12-30T10:00:00.7Z"),
+            (
+                "2026-12-30T10:00:00.000000001Z",
+                "2026-12-30T10:00:00.000000001Z",
+            ),
+            (
+                "1969-12-31T23:59:59.999999999Z",
+                "1969-12-31T23:59:59.999999999Z",
+            ),
+            (
+                "9999-12-31T23:59:59.999999999Z",
+                "9999-12-31T23:59:59.999999999Z",
+            ),
+        ] {
+            assert_eq!(text.parse::<UtcInstant>().unwrap().to_string(), shortest);
+        }
+        for text in [
+            "2026-12-30T10:00:00.Z",
+            "2026-12-30T10:00:00.5",
+            "2026-12-30T10:00:00,5Z",
+            "2026-12-30T10:00:00.0000000001Z",
+            "2026-12-30T10:00:00.+5Z",
+            "2026-12-30T10:00:00.5.5Z",
+            "2026-12-30T10:00:00.5+06:00",
+            "2026-12-31T23:59:60.5Z",
+            ".5Z",
+        ] {
+            assert_eq!(
+                text.parse::<UtcInstant>(),
+                Err(TimeError::Malformed(text.to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn exact_moments_are_ordered_and_added() {
+        let moment = |text: &str| text.parse::<UtcInstant>().unwrap();
+        let first = moment("2026-12-30T22:07:57.761Z");
+        let second = moment("2026-12-30T22:07:57.762Z");
+        assert!(first < second && first > at("2026-12-30T22:07:57Z").into());
+        assert_eq!(second.nanos_since(first), 1_000_000);
+        assert_eq!(first.nanos_since(second), -1_000_000);
+        assert_eq!(first.second(), second.second());
+        assert_eq!(first.checked_add(Duration::from_millis(1)), Ok(second));
+        assert_eq!(
+            first.checked_add(Duration::from_millis(1239)),
+            Ok(moment("2026-12-30T22:07:59Z"))
+        );
+        // Before the epoch the fraction still counts forwards.
+        let before = moment("1969-12-31T23:59:59.75Z");
+        assert_eq!(before, UtcInstant::from_unix(-1, 750_000_000).unwrap());
+        assert_eq!(before.shifted(-1), Ok(moment("1969-12-31T23:59:58.75Z")));
+
+        let last = moment("9999-12-31T23:59:59.999999999Z");
+        for time in [Duration::from_nanos(1), Duration::MAX] {
+            assert_eq!(last.checked_add(time), Err(TimeError::OutOfRange));
+        }
+        assert_eq!(last.shifted(1), Err(TimeError::OutOfRange));
+        assert!(UtcInstant::from_unix(0, 1_000_000_000).is_err());
     }
 
     #[test]
