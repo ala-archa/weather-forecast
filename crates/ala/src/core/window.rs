@@ -110,16 +110,18 @@ pub enum Loss<T> {
     Stranger(Option<u8>),
     Absent(u8, T),
     Repeated(u8, T),
-    /// It is not finite.
+    /// It is not finite, or it is less than nothing for a gust or water.
     Damaged(u8, T),
 }
 
 /// Values of all members at all the times, by the number of the member and then by the
 /// time. Without a single one of them there is nothing: shares are counted of all 51.
+/// `least` is the smallest number that is possible.
 pub fn trajectories<O: PartialEq, T: PartialEq + Copy>(
     origin: &O,
     times: &[T],
     samples: &[Sample<O, T>],
+    least: f64,
 ) -> Result<Vec<Vec<f64>>, Vec<Loss<T>>> {
     let ours: Vec<_> = samples
         .iter()
@@ -138,7 +140,9 @@ pub fn trajectories<O: PartialEq, T: PartialEq + Copy>(
                 .iter()
                 .filter(|one| one.member == Some(member) && one.time == time);
             match (found.next(), found.next()) {
-                (Some(one), None) if one.value.is_finite() => row.push(one.value),
+                (Some(one), None) if one.value.is_finite() && one.value >= least => {
+                    row.push(one.value);
+                }
                 (Some(_), None) => losses.push(Loss::Damaged(member, time)),
                 (Some(_), Some(_)) => losses.push(Loss::Repeated(member, time)),
                 (None, _) => losses.push(Loss::Absent(member, time)),
@@ -177,9 +181,9 @@ impl Outing {
         let blocks = window.blocks();
         Self {
             window,
-            temperature: trajectories(origin, &window.moments(), &samples.temperature),
-            gust: trajectories(origin, &blocks, &samples.gust),
-            water: trajectories(origin, &blocks, &samples.water),
+            temperature: trajectories(origin, &window.moments(), &samples.temperature, f64::MIN),
+            gust: trajectories(origin, &blocks, &samples.gust, 0.0),
+            water: trajectories(origin, &blocks, &samples.water, 0.0),
         }
     }
 
@@ -358,6 +362,8 @@ mod tests {
         assert_eq!(spoil(&|one| one.time = hour), [lost]);
         let damaged = spoil(&|one| one.value = f64::NAN);
         assert_eq!(damaged, [Loss::Damaged(50, block)]);
+        let negative = spoil(&|one| one.value = -0.001);
+        assert_eq!(negative, [Loss::Damaged(50, block)]);
     }
 
     /// J11: the third day without its last moment or its last amount.

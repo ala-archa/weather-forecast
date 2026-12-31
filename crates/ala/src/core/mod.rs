@@ -4,6 +4,7 @@
 //! in hPa. What is not known is `None`, it is never replaced by a number.
 
 mod blend;
+mod chances;
 mod column;
 mod facts;
 mod forecast;
@@ -20,6 +21,7 @@ mod wind;
 mod window;
 
 pub use self::blend::{Absent, Blend, Voice};
+pub use self::chances::{Chances, Votes};
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };

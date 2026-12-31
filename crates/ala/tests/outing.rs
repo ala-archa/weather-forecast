@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
-use ala::core::{Loss, MEMBERS, NoPart, Outing, Window};
+use ala::core::{Chances, Loss, MEMBERS, NoPart, Outing, Votes, Window};
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Interval, Level, Mode, Origin,
     PhysicalKey, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour, UtcInstant,
@@ -411,6 +411,14 @@ fn wind_needs_the_native_maximum_of_the_whole_block() {
     // The files up to +90 h have only the last hour of every three.
     let last_hour = with(&|end| vec![largest(end - 1, end)]);
     refused(&last_hour, Absence::OtherTiming(largest(35, 36)));
+    // The wind stays unknown, the cold and the water are still counted.
+    let chances = Chances::of(&outing(&stand.read(&last_hour), 1, 12));
+    let known = [chances.cold, chances.wet, chances.cold_and_wet];
+    assert_eq!(
+        known.map(|one| one.map(Votes::count)),
+        [Some(14), Some(51), Some(14)]
+    );
+    assert_eq!([chances.wind, chances.wind_or_cold, chances.any], [None; 3]);
     // One value repeated for every hour.
     let repeated = with(&|end| {
         (end - 3..end)
