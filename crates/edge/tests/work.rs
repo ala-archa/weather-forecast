@@ -13,10 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ala::domain::UtcInstant;
+use ala::domain::{Sha256Digest, UtcInstant};
 use serde_json::Value;
 
-use common::map::Map;
+use common::map::{Map, frame, keep_frame_in};
 use common::text;
 
 struct Server(Child);
@@ -162,11 +162,14 @@ fn serve(answer: Option<&'static str>) -> (String, Arc<AtomicUsize>) {
     (address, count)
 }
 
+fn now() -> UtcInstant {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    UtcInstant::from_unix(i64::try_from(now.as_secs()).unwrap(), 0).unwrap()
+}
+
 #[test]
 fn trouble_with_the_camera_does_not_stop_the_journal() {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let now = i64::try_from(now.as_secs()).unwrap();
-    let now = UtcInstant::from_unix(now, 0).unwrap();
+    let now = now();
     // It is also the answer to the question about the frame, and that is not a JPEG.
     let description = format!(
         r#"{{"contract_version":1,"captured_at":"{now}","frame":"2026-12-31__22-10-01.jpg"}}"#
@@ -263,4 +266,27 @@ fn node_and_map_work_by_the_real_clock() {
     assert!(server.0.try_wait().unwrap().is_none(), "{}", journal(&map));
     assert_eq!(frames.load(Ordering::SeqCst), 0);
     assert!(!map.edge.dir.join("work/camera").exists());
+}
+
+/// The stand has no camera, so this is checked outside of it.
+#[test]
+fn camera_that_works_is_not_yet_shown_to_everybody() {
+    let mut map = node("work-frames");
+    map.edit("edge", "frames_enabled: false", "frames_enabled: true");
+    let url = "camera_url: http://127.0.0.1:1/latest.json";
+    map.edit("edge", "camera_url: null", url);
+    keep_frame_in(&map.edge.dir.join("work"), &now().to_string(), "day");
+    let picture = format!("/map/v1/camera/{}", Sha256Digest::of(&frame("day")));
+    for (is_public, code) in [(false, 404), (true, 200)] {
+        let shown = command(&map, "map");
+        map.run(shown);
+        let status = map.request("GET", "/map/v1/camera").body;
+        let status: Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(status["enabled"], is_public);
+        assert_eq!(status["frame"].is_object(), is_public, "{status}");
+        assert_eq!(map.request("GET", &picture).code, code);
+        if !is_public {
+            map.edit("edge", "frames_public: false", "frames_public: true");
+        }
+    }
 }

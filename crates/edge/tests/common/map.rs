@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::thread;
@@ -226,11 +226,15 @@ pub fn frame(name: &str) -> Vec<u8> {
     fs::read(format!("{frames}/{name}.jpg")).unwrap()
 }
 
-/// Leaves a frame as the node does.
+/// Leaves a frame on the stand as the node does.
 pub fn keep_frame(map: &Map, captured_at: &str, name: &str) {
+    keep_frame_in(&map.edge.root(), captured_at, name);
+}
+
+pub fn keep_frame_in(root: &Path, captured_at: &str, name: &str) {
     let bytes = frame(name);
     let sha256 = Sha256Digest::of(&bytes);
-    let dir = map.edge.root().join("camera");
+    let dir = root.join("camera");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(format!("{sha256}.jpg")), bytes).unwrap();
     let kept = json!({

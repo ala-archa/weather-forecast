@@ -38,7 +38,7 @@ fn address(name: &str) -> String {
 
 #[test]
 fn frames_are_not_shown_until_it_is_allowed() {
-    let mut map = Map::start("camera-private");
+    let map = Map::start("camera-private");
     keep_frame(&map, TIME, "day");
     let hidden = |map: &Map| {
         let status = status(map);
@@ -49,11 +49,6 @@ fn frames_are_not_shown_until_it_is_allowed() {
         let refusal = map.refusal("GET", &address("day"));
         assert_eq!(refusal, (404, "not_found".to_owned()));
     };
-    hidden(&map);
-    // To take them for the hut itself is not yet to show them.
-    show_frames(&mut map);
-    map.edit("edge", "frames_public: true", "frames_public: false");
-    map.restart();
     hidden(&map);
 }
 
