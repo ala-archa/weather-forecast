@@ -59,6 +59,7 @@ test('wind is told by where it comes from', () => {
 
 test('flags and credits are told by words', () => {
   assert.deepEqual(flagNames(64 | 2), ['экстраполяция', 'демонстрационные данные']);
+  assert.deepEqual(flagNames(4), ['перепад температуры с высотой из другой модели']);
   assert.match(credits('cop30-demo-rgi7'), /Copernicus WorldDEM-30 © DLR/);
   assert.match(credits('hma8-v1'), /Shean/);
   assert.match(credits('other'), /Рельеф: other\. Ледники/);
