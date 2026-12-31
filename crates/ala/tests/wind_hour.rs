@@ -96,6 +96,8 @@ fn j04_five_messages_make_an_hour_full() {
 #[test]
 fn j04_too_few_too_dense_or_too_short_hours_are_not_full() {
     assert!(!is_full(&FIVE[..4]));
+    // Long enough, so that only their number speaks against them.
+    assert!(!is_full(&[300, 1200, 2100, 3000]));
     assert!(is_full(&[300, 900, 1500, 2100, 2600]));
     assert!(!is_full(&[300, 900, 1500, 2100, 2599]));
     assert!(is_full(&[300, 600, 1500, 2100, 2700]));
