@@ -1,5 +1,7 @@
 //! The forecast `baseline-1` of one place out of the runs of all models.
 
+use std::ops::Range;
+
 use super::blend::{Absent, Blend, Mean, Voice, completeness};
 use super::column::{self, Column, Estimate, Missing, Surface, TEMPERATURE_M, WIND_M};
 use super::humidity::{Humidity, relative_humidity, wet_bulb};
@@ -200,6 +202,51 @@ impl Inputs {
         &self.runs
     }
 
+    /// Hours of the forecast that share the water of a longer period of some source. Their
+    /// amounts have to be rounded together, any other hour stands alone.
+    pub fn water_blocks(&self) -> Vec<Range<u32>> {
+        let hours = self.water.iter().map(|served| served.hours.len()).max();
+        let last = hours.unwrap_or_default().saturating_sub(MARGIN_H);
+        let mut blocks: Vec<Range<u32>> = Vec::new();
+        for (number, hour) in (0_u32..).zip(MARGIN_H..last) {
+            let is_joined = self.water.iter().any(|served| {
+                let [before, own] = [hour - 1, hour].map(|hour| served.at(hour));
+                before
+                    .zip(own)
+                    .is_some_and(|(one, other)| std::ptr::eq(one, other))
+            });
+            match blocks.last_mut() {
+                Some(block) if is_joined => block.end = number + 1,
+                _ => blocks.push(number..number + 1),
+            }
+        }
+        blocks
+    }
+
+    /// Runs that may have given their gradient to a run that has none, see [`Flags::BORROWED`].
+    pub fn lenders(&self, run: usize) -> Vec<usize> {
+        let Some(own) = self.runs.get(run) else {
+            return Vec::new();
+        };
+        let first = |family| self.with_levels(family, own.start).next();
+        if !own.has_levels
+            && let Some(lender) = first(own.family)
+        {
+            return vec![lender];
+        }
+        Family::ALL.into_iter().filter_map(first).collect()
+    }
+
+    /// Runs of a family with levels, those with the given start go first.
+    fn with_levels(&self, family: Family, start: UtcSecond) -> impl Iterator<Item = usize> {
+        let runs = &self.runs;
+        let own = self.families[family as usize].iter().copied();
+        let own = own.filter(|&run| runs[run].has_levels);
+        let same = own.clone().filter(move |&run| runs[run].start == start);
+        let others = own.filter(move |&run| runs[run].start != start);
+        same.chain(others)
+    }
+
     /// Prepares an hour for any number of places, `number` counts from the first one.
     pub fn hour(&self, number: u32) -> Result<HourAir<'_>, TimeError> {
         let start = self.first.checked_add(number.into())?;
@@ -356,6 +403,17 @@ pub struct Line {
     pub runs: [Option<usize>; FAMILIES],
 }
 
+impl Line {
+    /// Remarks about the number of families with a profile.
+    pub fn flags(&self) -> Flags {
+        match self.runs.iter().flatten().count() {
+            0 => Flags::MISSING_INPUT,
+            1 => Flags::MISSING_INPUT | Flags::DEGRADED,
+            _ => Flags::NONE,
+        }
+    }
+}
+
 /// The forecast for one place and one hour. Every value stands or is missing by itself.
 ///
 /// Momentary values belong to the start of the hour.
@@ -377,15 +435,45 @@ pub struct PointHour {
     pub humidity: Option<f64>,
     /// In °C at the start and at the end of the hour.
     pub wet_bulb: [Option<f64>; 2],
+    pub wet_bulb_flags: Flags,
     /// In mm during the hour.
     pub water: Blend<1>,
     pub gust: Option<Gust>,
     pub gust_flags: Flags,
     pub gust_voices: [Result<GustVoice, Absent>; FAMILIES],
+    /// Where falling snow would melt in the middle of the hour.
+    pub melting: Line,
     /// Of snow that melts in the middle of the hour. Dry when nothing falls.
     pub snowline: Line,
     pub freezing: Line,
     pub phase: Phase,
+}
+
+impl PointHour {
+    /// The same hour with the amount of water that is shown, whether it is dry has to agree.
+    pub fn showing(self, water: f64, spot: &Spot) -> Self {
+        let (snowline, phase) = falling(Some(water), self.wet_bulb, spot, self.melting);
+        Self {
+            snowline,
+            phase,
+            ..self
+        }
+    }
+}
+
+/// The snow line and the phase of an hour with this much water.
+fn falling(
+    water: Option<f64>,
+    wet_bulb: [Option<f64>; 2],
+    spot: &Spot,
+    melting: Line,
+) -> (Line, Phase) {
+    let snowline = Line {
+        crossing: melting.crossing.during(water),
+        ..melting
+    };
+    let phase = phase(water, wet_bulb, spot.ground, melting.crossing);
+    (snowline, phase)
 }
 
 type Base<const N: usize> = Result<Voice<N>, Absent>;
@@ -407,7 +495,8 @@ impl HourAir<'_> {
         let temperature = Blend::new(local.each_ref().map(|one| one.temperature));
         let wind = Blend::new(local.each_ref().map(|one| one.wind));
         let air = Blend::new(local.each_ref().map(|one| one.air));
-        let wet_bulb = [air, Blend::new(later)].map(|air| {
+        let later = Blend::new(later);
+        let wet_bulb = [air, later].map(|air| {
             let [temperature, _, pressure] = air.values?;
             wet_bulb(temperature, humidity(&air)?, hpa(pressure)?)
         });
@@ -435,6 +524,7 @@ impl HourAir<'_> {
         }
 
         let melting = self.line(spot, &self.at_middle, Column::snowline);
+        let (snowline, phase) = falling(amount, wet_bulb, spot, melting);
         PointHour {
             start: self.start,
             temperature,
@@ -444,16 +534,15 @@ impl HourAir<'_> {
             air,
             humidity: humidity(&air),
             wet_bulb,
+            wet_bulb_flags: air.flags | later.flags,
             water,
             gust,
             gust_flags,
             gust_voices,
-            snowline: Line {
-                crossing: melting.crossing.during(amount),
-                ..melting
-            },
+            melting,
+            snowline,
             freezing: self.line(spot, &self.at_start, Column::freezing),
-            phase: phase(amount, wet_bulb, spot.ground, melting.crossing),
+            phase,
         }
     }
 
@@ -572,11 +661,7 @@ impl HourAir<'_> {
         height: f64,
     ) -> Option<f64> {
         let runs = &self.inputs.runs;
-        let own = &self.inputs.families[family as usize];
-        let own = own.iter().filter(|&&run| runs[run].has_levels);
-        let same = own.clone().filter(|&&run| runs[run].start == start);
-        let others = own.filter(|&&run| runs[run].start != start);
-        same.chain(others).find_map(|&run| {
+        self.inputs.with_levels(family, start).find_map(|run| {
             let mut mean = Mean::new(Flags::NONE);
             for (slot, (node, weight)) in spot.stencil(runs[run].mesh)?.nodes().enumerate() {
                 let air = air[run].get(node).and_then(Option::as_ref);

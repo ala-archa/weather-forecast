@@ -11,6 +11,7 @@ mod hut;
 mod isoc;
 mod nwp;
 mod pace;
+mod release;
 mod satellite;
 mod stations;
 mod wis2;
@@ -68,6 +69,12 @@ fn main() -> ExitCode {
                 [dir, tiles, new_dir].map(Path::new),
             )
         }
+        [command, project, node, dir, cutoff, new_dir] if command == "forecast" => {
+            release::forecast(
+                load_valley(Path::new(project), Path::new(node)),
+                (Path::new(dir), cutoff, Path::new(new_dir)),
+            )
+        }
         [command, lab_flag, lab, project, node, options @ ..]
             if command == "run" && lab_flag == "--lab" =>
         {
@@ -121,6 +128,10 @@ fn usage() -> ExitCode {
     eprintln!(
         "       valley prepare-terrain <project.yaml> <valley.yaml> <directory> \
          <directory of HMA> <new directory>"
+    );
+    eprintln!(
+        "       valley forecast <project.yaml> <valley.yaml> <directory of geodata> <cutoff> \
+         <new directory>"
     );
     eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc|wis2 [<from> <to>]");

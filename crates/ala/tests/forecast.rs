@@ -494,3 +494,62 @@ fn snow_line_belongs_to_the_middle_of_the_hour() {
         (SnowState::Found, [Some(0), None, None])
     );
 }
+
+#[test]
+fn hours_of_one_period_make_a_block() {
+    let hourly: Vec<_> = (0..12).map(|hour| (hour, hour + 1, 1.0)).collect();
+    let blocks = |runs: Vec<ModelRun>| inputs(vec![mesh(&[(42.5, 74.5)])], runs).water_blocks();
+    let alone: Vec<_> = (0..12).map(|hour| hour..hour + 1).collect();
+    assert_eq!(blocks(vec![watery(Family::Gfs, &hourly)]), alone);
+    assert_eq!(blocks(Vec::new()), alone);
+    // One source with long periods is enough. The first one has begun before the forecast.
+    let long = watery(Family::Icon, &[(-1, 2, 3.0), (2, 5, 3.0), (6, 12, 3.0)]);
+    let joined = blocks(vec![watery(Family::Gfs, &hourly), long]);
+    assert_eq!(joined, [0..2, 2..5, 5..6, 6..12]);
+}
+
+#[test]
+fn shown_water_decides_what_is_dry() {
+    let node = Node {
+        water: vec![Total {
+            origin: (),
+            interval: period(0, 1),
+            amount: 0.004,
+            error: 0.0,
+        }],
+        ..airy(HOURLY, -5.0)
+    };
+    let run = ModelRun {
+        water_periods: vec![period(0, 1)],
+        ..run(Family::Gfs, 6, node)
+    };
+    let inputs = inputs(vec![mesh(&[(42.5, 74.5)])], vec![run]);
+    let spot = inputs.spot(PLACE, GROUND);
+    let exact = inputs.hour(0).unwrap().at(&spot);
+    let state = |hour: &PointHour| (hour.phase, hour.snowline.crossing.state());
+    assert_eq!(state(&exact), (Phase::Dry, SnowState::Dry));
+    let wet = exact.showing(0.01, &spot);
+    assert_eq!(state(&wet), (Phase::Snow, SnowState::Unknown));
+    assert_eq!(state(&wet.showing(0.0, &spot)), state(&exact));
+}
+
+#[test]
+fn lender_of_a_gradient_is_named() {
+    let level = |family, age| ModelRun {
+        has_levels: true,
+        ..run(family, age, airy(HOURLY, 0.0))
+    };
+    let flat = |family, age| run(family, age, airy(HOURLY, 0.0));
+    let runs = vec![
+        level(Family::Gfs, 0),
+        level(Family::Gfs, 6),
+        flat(Family::Icon, 6),
+        flat(Family::Ifs, 6),
+        level(Family::Ifs, 12),
+    ];
+    let inputs = inputs(vec![mesh(&[(42.5, 74.5)])], runs);
+    // The run of the same time goes first, the finer grid takes its own family.
+    assert_eq!(inputs.lenders(2), [1, 4]);
+    assert_eq!(inputs.lenders(3), [4]);
+    assert_eq!(inputs.lenders(9), Vec::<usize>::new());
+}

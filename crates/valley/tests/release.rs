@@ -1,0 +1,513 @@
+//! The map out of the catalog through the real program: the same as the points, whole and
+//! accepted by the store of releases. The data are synthetic.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ala::config::load_valley;
+use ala::core::{PointHour, PointScenarios, Thresholds, chill};
+use ala::domain::{
+    Access, Ensemble, Family, FieldKey, FieldRecord, Flags, Geometry, HeightCorrection, Interval,
+    Level, Mode, Origin, Phase, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour, UtcInstant,
+    UtcSecond, WindVector,
+};
+use ala::geo::{Cell, LonLat};
+use ala::ingest::{Choice, ENSEMBLE_FIELDS, Excerpt, MODELS, Quantity, Wanted, read_models};
+use ala::store::{Catalog, ReleaseStore, SnapshotStore};
+use ala::wire::{Expected, Hour, HourField, Object, ObjectId, StaticField};
+
+const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+const GEODATA: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../doc/ala-archa-rust-spec-v1.0/geo/data"
+);
+
+/// State of a node in its own directory.
+struct Stand {
+    base: PathBuf,
+    cutoff: UtcHour,
+    store: SnapshotStore,
+    catalog: RefCell<Catalog>,
+}
+
+impl Drop for Stand {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+/// Six in the morning of yesterday: the clock of the program is the real one, and the
+/// steps of the sources have to fall on the same hours every day.
+fn cutoff() -> UtcHour {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let days = i64::try_from(now.as_secs()).unwrap() / 86_400;
+    let epoch: UtcSecond = "1970-01-01T00:00:00Z".parse().unwrap();
+    let time = epoch.checked_add((days - 1) * 86_400 + 6 * 3600).unwrap();
+    time.try_into().unwrap()
+}
+
+impl Stand {
+    fn new(name: &str, threads: u32) -> Self {
+        let base = std::env::temp_dir().join(format!("release-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        fs::create_dir_all(&root).unwrap();
+        fs::copy(
+            Path::new(CONFIG).join("project.yaml"),
+            base.join("project.yaml"),
+        )
+        .unwrap();
+        let node = fs::read_to_string(Path::new(CONFIG).join("valley.yaml")).unwrap();
+        let node = node.replace("root: /srv/ala", &format!("root: {}", root.display()));
+        let node = node.replace("threads: 20", &format!("threads: {threads}"));
+        fs::write(base.join("valley.yaml"), node).unwrap();
+        Self {
+            cutoff: cutoff(),
+            store: SnapshotStore::open(&root, Mode::Shadow).unwrap(),
+            catalog: RefCell::new(Catalog::open(&root, Mode::Shadow).unwrap()),
+            base,
+        }
+    }
+
+    fn hour(&self, number: i64) -> UtcSecond {
+        self.cutoff.start().checked_add(number * 3600).unwrap()
+    }
+
+    /// Puts every field of a run up to the given lead, only the wanted leads of it.
+    fn put(&self, one: &Run<'_>, fields: &[Wanted], last_h: u32) {
+        let geometry = nodes(one.source);
+        let mut catalog = self.catalog.borrow_mut();
+        catalog.put_geometry(&geometry).unwrap();
+        let ready: UtcInstant = self.hour(-1).into();
+        let mut records = Vec::new();
+        for field in fields {
+            let leads: Vec<_> = field.leads.all().filter(|lead| *lead <= last_h).collect();
+            for (place, &lead) in leads.iter().enumerate() {
+                let time = |lead: u32| self.hour(one.start + i64::from(lead));
+                let before = place.checked_sub(1).map(|place| leads[place]);
+                // Of the sources only GFS has the gust of a moment.
+                let timing = match (field.quantity, before) {
+                    (Quantity::Water, None) => continue,
+                    (Quantity::Water, Some(_)) => {
+                        let sum = Interval::new(time(0), time(lead)).unwrap();
+                        Timing::Over(sum, Statistic::Sum)
+                    }
+                    _ if !GUSTS.contains(&field.variable) => Timing::Instant(time(lead)),
+                    (_, None) => continue,
+                    (_, Some(_)) => {
+                        let last = Interval::new(time(lead - 1), time(lead)).unwrap();
+                        Timing::Over(last, Statistic::Max)
+                    }
+                };
+                let (unit, values) = values(field, &geometry, one, lead);
+                let contents = Excerpt::new(0.0, values).unwrap().encode().unwrap();
+                records.push(FieldRecord {
+                    key: FieldKey {
+                        source: one.source.parse().unwrap(),
+                        access: Access::NativeGrib,
+                        grid: "test".to_owned(),
+                        place: geometry.place(),
+                        run: time(0),
+                        member: one.member,
+                        variable: field.variable.to_owned(),
+                        level: field.level,
+                        timing,
+                    },
+                    geometry: geometry.id(),
+                    unit,
+                    model_version: None,
+                    parser: "test-1".to_owned(),
+                    uri: "https://example.org/t".to_owned(),
+                    published_at: None,
+                    first_seen: ready,
+                    received_at: ready,
+                    decoded_at: ready,
+                    sha256: self.store.put_object(&contents).unwrap(),
+                    bytes: contents.len() as u64,
+                    rejection: None,
+                });
+            }
+        }
+        catalog
+            .admit(Origin::Live, &records, || Some(ready))
+            .unwrap();
+    }
+
+    fn model(&self, source: &str, start: i64, last_h: u32) {
+        let model = MODELS.iter().find(|one| one.source == source).unwrap();
+        let mut fields = model.moments();
+        fields.extend([model.water(), model.gust()]);
+        let run = Run {
+            source,
+            start,
+            member: None,
+        };
+        self.put(&run, &fields, last_h);
+    }
+
+    fn ensemble(&self, ensemble: Ensemble, start: i64, last_h: u32) {
+        let mut all = ENSEMBLE_FIELDS.iter();
+        let fields = all.find(|one| one.ensemble == ensemble).unwrap().fields();
+        for member in 0..ensemble.members() {
+            let run = Run {
+                source: ensemble.source(),
+                start,
+                member: Some(member.try_into().unwrap()),
+            };
+            self.put(&run, &fields, last_h);
+        }
+    }
+
+    fn forecast(&self, cutoff: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_valley"))
+            .arg("forecast")
+            .args([
+                self.base.join("project.yaml"),
+                self.base.join("valley.yaml"),
+            ])
+            .args([GEODATA, cutoff])
+            .arg(self.base.join("new"))
+            .output()
+            .unwrap()
+    }
+}
+
+const GUSTS: [&str; 3] = ["VMAX_10M", "wind_gusts_10m", "10fg"];
+
+struct Run<'a> {
+    source: &'a str,
+    /// Hours after the cutoff.
+    start: i64,
+    member: Option<u16>,
+}
+
+/// Places like those of the real grids around the area.
+fn nodes(source: &str) -> Geometry {
+    let (side, step, shift) = match source {
+        "icon13" => (21, 0.13, 0.01),
+        "ifs_o1280" => (7, 0.09, 0.02),
+        _ => (13, 0.25, 0.0),
+    };
+    let half = f64::from(side / 2);
+    let node = |index: u32| {
+        let [row, col] = [index / side, index % side].map(f64::from);
+        // Rows of the triangular grids are shifted against each other.
+        let shift = if (index / side).is_multiple_of(2) {
+            shift
+        } else {
+            4.0 * shift
+        };
+        SurfaceNode {
+            index,
+            lat: 42.5 + (row - half) * step,
+            lon: 74.5 + (col - half) * step + shift,
+            surface_m: Some(2900.0 + 60.0 * row + 25.0 * col),
+        }
+    };
+    Geometry::new((0..side * side).map(node).collect(), HeightCorrection::None).unwrap()
+}
+
+/// Weather that differs between the places, the hours, the sources and the members.
+fn values(
+    field: &Wanted,
+    geometry: &Geometry,
+    run: &Run<'_>,
+    lead: u32,
+) -> (SourceUnit, Vec<Option<f32>>) {
+    let hour = f64::from(lead) + run.start as f64;
+    let own = run.source.len() as f64 * 0.1 + f64::from(run.member.unwrap_or(0)) * 0.1;
+    let air = |height_m: f64| {
+        22.0 - 0.0062 * height_m + (hour / 24.0 * std::f64::consts::TAU).sin() * 3.0 + own
+    };
+    let pressure = |height_m: f64| 1013.25 * (1.0 - height_m / 44_330.0).powf(5.255);
+    let value = |lat: f64, lon: f64, surface: f64| {
+        let side = (lat - 42.5) * 2.0 + (lon - 74.5) * 3.0;
+        // Levels stay the same all the time, so there are few files.
+        let height = match field.level {
+            Level::PressureHpa(hpa) => {
+                44_330.0 * (1.0 - (f64::from(hpa) / 1013.25).powf(1.0 / 5.255))
+            }
+            _ => surface,
+        };
+        match field.quantity {
+            Quantity::Temperature if matches!(field.level, Level::PressureHpa(_)) => {
+                22.0 - 0.0062 * height + side + 273.15
+            }
+            Quantity::Temperature if ["DPT", "2d"].contains(&field.variable) => {
+                air(height) + side - 2.0 + 273.15
+            }
+            Quantity::Temperature => air(height) + side + 273.15,
+            Quantity::SpecificHumidity => 0.002,
+            Quantity::Pressure => pressure(height) * 100.0,
+            Quantity::Height => height + side,
+            Quantity::Speed if GUSTS.contains(&field.variable) || field.variable == "GUST" => {
+                12.0 + own + side
+            }
+            Quantity::Speed => 3.0 + own + side,
+            Quantity::Direction => 250.0,
+            Quantity::Percent => 60.0 + 5.0 * side,
+            // Six dry hours, then six wet ones.
+            Quantity::Water => {
+                let wet = (0..lead).filter(|hour| hour / 6 % 2 == 1).count();
+                wet as f64 * (0.2 + 0.05 * own)
+            }
+        }
+    };
+    let unit = match field.quantity {
+        Quantity::Temperature => SourceUnit::Kelvin,
+        Quantity::SpecificHumidity => SourceUnit::KilogramPerKilogram,
+        Quantity::Pressure => SourceUnit::Pascal,
+        Quantity::Height => SourceUnit::Metre,
+        Quantity::Speed => SourceUnit::MetrePerSecond,
+        Quantity::Direction => SourceUnit::Degree,
+        Quantity::Percent => SourceUnit::Percent,
+        Quantity::Water => SourceUnit::KilogramPerSquareMetre,
+    };
+    let nodes = geometry.nodes().iter();
+    let values = nodes.map(|one| Some(value(one.lat, one.lon, one.surface_m.unwrap()) as f32));
+    (unit, values.collect())
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// What one place gives by itself, in the units of the map.
+fn expected(point: &PointHour, scenarios: &PointScenarios) -> Vec<(HourField, Option<f64>)> {
+    let wind = point.wind.values;
+    let quantiles = scenarios.temperature.value;
+    vec![
+        (HourField::T2, point.temperature.values.map(|[one]| one)),
+        (HourField::U10, wind.map(|[u, _]| u)),
+        (HourField::V10, wind.map(|[_, v]| v)),
+        (HourField::Rh2, point.humidity),
+        (HourField::Ps, point.pressure.values.map(|[one]| one)),
+        (HourField::Cloud, point.cloud.values.map(|[one]| one)),
+        (HourField::Freezing, point.freezing.crossing.height()),
+        (HourField::PWet, scenarios.wet.value.map(|one| one * 100.0)),
+        (HourField::PGust, None),
+        (HourField::TP10, quantiles.map(|[low, _, _]| low)),
+        (HourField::TP90, quantiles.map(|[_, _, high]| high)),
+    ]
+}
+
+fn half_a_step(field: HourField) -> f64 {
+    let step = match field {
+        HourField::Rh2 | HourField::Cloud | HourField::Freezing | HourField::PWet => 1.0,
+        _ => 0.1,
+    };
+    step / 2.0 + 1e-9
+}
+
+#[test]
+fn map_agrees_with_points_and_is_accepted() {
+    let stand = Stand::new("map", 8);
+    // The last hour with an end is 75.
+    stand.model("gfs025", -6, 82);
+    stand.model("icon13", -6, 82);
+    stand.ensemble(Ensemble::Gefs025, -6, 12);
+    let cutoff = stand.cutoff.to_string();
+    let out = stand.forecast(&cutoff);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("76 hours, 3 sources"),
+        "{}",
+        text(&out.stdout)
+    );
+
+    // The store of the hut applies all rules of the format.
+    let config = load_valley(
+        &stand.base.join("project.yaml"),
+        &stand.base.join("valley.yaml"),
+    );
+    let config = config.unwrap();
+    let grid = config.project.area.grid();
+    let wanted = Expected {
+        mode: Mode::Shadow,
+        stream: config.node.stream.clone(),
+        grid,
+    };
+    let mut store = ReleaseStore::open(&stand.base.join("root/outbox"), wanted, 120, 3).unwrap();
+    let new = stand.base.join("new");
+    let body = fs::read(new.join("manifest.json")).unwrap();
+    let manifest = ala::wire::Manifest::parse(body).unwrap();
+    store.import(&new, manifest.release().generated).unwrap();
+    assert_eq!(manifest.hours(), 76);
+    assert!(manifest.release().terrain.starts_with("cop30-rgi7-"));
+    let sources = manifest.release().sources.iter();
+    let sources: Vec<_> = sources.map(|one| one.id.to_string()).collect();
+    assert_eq!(sources, ["gefs025", "gfs025", "icon13"]);
+
+    let object = |id: ObjectId| {
+        let entry = manifest.objects().iter().find(|one| one.id == id).unwrap();
+        entry
+            .unpack(&fs::read(new.join(format!("{id}.zst"))).unwrap())
+            .unwrap()
+    };
+    let hours: Vec<Hour> = (0..76)
+        .map(|number| match object(ObjectId::hour(number).unwrap()) {
+            Object::Hour(hour) => hour,
+            Object::Static(_) => panic!("not an hour"),
+        })
+        .collect();
+    let Object::Static(terrain) = object(ObjectId::Static) else {
+        panic!("not the ground")
+    };
+    let heights = fs::read(Path::new(GEODATA).join("compact_dem.f32le")).unwrap();
+    let heights = heights.as_chunks::<4>().0;
+
+    // Every place is read alone, without the nodes that only the others need.
+    let mut seen = [0; 2];
+    for (row, col) in [(17, 25), (0, 0), (0, 166), (166, 0), (166, 166), (80, 90)] {
+        let cell = Cell::new(row, col).unwrap();
+        let height = f64::from(f32::from_le_bytes(heights[cell.index()]));
+        assert_eq!(terrain.get(StaticField::Height, cell), Some(height.round()));
+        let place = LonLat::try_from(grid.center(cell)).unwrap();
+        let found = compare(&stand, &hours, cell, (place, height));
+        seen = [seen[0] + found[0], seen[1] + found[1]];
+    }
+    // The comparison of snow lines and of the wind chill has had something to compare.
+    assert!(seen.iter().all(|count| *count > 20), "{seen:?}");
+
+    // The next number is free only after the release has been taken.
+    fs::remove_dir_all(&new).unwrap();
+    let again = stand.forecast(&cutoff);
+    assert!(
+        text(&again.stdout).contains("release 2 from"),
+        "{}",
+        text(&again.stderr)
+    );
+}
+
+fn compare(
+    stand: &Stand,
+    hours: &[Hour],
+    cell: Cell,
+    (place, height): (LonLat, f64),
+) -> [usize; 2] {
+    let choice = Choice {
+        families: &Family::ALL,
+        ensembles: &Ensemble::ALL,
+        thresholds: Thresholds {
+            wet: 0.1,
+            gust: 15.0,
+        },
+        max_age_h: 24,
+    };
+    let catalog = stand.catalog.borrow();
+    let models = read_models(
+        &catalog,
+        &stand.store,
+        &choice,
+        (stand.cutoff, 84),
+        &[place],
+    );
+    let models = models.unwrap();
+    let spot = models.inputs.spot(place, height);
+    let (mut exact, mut shown) = (0.0, 0.0);
+    let (mut lines, mut chills) = (0, 0);
+    for (number, hour) in (0..).zip(hours) {
+        let air = models.inputs.hour(number).unwrap();
+        let point = air.at(&spot);
+        let scenarios = models.ensembles.hour(&air).unwrap().at(&spot);
+        for (field, value) in expected(&point, &scenarios) {
+            let found = hour.get(field, cell);
+            let is_same = match (found, value) {
+                (Some(found), Some(value)) => (found - value).abs() <= half_a_step(field),
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(
+                is_same,
+                "{field:?} of {cell:?} at {number}: {found:?} {value:?}"
+            );
+        }
+        let water = point.water.values.unwrap()[0];
+        let on_map = hour.get(HourField::Precip, cell).unwrap();
+        // Rounded together with its neighbours an hour may go either way.
+        assert!((on_map - water).abs() < 0.01, "{on_map} {water}");
+        exact += water;
+        if water > 0.01 {
+            let line = point.snowline.crossing;
+            let state = hour.get(HourField::SnowState, cell);
+            assert_eq!(state, Some(line.state().code().into()));
+            let found = hour.get(HourField::Snowline, cell);
+            assert_eq!(found, line.height().map(f64::round));
+            lines += usize::from(found.is_some());
+            let phase = hour.get(HourField::Phase, cell);
+            assert_eq!(phase, Some(point.phase.code().into()));
+        }
+        let mean = point
+            .wind
+            .values
+            .and_then(|[u, v]| WindVector::new(u, v).ok());
+        let cold = chill(point.temperature.values.unwrap()[0], mean.unwrap().speed());
+        let found = hour.get(HourField::Chill, cell);
+        assert_eq!(found, cold.map(|one| (one * 10.0).round() / 10.0));
+        chills += usize::from(found.is_some());
+        shown += on_map;
+        let gust = hour.get(HourField::Gust, cell).unwrap();
+        assert!((gust - point.gust.unwrap().speed.ms()).abs() < 0.1 + 1e-9);
+        let phase = hour.get(HourField::Phase, cell).unwrap() as i16;
+        let flags = hour.get(HourField::Flags, cell).unwrap() as i16;
+        let flags = Flags::try_from(flags).unwrap();
+        assert!(flags.contains(Flags::UNCALIBRATED | Flags::FALLBACK_DEM | Flags::MISSING_INPUT));
+        assert!(!flags.contains(Flags::SYNTHETIC));
+        let is_unknown = phase == Phase::Unknown.code();
+        assert_eq!(flags.contains(Flags::PHASE_UNCERTAIN), is_unknown);
+    }
+    // At most half of a hundredth is lost in every block.
+    assert!(
+        (exact - shown).abs() < 0.005 * hours.len() as f64,
+        "{exact} {shown}"
+    );
+    assert!(exact > 5.0, "{exact}");
+    [lines, chills]
+}
+
+#[test]
+fn nothing_is_left_when_a_main_hour_is_not_ready() {
+    let stand = Stand::new("short", 8);
+    stand.model("icon13", -6, 40);
+    let out = stand.forecast(&stand.cutoff.to_string());
+    assert!(!out.status.success());
+    let error = text(&out.stderr);
+    // The run has no sum for the hour after its last lead, 34 hours after the cutoff.
+    let reason = "precip of hour 34 is known in 0 cells of 27889";
+    let reason_of_gust = "gust of hour 34 is known in 0 cells of 27889";
+    assert!(
+        error.contains(reason) || error.contains(reason_of_gust),
+        "{error}"
+    );
+    assert!(!stand.base.join("new").exists());
+    // The hour that has not come yet has no release either.
+    let late = stand.cutoff.checked_add(100).unwrap().to_string();
+    let error = text(&stand.forecast(&late).stderr);
+    assert!(error.contains("has not come yet"), "{error}");
+}
+
+/// Prints how long the whole grid takes with all sources and how much memory. Run with
+/// `cargo test --release -p valley --test release speed -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, it needs a quiet machine"]
+fn speed() {
+    for threads in [1, 10] {
+        let stand = Stand::new(&format!("speed-{threads}"), threads);
+        for start in [-6, -12, -18] {
+            for model in &MODELS {
+                stand.model(model.source, start, 96);
+            }
+        }
+        for ensemble in Ensemble::ALL {
+            stand.ensemble(ensemble, -6, 96);
+        }
+        let out = stand.forecast(&stand.cutoff.to_string());
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        println!("{}", text(&out.stdout));
+    }
+}
