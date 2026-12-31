@@ -8,6 +8,7 @@ mod lab;
 mod project;
 mod temp_eval;
 mod valley;
+mod window_eval;
 mod yaml;
 
 use std::fmt;
@@ -26,6 +27,7 @@ pub use self::project::{
 };
 pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
 pub use self::valley::{ValleyLink, ValleyNetwork, ValleySettings};
+pub use self::window_eval::{WindowEval, WindowExperiment};
 
 use crate::domain::{Mode, Sha256Digest, SnapshotContext, StreamId};
 
@@ -167,6 +169,13 @@ pub fn load_temp_eval(file: &Path) -> Result<TempEval, ConfigError> {
     let loaded = load_file(file, temp_eval::check);
     let (settings, _) = loaded.map_err(|problems| ConfigError { problems })?;
     Ok(settings)
+}
+
+/// Settings with the digest of their file, a mistake in it stops only this experiment.
+pub fn load_window_eval(file: &Path) -> Result<(WindowEval, Sha256Digest), ConfigError> {
+    let loaded = load_file(file, window_eval::check);
+    let (settings, checked) = loaded.map_err(|problems| ConfigError { problems })?;
+    Ok((settings, checked.digest))
 }
 
 /// Valley settings as they apply on the test stand.

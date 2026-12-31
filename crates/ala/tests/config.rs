@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ala::config::{
     ConfigError, EvalMode, load_edge, load_edge_in_lab, load_lab, load_temp_eval, load_valley,
-    load_valley_in_lab,
+    load_valley_in_lab, load_window_eval,
 };
 use ala::domain::Mode;
 
@@ -42,6 +42,7 @@ fn load(name: &str, file: &Path) -> Result<(), ConfigError> {
         "edge" => load_edge(&original("project"), file).map(drop),
         "lab" => load_lab(&original("project"), file).map(drop),
         "temp-eval" => load_temp_eval(file).map(drop),
+        "window-eval" => load_window_eval(file).map(drop),
         _ => panic!("unknown profile {name}"),
     }
 }
@@ -1106,4 +1107,96 @@ fn evaluation_can_not_publish() {
         assert_rejected("eval-publish", "temp-eval", &[(from, to)], "", "");
     }
     assert!(load_temp_eval(Path::new("missing.yaml")).is_err());
+}
+
+#[test]
+fn window_evaluation_is_off_by_default() {
+    let (settings, digest) = load_window_eval(&original("window-eval")).unwrap();
+    assert_eq!(settings.mode, EvalMode::Off);
+    assert_eq!(settings.native_retention_days, 45);
+    assert_eq!(settings.experiment.region_fit_id, None);
+    let changes = [
+        ("mode: \"off\"", "mode: shadow"),
+        ("days: 45", "days: 25"),
+        ("alert_cut: 0.20", "alert_cut: 0"),
+        ("move_margin: 0.10", "move_margin: 1.0"),
+        ("fit_id: null", "fit_id: rain_2026.v1-a"),
+    ];
+    let file = altered("window-shadow", "window-eval", &changes);
+    let (settings, other) = load_window_eval(&file).unwrap();
+    assert_eq!(settings.mode, EvalMode::Shadow);
+    let fit = settings.experiment.region_fit_id;
+    assert_eq!(fit.as_deref(), Some("rain_2026.v1-a"));
+    assert_ne!(digest, other);
+}
+
+#[test]
+fn method_of_the_window_evaluation_is_fixed() {
+    let long = format!("fit_id: {}", "a".repeat(65));
+    for (from, to, field) in [
+        ("schema_version: 1", "schema_version: 2", "schema_version"),
+        ("window-w1", "window-w2", "experiment_id"),
+        ("days: 45", "days: 24", "native_retention_days"),
+        ("days: 45", "days: 366", "native_retention_days"),
+        (
+            "r_utc_hour: 12",
+            "r_utc_hour: 11",
+            "experiment.anchor_utc_hour",
+        ),
+        (
+            "t_utc_hour: 0",
+            "t_utc_hour: 12",
+            "experiment.init_utc_hour",
+        ),
+        ("l_hour: 6", "l_hour: 7", "experiment.start_local_hour"),
+        (
+            "duration_hours: 12",
+            "duration_hours: 18",
+            "experiment.duration_hours",
+        ),
+        (
+            "after_hours: 6",
+            "after_hours: 5",
+            "experiment.split_after_hours",
+        ),
+        (
+            "reserve_hours: 6",
+            "reserve_hours: 0",
+            "experiment.reserve_hours",
+        ),
+        ("gust_ms: 15", "gust_ms: 14.9", "experiment.min_gust_ms"),
+        ("cold_c: -10", "cold_c: 10", "experiment.max_cold_c"),
+        ("water_mm: 1.0", "water_mm: 0.2", "experiment.min_water_mm"),
+        ("cut: 0.20", "cut: 1.01", "experiment.alert_cut"),
+        ("margin: 0.10", "margin: -0.1", "experiment.move_margin"),
+        ("limit: 0.20", "limit: 20", "experiment.abstain_limit"),
+        (
+            "history_days: 21",
+            "history_days: 30",
+            "experiment.history_days",
+        ),
+        ("dates: 8", "dates: 7", "experiment.min_history_dates"),
+        ("fit_id: null", "fit_id: \"\"", "experiment.region_fit_id"),
+        ("fit_id: null", "fit_id: ../fit", "experiment.region_fit_id"),
+        ("fit_id: null", long.as_str(), "experiment.region_fit_id"),
+    ] {
+        assert_rejected("window-method", "window-eval", &[(from, to)], field, "");
+    }
+}
+
+/// J09: the file is refused as a whole.
+#[test]
+fn window_evaluation_can_not_publish() {
+    for (from, to) in [
+        ("mode: \"off\"", "mode: publish"),
+        ("mode: \"off\"", "mode: \"off\"\nmode: shadow"),
+        ("days: 45", "days: 45\npublish: true"),
+        ("days: 45", "days: \"45\""),
+        ("alert_cut: 0.20", "alert_cut: \"0.20\""),
+        ("alert_cut: 0.20", "alert_cut: .nan"),
+        ("  region_fit_id: null\n", ""),
+    ] {
+        assert_rejected("window-publish", "window-eval", &[(from, to)], "", "");
+    }
+    assert!(load_window_eval(Path::new("missing.yaml")).is_err());
 }

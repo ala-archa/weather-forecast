@@ -17,6 +17,7 @@ use std::process::ExitCode;
 
 use ala::config::{
     ConfigError, EvalMode, Loaded, ValleySettings, load_temp_eval, load_valley, load_valley_in_lab,
+    load_window_eval,
 };
 use ala::node::{Node, log};
 use ala::store::{Archive, Catalog, Installed, Ledger, ReleaseStore, SnapshotStore};
@@ -48,15 +49,14 @@ fn main() -> ExitCode {
         [command, project, node, dir] if command == "check-geodata" => {
             check_geodata(Path::new(project), Path::new(node), Path::new(dir))
         }
-        [command, lab_flag, lab, project, node] if command == "run" && lab_flag == "--lab" => {
-            let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
-            run(config, None)
-        }
-        [command, lab_flag, lab, project, node, eval_flag, eval]
-            if command == "run" && lab_flag == "--lab" && eval_flag == "--temp-eval" =>
+        [command, lab_flag, lab, project, node, options @ ..]
+            if command == "run" && lab_flag == "--lab" =>
         {
+            let Some(experiments) = Experiments::parse(options) else {
+                return usage();
+            };
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
-            run(config, Some(Path::new(eval)))
+            run(config, &experiments)
         }
         [command, lab_flag, lab, project, node, release]
             if command == "import" && lab_flag == "--lab" =>
@@ -76,42 +76,83 @@ fn main() -> ExitCode {
             );
             ExitCode::from(USAGE_ERROR)
         }
-        _ => {
-            eprintln!("Usage: valley --version");
-            eprintln!("       valley check-config <project.yaml> <valley.yaml>");
-            eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
-            eprintln!("       valley fetch <project.yaml> <valley.yaml> gfs025 <start of the run>");
-            eprintln!(
-                "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
-                 [--temp-eval <temp-eval.yaml>]"
-            );
-            eprintln!(
-                "       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>"
-            );
-            ExitCode::from(USAGE_ERROR)
+        _ => usage(),
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("Usage: valley --version");
+    eprintln!("       valley check-config <project.yaml> <valley.yaml>");
+    eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
+    eprintln!("       valley fetch <project.yaml> <valley.yaml> gfs025 <start of the run>");
+    eprintln!(
+        "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
+         [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
+    );
+    eprintln!("       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>");
+    ExitCode::from(USAGE_ERROR)
+}
+
+/// Files of the experiments. They are independent of each other and of the server:
+/// no mistake in them may stop it.
+#[derive(Default)]
+struct Experiments<'a> {
+    temperature: Option<&'a Path>,
+    window: Option<&'a Path>,
+}
+
+impl<'a> Experiments<'a> {
+    fn parse(options: &'a [OsString]) -> Option<Self> {
+        let mut found = Self::default();
+        for option in options.chunks(2) {
+            let [flag, file] = option else { return None };
+            let place = match flag.to_str() {
+                Some("--temp-eval") => &mut found.temperature,
+                Some("--window-eval") => &mut found.window,
+                _ => return None,
+            };
+            if place.replace(Path::new(file)).is_some() {
+                return None;
+            }
+        }
+        Some(found)
+    }
+
+    fn report(&self) {
+        if let Some(file) = self.temperature {
+            let state = load_temp_eval(file).map(|one| (one.mode, one.experiment_id));
+            report_experiment("temperature evaluation", state);
+        }
+        if let Some(file) = self.window {
+            let state = load_window_eval(file).map(|(one, digest)| {
+                let name = format!("{}, settings {digest}", one.experiment_id);
+                (one.mode, name)
+            });
+            report_experiment("window evaluation", state);
         }
     }
 }
 
-fn run(config: Result<Loaded<ValleySettings>, ConfigError>, temp_eval: Option<&Path>) -> ExitCode {
+fn report_experiment(what: &str, state: Result<(EvalMode, String), ConfigError>) {
+    let state = match state {
+        Ok((EvalMode::Off, _)) => "off".to_owned(),
+        Ok((EvalMode::Shadow, name)) => format!("in shadow, experiment {name}"),
+        Err(error) => format!("off: {error}"),
+    };
+    log("valley", format_args!("{what} is {state}"));
+}
+
+fn run(
+    config: Result<Loaded<ValleySettings>, ConfigError>,
+    experiments: &Experiments<'_>,
+) -> ExitCode {
     // A node never finishes by itself, only an error ends it.
     let Err(error) = config.map_err(Into::into).and_then(|config| {
-        report_temp_eval(temp_eval);
+        experiments.report();
         serve(&config)
     });
     eprintln!("valley: {error}");
     ExitCode::FAILURE
-}
-
-/// The evaluation is an experiment, no mistake in its file may stop the server.
-fn report_temp_eval(file: Option<&Path>) {
-    let state = match file.map(load_temp_eval) {
-        None => return,
-        Some(Ok(settings)) if settings.mode == EvalMode::Off => "off".to_owned(),
-        Some(Ok(settings)) => format!("in shadow, experiment {}", settings.experiment_id),
-        Some(Err(error)) => format!("off: {error}"),
-    };
-    log("valley", format_args!("temperature evaluation is {state}"));
 }
 
 /// Hands a ready release over to the delivery, the node must be stopped.

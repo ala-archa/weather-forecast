@@ -22,6 +22,19 @@ fn unsupported_arguments_are_rejected() {
         &["--version", "extra"],
         &["check-config", "one"],
         &["run-lab"],
+        &["run", "--lab", "a", "b", "c", "--window-eval"],
+        &["run", "--lab", "a", "b", "c", "--another", "d"],
+        &[
+            "run",
+            "--lab",
+            "a",
+            "b",
+            "c",
+            "--temp-eval",
+            "d",
+            "--temp-eval",
+            "e",
+        ],
     ] {
         let out = run(args).unwrap();
         assert_eq!(out.status.code(), Some(2), "args: {args:?}");

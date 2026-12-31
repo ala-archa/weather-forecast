@@ -415,6 +415,45 @@ fn temperature_evaluation_changes_nothing_else() {
     }
 }
 
+/// J09: the two experiments are independent, and neither changes what is published.
+#[test]
+fn experiments_do_not_depend_on_each_other() {
+    let stand = with_breaking_link("window-eval");
+    let example = |name: &str| fs::read_to_string(format!("{REPOSITORY}/config/{name}")).unwrap();
+    let shadow = |text: &str| text.replace("mode: \"off\"", "mode: shadow");
+    let (temperature, window) = (example("temp-eval.yaml"), example("window-eval.yaml"));
+    let (off, on) = ("is off\n", "is in shadow, ");
+    let mut before = None;
+    let states = [
+        (temperature.clone(), off, window.clone(), off),
+        (shadow(&temperature), on, window.clone(), off),
+        (temperature.clone(), off, shadow(&window), on),
+        (shadow(&temperature), on, shadow(&window), on),
+        (
+            shadow(&temperature),
+            on,
+            "mode: shadow\n".to_owned(),
+            "is off: ",
+        ),
+    ];
+    for (seq, (temperature, its_state, window, state)) in (1..).zip(states) {
+        fs::write(stand.dir.join("config/temp-eval.yaml"), temperature).unwrap();
+        fs::write(stand.dir.join("config/window-eval.yaml"), window).unwrap();
+        stand.publish(seq);
+        stand.up();
+        wait_for_active(&stand, seq);
+        let log = stand.log("valley");
+        for (name, state) in [("temperature", its_state), ("window", state)] {
+            let (_, report) = log.rsplit_once(&format!("{name} evaluation ")).unwrap();
+            assert!(report.starts_with(state), "{seq}: {name} {report}");
+        }
+        let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
+        let after = (stand.fetch(&point)["series"].clone(), stand.snapshots());
+        assert_eq!(before.get_or_insert_with(|| after.clone()), &after);
+        stand.down();
+    }
+}
+
 /// Scenarios A01 and A13 of the specification.
 #[test]
 fn map_is_empty_first_and_then_shows_only_real_hours() {
