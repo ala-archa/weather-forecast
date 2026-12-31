@@ -130,6 +130,14 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Whether another quantity comes from the same device, as far as anybody knows.
+    pub fn is_same_instrument(&self, other: &Self) -> bool {
+        self.site == other.site
+            && self.channel == other.channel
+            && self.host == other.host
+            && self.sensor_epoch == other.sensor_epoch
+    }
+
     /// An instrument that says more about itself than the approved one is another one.
     pub fn is(&self, series: &StationSeries) -> bool {
         series.source.to_string() == ISOC

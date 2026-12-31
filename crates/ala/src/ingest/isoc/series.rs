@@ -6,7 +6,7 @@ use crate::domain::UtcHour;
 use crate::store::KnownSample;
 
 /// The network delivers most messages twice, a moment apart.
-const REPEAT_WITHIN_NS: i128 = 1_000_000_000;
+pub(super) const REPEAT_WITHIN_NS: i128 = 1_000_000_000;
 
 /// Leaves out the samples that repeat the value of the last left one within a second.
 /// Takes one series in the order of time.

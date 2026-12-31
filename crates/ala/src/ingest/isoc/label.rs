@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::series::without_repeats;
 use super::streams::{Quantity, Stream};
-use crate::domain::{Gap, Quality, Reading, Suspicion, UtcHour, UtcInstant};
+use crate::domain::{Gap, Quality, Reading, Suspicion, UtcHour, UtcInstant, UtcSecond};
 use crate::ingest::checks::{LOOKBACK, check_jumps};
 use crate::ingest::label::{LabelError, MAX_OFFSET, around, label_window};
 use crate::store::{KnownSample, KnownSeries};
@@ -80,15 +80,9 @@ pub fn station_label(
     }
     // The end of the window belongs to it.
     let window = (opens.second(), closes.second().checked_add(1)?);
-    let mut fitting = streams.iter().filter(|stream| {
-        stream.site.name == station
-            && stream.quantity == Quantity::Temperature
-            && stream.period.touches(window)
-    });
-    let stream = match (fitting.next(), fitting.next()) {
-        (Some(stream), None) => stream,
-        (None, _) => return Ok(Err(NoLabel::NoStream)),
-        (Some(_), Some(_)) => return Ok(Err(NoLabel::AmbiguousStream)),
+    let stream = match approved(streams, station, Quantity::Temperature, window) {
+        Ok(stream) => stream,
+        Err(reason) => return Ok(Err(reason)),
     };
     // Always the same samples, whatever else the caller has asked for.
     let (from, to) = label_window(hour)?;
@@ -113,6 +107,23 @@ pub fn station_label(
         return Ok(Err(NoLabel::NoSample));
     };
     Ok(Ok(judge(hour, *stream, nearest, &samples, closes)?))
+}
+
+/// The only series of a quantity that a station has within a window.
+pub(super) fn approved<'a>(
+    streams: &'a [Stream],
+    station: &str,
+    quantity: Quantity,
+    window: (UtcSecond, UtcSecond),
+) -> Result<&'a Stream, NoLabel> {
+    let mut fitting = streams.iter().filter(|stream| {
+        stream.site.name == station && stream.quantity == quantity && stream.period.touches(window)
+    });
+    match (fitting.next(), fitting.next()) {
+        (Some(stream), None) => Ok(stream),
+        (None, _) => Err(NoLabel::NoStream),
+        (Some(_), Some(_)) => Err(NoLabel::AmbiguousStream),
+    }
 }
 
 fn judge(
