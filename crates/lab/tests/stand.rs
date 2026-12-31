@@ -2042,11 +2042,12 @@ fn only_whole_releases_with_new_numbers_and_fresh_inputs_are_issued() {
     stand.valley("off");
     fs::remove_dir_all(stand.state("valley/outbox")).unwrap();
     stand.valley("on");
-    stand.advance(1);
+    // The release of the hour is lost here as well, so it is calculated again.
     wait_for_active(&stand, 3);
+    assert_eq!(stand.issued(3)["anchor"], "2026-01-01T02:00:00Z");
 
     // The run has come two minutes after midnight.
-    stand.advance(9);
+    stand.advance(10);
     wait_for_active(&stand, 4);
     assert_eq!(stand.issued(4)["anchor"], "2026-01-01T12:00:00Z");
     stand.advance(1);
