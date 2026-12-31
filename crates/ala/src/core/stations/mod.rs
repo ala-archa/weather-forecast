@@ -13,7 +13,7 @@ mod ridge;
 mod site;
 mod trial;
 
-pub use self::blocks::interval;
+pub use self::blocks::{interval, interval_of};
 pub use self::carried::{Carried, PARTS, carried, conclude};
 pub use self::neighbours::{Factors, Own, Question, Ways, learn, own, ways};
 pub use self::outage::{OUTAGES_H, Outages};

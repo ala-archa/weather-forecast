@@ -56,6 +56,17 @@ pub fn interval<T>(
     cases: &[(UtcHour, T)],
     value: impl Fn(&[&T]) -> Option<f64>,
 ) -> (usize, Option<(f64, f64)>) {
+    interval_of(0.95, from, cases, value)
+}
+
+/// Like `interval` for another share of the values. Several candidates at once need a
+/// larger one.
+pub fn interval_of<T>(
+    share: f64,
+    from: UtcHour,
+    cases: &[(UtcHour, T)],
+    value: impl Fn(&[&T]) -> Option<f64>,
+) -> (usize, Option<(f64, f64)>) {
     let blocks = blocks(from, cases);
     if blocks.len() < 2 {
         return (blocks.len(), None);
@@ -74,7 +85,8 @@ pub fn interval<T>(
             let (low, high) = (of(place.floor())?, of(place.ceil())?);
             Some(low + (high - low) * place.fract())
         };
-        Some((at(0.025)?, at(0.975)?))
+        let edge = (1.0 - share) / 2.0;
+        Some((at(edge)?, at(1.0 - edge)?))
     });
     (blocks.len(), bounds)
 }
@@ -102,6 +114,19 @@ mod tests {
         // Nothing stands for the days without a value.
         assert_eq!(sizes((0..120).chain(480..600)), [120, 120]);
         assert_eq!(sizes([]), [0; 0]);
+    }
+
+    #[test]
+    fn surer_bounds_are_wider() {
+        let cases: Vec<_> = (0..2400)
+            .map(|one| (hour(one), (one / 120) as f64))
+            .collect();
+        let mean = |some: &[&f64]| Some(some.iter().copied().sum::<f64>() / some.len() as f64);
+        let of = |share| interval_of(share, hour(0), &cases, mean).1.unwrap();
+        let (low, high) = of(0.95);
+        assert_eq!(interval(hour(0), &cases, mean).1, Some((low, high)));
+        let (lower, higher) = of(0.99);
+        assert!(lower < low && high < higher);
     }
 
     #[test]
