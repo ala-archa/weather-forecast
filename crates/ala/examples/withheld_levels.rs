@@ -6,7 +6,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use ala::core::{Errors, WITHHELD};
+use ala::core::{ErrorSizes, WITHHELD};
 use ala::domain::{Mode, UtcHour, UtcSecond};
 use ala::ingest::{GFS_COLUMN, restore_levels};
 use ala::store::{Catalog, SnapshotStore};
@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn line(errors: &Errors) -> String {
+fn line(errors: &ErrorSizes) -> String {
     match errors.mean() {
         Some(mean) => format!(
             "{mean:.3} on average of {}, up to {:.3}",

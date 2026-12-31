@@ -55,5 +55,5 @@ pub use self::window::{
     trajectories,
 };
 pub use self::withheld::{
-    Errors, NotRestored, Restorations, Restored, WITHHELD, WindError, restore,
+    ErrorSizes, NotRestored, Restorations, Restored, WITHHELD, WindError, restore,
 };

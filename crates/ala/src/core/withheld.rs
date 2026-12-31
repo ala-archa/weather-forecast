@@ -109,13 +109,13 @@ fn finite(value: f64) -> Result<f64, NotRestored> {
 
 /// Sizes of the errors of one kind, without their signs.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Errors {
+pub struct ErrorSizes {
     pub count: usize,
     sum: f64,
     pub largest: f64,
 }
 
-impl Errors {
+impl ErrorSizes {
     fn add(&mut self, error: f64) {
         self.count += 1;
         self.sum += error.abs();
@@ -128,12 +128,12 @@ impl Errors {
     }
 }
 
-/// Errors of one hidden level over many moments.
+/// ErrorSizes of one hidden level over many moments.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Restorations {
-    pub temperature: Errors,
-    pub speed: Errors,
-    pub vector: Errors,
+    pub temperature: ErrorSizes,
+    pub speed: ErrorSizes,
+    pub vector: ErrorSizes,
     /// Moments without the temperature and without the wind, by the reason.
     pub no_temperature: BTreeMap<NotRestored, usize>,
     pub no_wind: BTreeMap<NotRestored, usize>,
