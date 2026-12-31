@@ -15,18 +15,22 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 COPIES = 6
-TIMEOUT_S = 240
+TIMEOUT_S = 600
+# An untouched copy may have to be built from nothing.
+BUILD_TIMEOUT_S = 3600
 ROOT = Path("target/checks").resolve()
 
 
-def shell(command, copy):
-    env = os.environ | {"CARGO_TARGET_DIR": str(ROOT / f"t-{copy.name}")}
+def shell(command, copy, timeout_s=TIMEOUT_S):
+    # Nobody debugs these copies, and the disk is what limits the build.
+    env = os.environ | {"CARGO_TARGET_DIR": str(ROOT / f"t-{copy.name}"),
+                        "CARGO_PROFILE_DEV_DEBUG": "0"}
     # Its own session, otherwise the tests would outlive their shell and disturb the others.
     with subprocess.Popen(command, shell=True, cwd=copy, env=env, start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                           errors="replace") as started:
         try:
-            text, _ = started.communicate(timeout=TIMEOUT_S)
+            text, _ = started.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             os.killpg(started.pid, signal.SIGKILL)
             return None, started.communicate()[0]
@@ -61,14 +65,14 @@ def main():
         copy.mkdir(parents=True, exist_ok=True)
         subprocess.run(["rsync", "-rlpc", "--delete", "--exclude=/target", "--exclude=/var",
                         "--exclude=/.git", "--exclude=/.claude", "./", f"{copy}/"], check=True)
-        built = shell(task["build"], copy)
+        built = shell(task["build"], copy, BUILD_TIMEOUT_S)
         if built[0] != 0:
             raise SystemExit(f"the untouched copy does not build: {built[1][-2000:]}")
         copies.put(copy)
 
     def approve(command):
         copy = copies.get()
-        result = shell(command, copy)
+        result = shell(command, copy, BUILD_TIMEOUT_S)
         copies.put(copy)
         if result[0] != 0:
             raise SystemExit(f"the untouched copy does not pass: {command}")

@@ -42,8 +42,9 @@ run() {
 
 rm -f "$out/failed"
 run check make check &
-run offline env CARGO_TARGET_DIR="$out/t-offline" make check-offline &
-run clean env CARGO_TARGET_DIR="$out/t-clean" make -C "$out/clean" check &
+# Without the data for a debugger the other copies write much less to the disk.
+run offline env CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$out/t-offline" make check-offline &
+run clean env CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$out/t-clean" make -C "$out/clean" check &
 run spec make spec-check &
 run geo make geo-check &
 run page env CARGO_TARGET_DIR="$out/t-page" make check-page CHROME="${CHROME:-chromium}" &
