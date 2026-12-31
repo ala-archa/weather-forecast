@@ -763,6 +763,39 @@ fn phase_that_contradicts_the_snow_line_is_unknown() {
     assert_eq!(phase(Some(1.0), rain, 3500.0, absent), Phase::Rain);
 }
 
+#[test]
+fn phase_on_a_slope_changes_at_the_snow_line() {
+    let humidity = Some(Humidity::Relative(80.0));
+    let bottom = Surface {
+        humidity,
+        ..surface(7.0)
+    };
+    let top = Level {
+        humidity,
+        ..level(4602.0, -5.0)
+    };
+    let column = Column::new(&bottom, &[top]).unwrap();
+    let line = column.snowline().during(Some(1.0));
+    let border = line.height().unwrap();
+    let at = |ground: f64| {
+        let local = column.local(ground, None);
+        let t = local.temperature.unwrap().value;
+        let humidity = relative_humidity(t, local.vapour.unwrap().value.hpa).unwrap();
+        let wet = wet_bulb(t, humidity, local.pressure.unwrap().value);
+        phase(Some(1.0), [wet; 2], ground, line)
+    };
+    // The wet bulb changes by about 0.7 °C per 100 m.
+    for (from_line, expected) in [
+        (-350.0, Phase::Rain),
+        (-150.0, Phase::Rain),
+        (0.0, Phase::Mixed),
+        (150.0, Phase::Snow),
+        (900.0, Phase::Snow),
+    ] {
+        assert_eq!(at(border + from_line), expected, "{from_line}");
+    }
+}
+
 // Wind.
 
 #[test]
