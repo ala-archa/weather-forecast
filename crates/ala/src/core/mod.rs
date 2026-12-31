@@ -9,6 +9,7 @@ mod interval;
 mod moment;
 mod snow;
 mod wind;
+mod window;
 
 pub use self::column::{Column, ColumnError, Estimate, Level, Surface, Vapour};
 pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
@@ -16,3 +17,7 @@ pub use self::interval::{NoPart, Part, Total, amount_over, gust_of_hour, round_t
 pub use self::moment::{Interpolated, Moment, value_at};
 pub use self::snow::{Crossing, phase};
 pub use self::wind::{Gust, GustKind, chill, published_gust};
+pub use self::window::{
+    Loss, MEMBERS, Outing, Run, Sample, Samples, Window, comparable, fixed_run, latest_run,
+    trajectories,
+};
