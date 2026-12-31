@@ -1,0 +1,117 @@
+{
+  "scope": "NOAA-20, JRR-SnowCover v3r2. Один фрагмент гранулы 30.12.2026, строки [876,1095), столбцы [4600,4800), с нуля. Координаты и значения проверены по 124 точкам каждого из полей SnowMask и SnowFraction в viirs.csv пакета 1.0. Для обеих переменных качества совпадает распределение, указано в quality_counts_both_fields. Информация о кодах из той же гранулы приведена в flag_mapping.",
+  "url": "https://noaa-nesdis-n20-pds.s3.amazonaws.com/JPSSRR_SnowCover/2026/12/30/JRR-SnowCover_v3r2_j01_s202612300728220_e202612300729465_c202612300756125.nc",
+  "filter": "abs(Latitude-42.53494)*111.1 < 2.5 and abs(Longitude-74.528937)*82.15 < 2.5",
+  "method": "Прямоугольник предыдущего исследования, не контур compact. Исходная единица SnowFraction — %, код _FillValue = -128. Показаны только пиксели с непустой SnowFraction, без фильтра QC.",
+  "total": 124,
+  "non_fill": 7,
+  "columns": [
+    "row",
+    "column",
+    "Latitude",
+    "Longitude",
+    "SnowFraction",
+    "SnowFractionQuality",
+    "SnowMask",
+    "SnowMaskQuality"
+  ],
+  "values": [
+    [
+      1028,
+      4709,
+      42.5153694152832,
+      74.53878784179688,
+      13,
+      0,
+      1,
+      0
+    ],
+    [
+      1029,
+      4711,
+      42.51721954345703,
+      74.52725982666016,
+      24,
+      0,
+      1,
+      0
+    ],
+    [
+      1029,
+      4712,
+      42.516178131103516,
+      74.52283477783203,
+      7,
+      0,
+      1,
+      0
+    ],
+    [
+      1030,
+      4711,
+      42.521263122558594,
+      74.52507781982422,
+      32,
+      0,
+      1,
+      0
+    ],
+    [
+      1030,
+      4712,
+      42.520050048828125,
+      74.51988220214844,
+      17,
+      0,
+      1,
+      0
+    ],
+    [
+      1032,
+      4712,
+      42.52758026123047,
+      74.51313781738281,
+      5,
+      0,
+      1,
+      0
+    ],
+    [
+      1037,
+      4711,
+      42.54733657836914,
+      74.50008392333984,
+      1,
+      0,
+      1,
+      0
+    ]
+  ],
+  "quality_counts_both_fields": {
+    "0": 7,
+    "105": 12,
+    "110": 48,
+    "113": 3,
+    "115": 16,
+    "120": 35,
+    "125": 3
+  },
+  "flag_mapping": {
+    "range": "bytes 28015724-28015735/28019627",
+    "sha256_of_range": "5e68c8b1832bc6bfb965a4c92de2145714d15174bb492c5c88f8a9ea8046099b",
+    "values": {
+      "WaterFlagVal": 105,
+      "CloudFlagVal": 110,
+      "UndetermFlagVal": 122,
+      "UnclassFlagVal": 120,
+      "DarkPixFlagVal": 121,
+      "BadDataFlagVal": 124,
+      "FillValueFlag": 125,
+      "RejSnowFlagVal1": 111,
+      "RejSnowFlagVal2": 112,
+      "RejSnowFlagVal3": 113,
+      "RejSnowFlagVal4": 114,
+      "RejSnowFlagVal5": 115
+    }
+  }
+}

@@ -1,0 +1,545 @@
+{
+  "scope": "Выборочная проверка заголовков пяти файлов NOAA-20 JRR v3r2. Дата 31.12.2026. Не заявляется декодирование полных гранул или всех флагов. Метаданные для тестов, не универсальный словарь версий.",
+  "observation_utc": [
+    "2026-12-30T07:28:22.0Z",
+    "2026-12-30T07:29:46.5Z"
+  ],
+  "comparison": "Подсчёт до контроля качества по is_fill в viirs.csv исходного архива ala-archa-satellites.zip. Окно исходного исследования около 5×5 км, без параллакса. Не соответствует строго границам compact.",
+  "data_provider": "NOAA/NESDIS",
+  "registry": "https://registry.opendata.aws/noaa-jpss/",
+  "files": {
+    "SnowCover": {
+      "url": "https://noaa-nesdis-n20-pds.s3.amazonaws.com/JPSSRR_SnowCover/2026/12/30/JRR-SnowCover_v3r2_j01_s202612300728220_e202612300729465_c202612300756125.nc",
+      "etag": "aee5a10ea52eb46370187836796190ce",
+      "last_modified": "Wed, 30 Dec 2026 07:57:06 GMT",
+      "content_range": "bytes 0-262143/28019627",
+      "sha256_of_range": "a4c4efd39170db33f5a034d23c0e9e5d17aee2080be0ae4e4f121c0b5664eb9e",
+      "fields": {
+        "Latitude": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_north",
+          "long_name": "Latitude",
+          "valid_range": [
+            -90.0,
+            90.0
+          ]
+        },
+        "Longitude": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_east",
+          "long_name": "Longitude",
+          "valid_range": [
+            -180.0,
+            180.0
+          ]
+        },
+        "SnowMask": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Snow Mask",
+          "csv_sample_count": 124,
+          "csv_nonfill_count": 7
+        },
+        "SnowMaskQuality": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Snow Mask Quality"
+        },
+        "SnowFraction": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "%",
+          "long_name": "Snow Fraction",
+          "csv_sample_count": 124,
+          "csv_nonfill_count": 7
+        },
+        "SnowFractionQuality": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Snow Fraction Quality"
+        },
+        "NDSISnowFraction": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "%",
+          "long_name": "NDSI-based Snow Fraction"
+        },
+        "NDSISnowFractionQuality": {
+          "shape": [
+            1536,
+            6400
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "NDSI-based Snow Fraction Quality"
+        },
+        "granule_level_quality_flag": {
+          "shape": [],
+          "type": "int64",
+          "_FillValue": -999,
+          "units": "1",
+          "long_name": "Granule Level Degradation Quality Flag",
+          "valid_range": [
+            0,
+            63
+          ],
+          "flag_meanings": "Missing_Channel_Degradation, Missing_Ancillary_SST_Degradation, Complete_IR_Failure"
+        }
+      }
+    },
+    "CloudBase": {
+      "url": "https://noaa-nesdis-n20-pds.s3.amazonaws.com/VIIRS-JRR-CloudBase/2026/12/30/JRR-CloudBase_v3r2_j01_s202612300728220_e202612300729465_c202612300757347.nc",
+      "etag": "8217dcaf31eee8da41dfdbb1fea370ab",
+      "last_modified": "Wed, 30 Dec 2026 07:58:33 GMT",
+      "content_range": "bytes 0-262143/28230444",
+      "sha256_of_range": "fbc616659eb80041106953f9d26458955d0a42263abb502a5a23bb130a98bb31",
+      "fields": {
+        "Latitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_north",
+          "long_name": "Latitude",
+          "valid_range": [
+            -90.0,
+            90.0
+          ]
+        },
+        "Longitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_east",
+          "long_name": "Longitude",
+          "valid_range": [
+            -180.0,
+            180.0
+          ]
+        },
+        "CldBaseHght": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "Meter",
+          "long_name": "Cloud Base Height",
+          "valid_range": [
+            -300.0,
+            20000.0
+          ],
+          "csv_sample_count": 32,
+          "csv_nonfill_count": 3
+        },
+        "CldTopHght_Adj": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "Meter",
+          "long_name": "Adjusted Cloud Top Height",
+          "valid_range": [
+            -300.0,
+            20000.0
+          ],
+          "csv_sample_count": 32,
+          "csv_nonfill_count": 9
+        },
+        "SummaryQC_Cloud_Base": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "User-level summary QC: 0=Good, 1=Invalid, 2=Bad, 3=Non-Retrievable",
+          "valid_range": [
+            0,
+            3
+          ]
+        },
+        "CldBaseQF": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Base Quality Flag",
+          "valid_range": [
+            0,
+            6
+          ]
+        }
+      }
+    },
+    "CloudHeight": {
+      "url": "https://noaa-nesdis-n20-pds.s3.amazonaws.com/VIIRS-JRR-CloudHeight/2026/12/30/JRR-CloudHeight_v3r2_j01_s202612300728220_e202612300729465_c202612300749020.nc",
+      "etag": "027c16713755fbca93fc25fa2c09202b",
+      "last_modified": "Wed, 30 Dec 2026 07:53:11 GMT",
+      "content_range": "bytes 0-262143/69496939",
+      "sha256_of_range": "29f6defb12aef1daf68e165d98f545e8c71297a6c6d2386a1063ad763d276992",
+      "fields": {
+        "Latitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_north",
+          "long_name": "Latitude",
+          "valid_range": [
+            -90.0,
+            90.0
+          ]
+        },
+        "Longitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_east",
+          "long_name": "Longitude",
+          "valid_range": [
+            -180.0,
+            180.0
+          ]
+        },
+        "CldTopHght": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "Meter",
+          "long_name": "Cloud Top Height",
+          "valid_range": [
+            -300.0,
+            20000.0
+          ],
+          "csv_sample_count": 32,
+          "csv_nonfill_count": 9
+        },
+        "CloudHgtQF": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Height Quality Flag",
+          "valid_range": [
+            0,
+            4
+          ]
+        },
+        "Latitude_Pc": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "Degree",
+          "long_name": "Parallax corrected Latitude"
+        },
+        "Longitude_Pc": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "Degree",
+          "long_name": "Parallax_corrected_Longitude"
+        },
+        "ZcError": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "Meter",
+          "long_name": "Cloud Top Height Error",
+          "valid_range": [
+            0.0,
+            10000.0
+          ]
+        },
+        "granule_level_quality_flag": {
+          "shape": [],
+          "type": "int64",
+          "_FillValue": -999,
+          "units": "1",
+          "long_name": "Cloud Height Granule Level Degradation Quality Flag",
+          "valid_range": [
+            0,
+            63
+          ],
+          "flag_meanings": "Missing_Channel_Degradation Missing_Ancillary_SST_Degradation Complete_IR_Failure",
+          "flag_values": [
+            0,
+            1,
+            63
+          ]
+        }
+      }
+    },
+    "CloudMask": {
+      "url": "https://noaa-nesdis-n20-pds.s3.amazonaws.com/VIIRS-JRR-CloudMask/2026/12/30/JRR-CloudMask_v3r2_j01_s202612300728220_e202612300729465_c202612300749020.nc",
+      "etag": "00aa110e41a587b6c46507a7c45bb600",
+      "last_modified": "Wed, 30 Dec 2026 07:53:12 GMT",
+      "content_range": "bytes 0-262143/38432204",
+      "sha256_of_range": "be4090f6a33bf1999b974dd45b7c167ebc6f2277724ad8b2c3fab0a8d2d342c8",
+      "fields": {
+        "Latitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_north",
+          "long_name": "Latitude",
+          "valid_range": [
+            -90.0,
+            90.0
+          ]
+        },
+        "Longitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_east",
+          "long_name": "Longitude",
+          "valid_range": [
+            -180.0,
+            180.0
+          ]
+        },
+        "CloudMask": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Mask",
+          "valid_range": [
+            0,
+            3
+          ],
+          "flag_meanings": "clear probably_clear probably_cloudy cloudy",
+          "flag_values": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "csv_sample_count": 32,
+          "csv_nonfill_count": 32,
+          "csv_counts_by_value": {
+            "0": 16,
+            "1": 6,
+            "2": 5,
+            "3": 5
+          }
+        },
+        "CloudMaskBinary": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Mask Binary",
+          "valid_range": [
+            0,
+            1
+          ]
+        },
+        "CloudMaskQualFlag": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Mask Quality Flag",
+          "valid_range": [
+            0,
+            6
+          ]
+        },
+        "CloudProbability": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "1",
+          "long_name": "Cloud Probability",
+          "valid_range": [
+            0.0,
+            1.0
+          ]
+        },
+        "granule_level_quality_flag": {
+          "shape": [],
+          "type": "int64",
+          "_FillValue": -999,
+          "units": "1",
+          "long_name": "Cloud Mask Granule Level Degradation Quality Flag",
+          "valid_range": [
+            0,
+            63
+          ],
+          "flag_meanings": "Missing_Channel_Degradation Missing_Ancillary_SST_Degradation Complete_IR_Failure",
+          "flag_values": [
+            0,
+            1,
+            63
+          ]
+        }
+      }
+    },
+    "CloudPhase": {
+      "url": "https://noaa-nesdis-n20-pds.s3.amazonaws.com/VIIRS-JRR-CloudPhase/2026/12/30/JRR-CloudPhase_v3r2_j01_s202612300728220_e202612300729465_c202612300749020.nc",
+      "etag": "a1f280fba35092ff2affd22518449871",
+      "last_modified": "Wed, 30 Dec 2026 07:53:26 GMT",
+      "content_range": "bytes 0-262143/8296832",
+      "sha256_of_range": "b49ccec5156946344f9097cc3b6eece9966486e2463f192904236c79e0c71bb2",
+      "fields": {
+        "Latitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_north",
+          "long_name": "Latitude",
+          "valid_range": [
+            -90.0,
+            90.0
+          ]
+        },
+        "Longitude": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "float32",
+          "_FillValue": -999.0,
+          "units": "degrees_east",
+          "long_name": "Longitude",
+          "valid_range": [
+            -180.0,
+            180.0
+          ]
+        },
+        "CloudPhase": {
+          "shape": [
+            768,
+            3200
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Phase",
+          "valid_range": [
+            0,
+            5
+          ],
+          "csv_sample_count": 32,
+          "csv_nonfill_count": 32
+        },
+        "CloudPhaseFlag": {
+          "shape": [
+            768,
+            3200,
+            1
+          ],
+          "type": "int8",
+          "_FillValue": -128,
+          "units": "1",
+          "long_name": "Cloud Phase and Type Quality Flag",
+          "valid_range": [
+            0,
+            1
+          ]
+        },
+        "granule_level_quality_flag": {
+          "shape": [],
+          "type": "int64",
+          "_FillValue": -999,
+          "units": "1",
+          "long_name": "Cloud Phase Granule Level Degradation Quality Flag",
+          "valid_range": [
+            0,
+            63
+          ],
+          "flag_meanings": "Missing_Channel_Degradation Missing_Ancillary_SST_Degradation Complete_IR_Failure"
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,9 @@
 SPEC := doc/ala-archa-rust-spec-v1.0
+ADDENDUM := doc/ala-archa-spec-v1.2-temperature-addendum
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline spec-check lab-prepare lab-test lab-up lab-status lab-down
+.PHONY: check check-offline spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -14,10 +15,20 @@ check:
 check-offline:
 	CARGO_NET_OFFLINE=true unshare -rn sh -c 'ip link set lo up && exec $(MAKE) check'
 
-# Verifies the pristine spec bundle, build output stays outside of it.
+# Verifies both pristine spec bundles, build output stays outside of them.
 spec-check:
 	cd $(SPEC) && sha256sum -c SHA256SUMS --quiet
 	CARGO_TARGET_DIR=$(CURDIR)/target/spec-lab sh $(SPEC)/lab/run.sh
+	cd $(ADDENDUM) && sha256sum -c SHA256SUMS --quiet
+	python3 -B $(ADDENDUM)/tools/check.py
+	CARGO_TARGET_DIR=$(CURDIR)/target/spec-addendum cargo test --quiet --offline --locked \
+		--manifest-path $(ADDENDUM)/rust-reference/Cargo.toml
+	CARGO_TARGET_DIR=$(CURDIR)/target/spec-addendum cargo run --quiet --release --offline --locked \
+		--manifest-path $(ADDENDUM)/rust-reference/Cargo.toml --example replay
+
+# Shows which steps of PLAN.md and STEPS.md can be started.
+plan-status:
+	python3 -B $(ADDENDUM)/tools/status.py PLAN.md --steps STEPS.md --all
 
 # The only lab target that may use the network, to fetch crates.
 lab-prepare:

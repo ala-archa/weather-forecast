@@ -1,0 +1,5 @@
+station,topic,host,hours,first_utc,last_utc
+Adygene,KG/adygene/brndsn/d/ws1/helix,heidi,3130,2026-08-21T14:00:00Z,2026-12-29T23:00:00Z
+Big Ala-Archa,KG/bigalaarcha/sdstd/d/ws/s1000,heidi,2347,2026-09-08T10:00:00Z,2026-12-29T23:00:00Z
+Golubin,KG/golubina/brndsn/d/ws/helix,heidi,1350,2026-08-26T09:00:00Z,2026-10-21T20:00:00Z
+Golubin,KG/golubina/brndsn/d/ws1/helix,heidi,354,2026-12-15T06:00:00Z,2026-12-29T23:00:00Z

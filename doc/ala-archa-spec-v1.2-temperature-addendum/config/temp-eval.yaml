@@ -1,0 +1,17 @@
+# Пример отдельного файла долины и lab. Не вставлять в project.yaml.
+schema_version: 1
+mode: "off"                 # off | shadow
+experiment_id: "temperature-t1"
+station_id: "hut"
+retain_days: 45
+qc_version: "hut-t1"
+history:
+  gap_hours: 96
+  days: 30
+  hour_min_dates: 10
+  month_min_hours: 240
+evaluation:
+  thresholds_c: [0, -10, -15]
+  block_days: 5
+  bootstrap_draws: 2500
+  seed: 3370
