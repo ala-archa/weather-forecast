@@ -166,6 +166,27 @@ impl Catalog {
         }
     }
 
+    /// Geometry of the latest run whose fields the same code has read on this grid.
+    /// Another version of the grid never gives one.
+    pub fn last_geometry(
+        &self,
+        source: &SourceId,
+        grid: &str,
+        parser: &str,
+    ) -> Result<Option<Geometry>, CatalogError> {
+        let id: Option<String> = self
+            .database
+            .query_row(
+                "SELECT geometry FROM fields
+                 WHERE source = ?1 AND grid = ?2 AND parser = ?3
+                 ORDER BY run_s DESC LIMIT 1",
+                [&source.to_string(), grid, parser],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map(|id| self.geometry(parsed(&id)?)).transpose()
+    }
+
     /// Registers fields whose bytes are already stored, all of them or none.
     ///
     /// Other contents under a known key become its next revision. Contents that any

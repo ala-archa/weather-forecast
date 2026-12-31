@@ -90,6 +90,19 @@ impl Geometry {
         &self.nodes
     }
 
+    /// The node with the shortest way along the surface of the Earth.
+    pub fn nearest(&self, lat: f64, lon: f64) -> Option<&SurfaceNode> {
+        let distance = |node: &&SurfaceNode| {
+            let half = |from: f64, to: f64| ((to - from).to_radians() / 2.0).sin().powi(2);
+            let scale = lat.to_radians().cos() * node.lat.to_radians().cos();
+            // Haversine of the angle, it grows together with the angle.
+            half(lat, node.lat) + scale * half(lon, node.lon)
+        };
+        self.nodes
+            .iter()
+            .min_by(|one, other| distance(one).total_cmp(&distance(other)))
+    }
+
     pub fn correction(&self) -> HeightCorrection {
         self.correction
     }
@@ -173,6 +186,27 @@ mod tests {
             let other = raw(nodes).unwrap();
             assert_ne!(other.id(), first.id());
             assert_ne!(other.place(), first.place());
+        }
+    }
+
+    #[test]
+    fn nearest_node_is_that_of_the_shortest_way() {
+        let at = |index, lat, lon| SurfaceNode {
+            index,
+            lat,
+            lon,
+            surface_m: None,
+        };
+        // A degree of longitude is short in the north, and 180 degrees are one meridian.
+        let nodes = vec![
+            at(0, 60.0, 10.0),
+            at(1, 61.2, 8.0),
+            at(2, 0.0, 179.9),
+            at(3, 0.0, 178.0),
+        ];
+        let geometry = raw(nodes).unwrap();
+        for (lat, lon, index) in [(60.0, 8.2, 0), (61.0, 8.0, 1), (0.0, -179.9, 2)] {
+            assert_eq!(geometry.nearest(lat, lon).unwrap().index, index);
         }
     }
 

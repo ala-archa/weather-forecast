@@ -27,6 +27,9 @@ const MAX_VALUES: usize = 8 << 20;
 const DEGREE: i64 = 1_000_000;
 const CIRCLE: i64 = 360 * DEGREE;
 pub const NCEP: u16 = 7;
+pub const DWD: u16 = 78;
+/// Values of an unstructured grid belong to the centres of its cells.
+const CENTRES: u8 = 1;
 
 #[derive(Debug, Error)]
 pub enum GribError {
@@ -59,23 +62,29 @@ pub struct Parameter {
 
 impl Parameter {
     /// Units of the parameters that our sources send.
-    fn unit(self, centre: u16) -> Option<SourceUnit> {
+    fn unit(self, centre: u16, statistic: Statistic) -> Option<SourceUnit> {
         let unit = match (self.discipline, self.category, self.number) {
             // Temperature and dew point.
             (0, 0, 0 | 6) => SourceUnit::Kelvin,
+            // Relative humidity.
+            (0, 1, 1) => SourceUnit::Percent,
             // Specific humidity.
             (0, 1, 0) => SourceUnit::KilogramPerKilogram,
             // Precipitation.
             (0, 1, 8) => SourceUnit::KilogramPerSquareMetre,
+            // Rate of precipitation, its sum is an amount.
+            (0, 1, 52) if statistic == Statistic::Sum => SourceUnit::KilogramPerSquareMetre,
             // Wind to the east, to the north and gust.
             (0, 2, 2 | 3 | 22) => SourceUnit::MetrePerSecond,
             (0, 3, 0) => SourceUnit::Pascal,
-            // Geopotential height and visibility.
-            (0, 3, 5) | (0, 19, 0) => SourceUnit::Metre,
+            // Geopotential height, height of the surface and visibility.
+            (0, 3, 5 | 6) | (0, 19, 0) => SourceUnit::Metre,
             // Clouds.
             (0, 6, 1) => SourceUnit::Percent,
             // CAPE.
             (0, 7, 6) => SourceUnit::JoulePerKilogram,
+            // Latitude and longitude of the nodes.
+            (0, 191, 1 | 2) => SourceUnit::Degree,
             // Its own number for the sunlight that comes down.
             (0, 4, 192) if centre == NCEP => SourceUnit::WattPerSquareMetre,
             _ => return None,
@@ -223,10 +232,69 @@ impl LatLonGrid {
     }
 }
 
+/// Triangles that cover the Earth. Only the messages with the coordinates tell where
+/// they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellGrid {
+    pub cells: u32,
+    /// Code of WMO table 3.2.
+    pub earth_shape: u8,
+    uuid: [u8; 16],
+}
+
+impl CellGrid {
+    /// Name of this version of the grid.
+    pub fn name(&self) -> String {
+        let uuid: String = self.uuid.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{uuid}:{}", self.cells)
+    }
+}
+
+/// How the nodes of a message are described.
+trait Grid: Sized {
+    fn read(section: &Section3) -> Result<Self, GribError>;
+    fn count(&self) -> u64;
+}
+
+impl Grid for LatLonGrid {
+    fn read(section: &Section3) -> Result<Self, GribError> {
+        LatLonGrid::read(section)
+    }
+
+    fn count(&self) -> u64 {
+        u64::from(self.rows) * u64::from(self.cols)
+    }
+}
+
+impl Grid for CellGrid {
+    fn read(section: &Section3) -> Result<Self, GribError> {
+        let payload = &section.payload;
+        let GridDefinitionTemplate::_3_101(template) = &payload.template else {
+            return Err(unsupported("grid", payload.template_num.0));
+        };
+        // Vertices and edges of the triangles have the same UUID.
+        if template.ref_grid_num != CENTRES {
+            return Err(unsupported("place in a cell", template.ref_grid_num));
+        }
+        if payload.num_points == 0 {
+            return Err(GribError::Damaged("the grid is empty"));
+        }
+        Ok(Self {
+            cells: payload.num_points,
+            earth_shape: template.earth_shape.0,
+            uuid: template.uuid,
+        })
+    }
+
+    fn count(&self) -> u64 {
+        self.cells.into()
+    }
+}
+
 /// One field of a model on its whole grid.
 #[derive(Debug)]
-pub struct Field {
-    /// Number of the centre that made it, 7 is NCEP and 98 is ECMWF.
+pub struct Field<G = LatLonGrid> {
+    /// Number of the centre that made it, 7 is NCEP, 78 is DWD and 98 is ECMWF.
     pub centre: u16,
     pub run: UtcSecond,
     pub start: UtcSecond,
@@ -240,14 +308,14 @@ pub struct Field {
     pub level: Level,
     /// Other side of a layer.
     pub level_to: Option<Level>,
-    pub grid: LatLonGrid,
+    pub grid: G,
     /// Largest difference from the values before packing.
     pub packing_error: f64,
     /// A missing value is NaN.
     values: Vec<f32>,
 }
 
-impl Field {
+impl<G> Field<G> {
     /// Value at a place of the grid, `None` when it is missing.
     pub fn value(&self, index: usize) -> Option<f32> {
         self.values
@@ -257,8 +325,17 @@ impl Field {
     }
 }
 
-/// Reads exactly one message, which may hold several fields.
+/// Reads exactly one message on a regular grid, which may hold several fields.
 pub fn read_message(bytes: &[u8]) -> Result<Vec<Field>, GribError> {
+    read_fields(bytes)
+}
+
+/// The same for a message on a grid of triangles.
+pub fn read_cells(bytes: &[u8]) -> Result<Vec<Field<CellGrid>>, GribError> {
+    read_fields(bytes)
+}
+
+fn read_fields<G: Grid>(bytes: &[u8]) -> Result<Vec<Field<G>>, GribError> {
     let header: Option<(&[u8; 16], &[u8])> = bytes.split_first_chunk();
     let Some((header, rest)) = header.filter(|(header, _)| header.starts_with(MAGIC)) else {
         return Err(GribError::Damaged("it does not start with GRIB"));
@@ -323,11 +400,11 @@ fn parse<T: TryFromSlice>(section: &[u8]) -> Result<T, GribError> {
     T::try_from_slice(section, &mut 0).map_err(GribError::Damaged)
 }
 
-fn read_field(
+fn read_field<G: Grid>(
     discipline: u8,
     sections: &[&[u8]; 8],
     values_left: &mut usize,
-) -> Result<Field, GribError> {
+) -> Result<Field<G>, GribError> {
     let [_, identification, _, grid, product, packing, bitmap, data] = *sections;
     let identification = parse::<Section1>(identification)?.payload;
     // 0 is an analysis and 1 the start of a forecast, others are not the time of a run.
@@ -351,8 +428,8 @@ fn read_field(
     let Some(level) = read_level(&product.levels.first_surface)? else {
         return Err(GribError::Damaged("it has no level"));
     };
-    let grid = LatLonGrid::read(&parse(grid)?)?;
-    let count = usize::try_from(u64::from(grid.rows) * u64::from(grid.cols)).ok();
+    let grid = G::read(&parse(grid)?)?;
+    let count = usize::try_from(grid.count()).ok();
     let Some((count, left)) =
         count.and_then(|count| Some((count, values_left.checked_sub(count)?)))
     else {
@@ -369,7 +446,7 @@ fn read_field(
         member: product.member,
         parameter,
         unit: parameter
-            .unit(identification.centre_id.0)
+            .unit(identification.centre_id.0, statistic)
             .ok_or(GribError::UnknownParameter(parameter))?,
         level,
         level_to: read_level(&product.levels.second_surface)?,

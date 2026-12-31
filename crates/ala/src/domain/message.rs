@@ -88,7 +88,7 @@ impl SourceUnit {
             Self::Celsius => "degC",
             Self::Hectopascal => "hPa",
             Self::Millimetre => "mm",
-            Self::Degree => "deg",
+            Self::Degree => "degree",
         }
     }
 }

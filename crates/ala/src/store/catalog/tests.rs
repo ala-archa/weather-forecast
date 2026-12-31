@@ -328,6 +328,35 @@ fn another_surface_or_product_starts_a_new_series() {
 }
 
 #[test]
+fn last_geometry_is_that_of_the_same_grid_and_code() {
+    let root = Root::new("last-geometry");
+    let mut catalog = root.open();
+    let (low, high) = (surface(3205.0), surface(3249.0));
+    let last = |catalog: &Catalog, source: &str, grid: &str, parser: &str| {
+        let source = source.parse().unwrap();
+        catalog.last_geometry(&source, grid, parser).unwrap()
+    };
+    let first = field(&low, "a", "12:00:00");
+    let grid = first.key.grid.clone();
+    assert_eq!(last(&catalog, "icon13", &grid, "grib-1"), None);
+    // The later run comes first.
+    for (geometry, start) in [(&high, "06:00:00"), (&low, "00:00:00")] {
+        let mut one = field(geometry, "a", "12:00:00");
+        one.key.run = second(start);
+        catalog.put_geometry(geometry).unwrap();
+        admit(&mut catalog, &one);
+    }
+    assert_eq!(last(&catalog, "icon13", &grid, "grib-1"), Some(high));
+    for (source, grid, parser) in [
+        ("icon13", "other", "grib-1"),
+        ("icon13", &grid, "grib-2"),
+        ("gfs025", &grid, "grib-1"),
+    ] {
+        assert_eq!(last(&catalog, source, grid, parser), None);
+    }
+}
+
+#[test]
 fn a_corrected_surface_of_the_same_run_replaces_the_former_one() {
     let root = Root::new("surface");
     let mut catalog = root.open();

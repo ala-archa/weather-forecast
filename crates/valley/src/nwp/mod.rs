@@ -5,6 +5,7 @@
 
 mod gfs;
 mod grib;
+pub mod icon;
 mod index;
 mod load;
 pub mod open_meteo;

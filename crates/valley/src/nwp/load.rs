@@ -1,4 +1,5 @@
-//! Loads a run of GFS: from the indexes to the revisions of the catalog.
+//! Loads a run of GFS: from the indexes to the revisions of the catalog. The parts that
+//! do not depend on the format of the provider serve the other sources too.
 
 #[cfg(test)]
 mod tests;
@@ -28,15 +29,15 @@ use crate::download::{Answer, Ask, DownloadError, Downloader, Failed, Part, Prov
 
 /// Version of everything that makes the kept bytes from the received ones.
 const PARSER: &str = "gfs-1";
-const INDEX_MAX_BYTES: u64 = 1_000_000;
-const MESSAGE_MAX_BYTES: u64 = 32_000_000;
+pub(super) const INDEX_MAX_BYTES: u64 = 1_000_000;
+pub(super) const MESSAGE_MAX_BYTES: u64 = 32_000_000;
 /// Limits of the provider.
 const IN_FLIGHT: usize = 4;
 const STARTS_PER_SECOND: u32 = 4;
 /// Every one holds a field of the whole Earth.
-const DECODERS: usize = 3;
+pub(super) const DECODERS: usize = 3;
 /// After so many files in a row without a single field the others are left alone.
-const USELESS_MAX: u32 = 4;
+pub(super) const USELESS_MAX: u32 = 4;
 
 pub type Now = Arc<dyn Fn() -> Option<UtcInstant> + Send + Sync>;
 
@@ -69,7 +70,7 @@ pub enum LoadError {
 
 /// Why there is no field.
 #[derive(Debug, Error)]
-enum FieldError {
+pub(super) enum FieldError {
     #[error(transparent)]
     Stop(#[from] LoadError),
     /// The file is not the one that was there a moment ago.
@@ -133,15 +134,15 @@ pub struct Failure {
     pub reason: String,
 }
 
-struct Keeper {
+pub(super) struct Keeper {
     store: SnapshotStore,
-    catalog: Catalog,
+    pub(super) catalog: Catalog,
 }
 
 /// Received and checked, but not kept yet.
-struct Taken {
-    record: FieldRecord,
-    contents: Vec<u8>,
+pub(super) struct Taken {
+    pub(super) record: FieldRecord,
+    pub(super) contents: Vec<u8>,
 }
 
 /// With the digest of its bytes and the time when it came.
@@ -181,13 +182,13 @@ struct Progress {
 }
 
 pub struct Loader {
-    downloader: Downloader,
-    provider: Provider,
-    host: Url,
-    last_lead_h: u32,
-    source: SourceId,
-    keeper: Mutex<Keeper>,
-    decoders: Semaphore,
+    pub(super) downloader: Downloader,
+    pub(super) provider: Provider,
+    pub(super) host: Url,
+    pub(super) last_lead_h: u32,
+    pub(super) source: SourceId,
+    pub(super) keeper: Mutex<Keeper>,
+    pub(super) decoders: Semaphore,
     now: Now,
     last: Mutex<Option<UtcInstant>>,
 }
@@ -640,7 +641,10 @@ impl Loader {
     }
 
     /// Keeps the bytes first, the catalog may refer only to what is there.
-    async fn keep(self: &Arc<Self>, taken: Vec<Taken>) -> Result<(usize, usize), LoadError> {
+    pub(super) async fn keep(
+        self: &Arc<Self>,
+        taken: Vec<Taken>,
+    ) -> Result<(usize, usize), LoadError> {
         let loader = Arc::clone(self);
         spawn_blocking(move || {
             let mut keeper = lock(&loader.keeper);
@@ -665,7 +669,7 @@ impl Loader {
     }
 
     /// Never goes back, small corrections of the clock must not reorder the arrival.
-    fn now(&self) -> Result<UtcInstant, LoadError> {
+    pub(super) fn now(&self) -> Result<UtcInstant, LoadError> {
         let now = (self.now)().ok_or(LoadError::Clock)?;
         let mut last = lock(&self.last);
         let now = last.map_or(now, |last| last.max(now));
@@ -691,7 +695,7 @@ fn find(
 }
 
 /// Tells a failure of one object from that of the whole provider.
-fn judged(url: &Url, failed: Failed) -> FieldError {
+pub(super) fn judged(url: &Url, failed: Failed) -> FieldError {
     match failed.error {
         DownloadError::Changed | DownloadError::Missing => {
             FieldError::Changed(failed.error.to_string())
@@ -742,7 +746,7 @@ fn cut(
     })
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic of a thread ends the load, the data of the others stay whole.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

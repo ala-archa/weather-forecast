@@ -89,7 +89,8 @@ fn usage() -> ExitCode {
     eprintln!("       valley check-config <project.yaml> <valley.yaml>");
     eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
     eprintln!(
-        "       valley fetch <project.yaml> <valley.yaml> gfs025|ifs_o1280 <start of the run>"
+        "       valley fetch <project.yaml> <valley.yaml> gfs025|ifs_o1280|icon13 \
+         <start of the run>"
     );
     eprintln!(
         "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
