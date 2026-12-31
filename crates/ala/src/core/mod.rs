@@ -5,6 +5,7 @@
 
 mod blend;
 mod chances;
+mod choice;
 mod cold;
 mod cold_rain;
 mod column;
@@ -33,6 +34,9 @@ mod withheld;
 pub use self::blend::{Absent, Blend, Voice};
 pub use self::chances::{Chances, Votes};
 pub(crate) use self::chances::{is_cold, is_wind};
+pub use self::choice::{
+    Review, SimpleScores, choose_by_score, choose_date, is_refused, review, saved_outings,
+};
 pub use self::cold::{COLD_C, ColdCase, Risk, Spell, cold_risk, cold_spells};
 pub use self::cold_rain::ColdRain;
 pub(crate) use self::cold_rain::is_freezing;

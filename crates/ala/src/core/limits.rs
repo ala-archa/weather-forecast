@@ -13,6 +13,11 @@ pub(super) fn reaches(value: f64, limit: f64) -> bool {
     value >= limit - ROUNDING
 }
 
+/// Equal values do not count.
+pub(super) fn exceeds(value: f64, limit: f64) -> bool {
+    value > limit + ROUNDING
+}
+
 /// Whether a share is a signal. The limit itself is one.
 pub fn is_signal(share: f64, cut: f64) -> Option<bool> {
     are_shares(&[share, cut]).then(|| reaches(share, cut))
