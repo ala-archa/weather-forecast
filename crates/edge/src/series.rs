@@ -26,7 +26,7 @@ pub struct Series {
     pub terrain: Static,
     hours: usize,
     /// Ordered by field, by column and by hour.
-    rows: Vec<Vec<u8>>,
+    rows: Vec<Box<[u8]>>,
 }
 
 impl Series {
@@ -62,7 +62,8 @@ impl Series {
                 let Ok(packed) = zstd::bulk::compress(block, LEVEL) else {
                     return Ok(None);
                 };
-                rows.push(packed);
+                // It has room for the worst case, many times more than it holds.
+                rows.push(packed.into_boxed_slice());
             }
         }
         Ok(Some(Self {
@@ -88,7 +89,7 @@ impl Series {
     }
 
     fn bytes(&self) -> usize {
-        self.terrain.as_bytes().len() + self.rows.iter().map(Vec::len).sum::<usize>()
+        self.terrain.as_bytes().len() + self.rows.iter().map(|row| row.len()).sum::<usize>()
     }
 }
 
