@@ -57,6 +57,7 @@ run offline make check-offline &
 run clean env CARGO_TARGET_DIR="$out/t-clean" make -C "$out/clean" check &
 run spec make spec-check &
 run geo make geo-check &
+run trial python3 -B tools/trial/test_report.py &
 run page env CARGO_TARGET_DIR="$out/t-page" make check-page CHROME="${CHROME:-chromium}" &
 [ $# = 0 ] || run breakages python3 -B tools/breakages.py "$1" &
 wait

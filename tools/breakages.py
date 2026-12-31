@@ -39,6 +39,8 @@ def judge(result):
     """Tells whether the tests have noticed the breakage and which of them."""
     code, text = result
     failed = re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
+    # The same of unittest in Python. Its ERROR may only mean that nothing could be run.
+    failed += re.findall(r"^FAIL: (test_\w+) \(", text, re.M)
     if failed:
         return True, ", ".join(sorted({name.split("::")[-1] for name in failed}))
     if code is None:
@@ -46,7 +48,7 @@ def judge(result):
         return False, "RAN OUT OF TIME"
     if code == 0:
         return False, "NOT NOTICED"
-    errors = re.findall(r"^error.*", text, re.M) or text.splitlines()[-1:]
+    errors = re.findall(r"^(?:error|ERROR: |\w*Error: ).*", text, re.M) or text.splitlines()[-1:]
     return False, "DOES NOT BUILD: " + "; ".join(errors[:2])
 
 
