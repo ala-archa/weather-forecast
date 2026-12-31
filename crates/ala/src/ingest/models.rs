@@ -7,6 +7,7 @@ use thiserror::Error;
 
 use super::ensembles::ENSEMBLE_FIELDS;
 use super::profile::{ColumnFields, GFS_COLUMN, IFS_COLUMN};
+use super::thermometer::Thermometer;
 use super::{DecodeError, Excerpt};
 use crate::core::{
     Ensembles, Humidity, Inputs, LevelSeries, ModelRun, Node, Series, Spot, Thresholds, Total,
@@ -21,24 +22,25 @@ use crate::store::{Available, Catalog, CatalogError, SnapshotStore, StoreError};
 
 const HOUR_S: i64 = 3600;
 /// Between the later leads of the sources, their periods are not longer.
-const LONG_STEP_H: u32 = 3;
+pub(super) const LONG_STEP_H: u32 = 3;
 pub(super) const QUARTER: Layout = Layout::Regular { step_deg: 0.25 };
 
 pub(super) const GROUND: Level = Level::Surface;
 pub(super) const AT_2_M: Level = Level::AboveGroundM(2);
 pub(super) const AT_10_M: Level = Level::AboveGroundM(10);
 
-/// Leads that a source has: every hour up to the first one, then every third.
+/// Leads that a source has: every hour up to the first one, then with a longer step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Leads {
     pub hourly_to_h: u32,
+    pub step_h: u32,
     pub last_h: u32,
 }
 
 impl Leads {
     pub fn all(self) -> impl Iterator<Item = u32> {
         (0..=self.last_h)
-            .filter(move |lead| *lead <= self.hourly_to_h || lead.is_multiple_of(LONG_STEP_H))
+            .filter(move |lead| *lead <= self.hourly_to_h || lead.is_multiple_of(self.step_h))
     }
 }
 
@@ -123,6 +125,7 @@ pub static MODELS: [ModelFields; 4] = [
         layout: QUARTER,
         leads: Leads {
             hourly_to_h: 96,
+            step_h: LONG_STEP_H,
             last_h: 96,
         },
         temperature: "TMP",
@@ -143,6 +146,7 @@ pub static MODELS: [ModelFields; 4] = [
         layout: Layout::Scattered { step_m: 13_000.0 },
         leads: Leads {
             hourly_to_h: 78,
+            step_h: LONG_STEP_H,
             last_h: 96,
         },
         temperature: "T_2M",
@@ -159,6 +163,7 @@ pub static MODELS: [ModelFields; 4] = [
         layout: Layout::Scattered { step_m: 9_000.0 },
         leads: Leads {
             hourly_to_h: 90,
+            step_h: LONG_STEP_H,
             last_h: 90,
         },
         temperature: "temperature_2m",
@@ -175,6 +180,7 @@ pub static MODELS: [ModelFields; 4] = [
         layout: QUARTER,
         leads: Leads {
             hourly_to_h: 0,
+            step_h: LONG_STEP_H,
             last_h: 96,
         },
         temperature: "2t",
@@ -194,6 +200,7 @@ pub static MODELS: [ModelFields; 4] = [
 
 const LEVEL_LEADS: Leads = Leads {
     hourly_to_h: 0,
+    step_h: LONG_STEP_H,
     last_h: 96,
 };
 
@@ -207,6 +214,17 @@ pub struct Wanted {
 }
 
 impl ModelFields {
+    /// What is needed for the temperature of this source alone.
+    pub fn thermometer(&self) -> Thermometer {
+        Thermometer {
+            source: self.source,
+            layout: self.layout,
+            leads: self.leads,
+            temperature: self.temperature,
+            column: self.levels.as_ref().map(|one| (one.column, LEVEL_LEADS)),
+        }
+    }
+
     /// Momentary fields.
     pub fn moments(&self) -> Vec<Wanted> {
         let wanted = |variable, level, quantity| Wanted {
@@ -268,7 +286,7 @@ impl ModelFields {
         moments.push(self.gust());
         Needed {
             moments,
-            water: self.water(),
+            water: Some(self.water()),
             maximum: Some(self.gust()),
         }
     }
@@ -297,7 +315,6 @@ pub enum ReadModelsError {
 /// Where the values of one run have come from. The order is that of the inputs.
 #[derive(Debug, Clone)]
 pub struct RunOrigin {
-    pub family: Family,
     pub start: UtcSecond,
     pub series: FieldSeries,
     pub geometry: Arc<Geometry>,
@@ -353,9 +370,7 @@ pub fn read_models(
             continue;
         };
         let fields = catalog.known_at(cutoff, &source, (oldest, cutoff.start()))?;
-        // Members belong to the scenarios, and values of a fixed age only to the evaluation.
-        let is_own = |key: &FieldKey| key.member.is_none() && key.access != Access::PreviousRunsApi;
-        for fields in by_run(fields, is_own) {
+        for fields in by_run(fields, is_deterministic) {
             let Some(first) = fields.first() else {
                 continue;
             };
@@ -367,8 +382,8 @@ pub fn read_models(
                     continue;
                 }
             };
-            let origin = origin(family, &fields, &meshes.geometries[mesh])?;
-            found.push((model, mesh, origin, fields));
+            let origin = origin(&fields, &meshes.geometries[mesh])?;
+            found.push(((model, family), mesh, origin, fields));
         }
     }
 
@@ -376,7 +391,7 @@ pub fn read_models(
         &meshes.meshes,
         &found.iter().map(|one| one.1).collect::<Vec<_>>(),
         places,
-        |run| found[run].0.levels.is_some(),
+        |run| found[run].0.0.levels.is_some(),
     );
     // Hours before the forecast may belong to the periods that go on in it.
     let from = cutoff
@@ -384,7 +399,7 @@ pub fn read_models(
         .checked_add(-i64::from(LONG_STEP_H) * HOUR_S)?;
     let mut runs = Vec::with_capacity(found.len());
     let mut origins = Vec::with_capacity(found.len());
-    for ((model, mesh, mut origin, fields), needed) in found.into_iter().zip(nodes) {
+    for (((model, family), mesh, mut origin, fields), needed) in found.into_iter().zip(nodes) {
         let mut reader = Reader::default();
         let needed_fields = model.needed();
         for one in &fields {
@@ -392,7 +407,7 @@ pub fn read_models(
         }
         origin.unreadable = reader.unreadable;
         let count = meshes.meshes[mesh].nodes().len();
-        runs.push(reader.run(model, &origin, (mesh, count), &needed)?);
+        runs.push(reader.run((model, family), &origin, (mesh, count), &needed)?);
         origins.push(origin);
     }
     let end = cutoff.checked_add(hours.into())?.start();
@@ -464,14 +479,12 @@ impl Meshes {
 }
 
 pub(super) fn origin(
-    family: Family,
     fields: &[Available],
     geometry: &Arc<Geometry>,
 ) -> Result<RunOrigin, ReadModelsError> {
     let first = fields.first().ok_or(ReadModelsError::NoFields)?;
     let ready = fields.iter().map(|one| one.ready_at);
     Ok(RunOrigin {
-        family,
         start: first.record.key.run,
         series: first.record.series(),
         geometry: Arc::clone(geometry),
@@ -480,6 +493,11 @@ pub(super) fn origin(
         ready_at: ready.fold(first.ready_at, Ord::max),
         unreadable: 0,
     })
+}
+
+/// Members belong to the scenarios, and values of a fixed age only to the evaluation.
+pub(super) fn is_deterministic(key: &FieldKey) -> bool {
+    key.member.is_none() && key.access != Access::PreviousRunsApi
 }
 
 /// Splits the fields of a source into its runs, the latest first. After a change of the
@@ -591,7 +609,7 @@ fn needed_nodes(
 pub(super) struct Needed {
     pub moments: Vec<Wanted>,
     /// Sums.
-    pub water: Wanted,
+    pub water: Option<Wanted>,
     pub maximum: Option<Wanted>,
 }
 
@@ -656,7 +674,7 @@ impl Reader {
         let is_it = |one: &Wanted| one.variable == key.variable && one.level == key.level;
         let wanted = match key.timing {
             Timing::Instant(_) => needed.moments.iter().copied().find(is_it),
-            Timing::Over(_, Statistic::Sum) => Some(needed.water).filter(is_it),
+            Timing::Over(_, Statistic::Sum) => needed.water.filter(is_it),
             Timing::Over(_, Statistic::Max) => needed.maximum.filter(is_it),
             Timing::Over(..) => None,
         };
@@ -705,7 +723,7 @@ impl Reader {
 
     fn run(
         &self,
-        model: &ModelFields,
+        (model, family): (&ModelFields, Family),
         origin: &RunOrigin,
         (mesh, count): (usize, usize),
         needed: &BTreeSet<usize>,
@@ -722,7 +740,7 @@ impl Reader {
             })?
         };
         Ok(ModelRun {
-            family: origin.family,
+            family,
             start: origin.start,
             has_levels: model.levels.is_some(),
             mesh,

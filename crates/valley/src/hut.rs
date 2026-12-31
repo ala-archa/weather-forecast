@@ -5,7 +5,7 @@ use std::error::Error;
 
 use serde::Serialize;
 
-use ala::config::{Algorithm, Loaded, ValleySettings};
+use ala::config::{Algorithm, Loaded, Station, ValleySettings};
 use ala::core::{
     Absent, Blend, GustKind, Line, PointHour, PointScenarios, Scenarios, Spot, Thresholds, Voice,
 };
@@ -34,7 +34,7 @@ struct Details {
 }
 
 #[derive(Serialize)]
-struct RunDetails {
+pub struct RunDetails {
     source: String,
     run: String,
     access: ala::domain::Access,
@@ -159,12 +159,7 @@ pub fn freeze(
 ) -> Result<Option<usize>, Box<dyn Error>> {
     let (station, forecast) = (&config.project.station, &config.project.forecast);
     let mut log = ForecastLog::open(&config.node.root)?;
-    let key = ForecastKey {
-        cutoff,
-        site: station.id.clone(),
-        site_version: ControlPoint::hut(station.location(), station.elevation_m).version(),
-        variant: Algorithm::Baseline1.id().to_owned(),
-    };
+    let key = key(station, cutoff, Algorithm::Baseline1.id().to_owned());
     if log.has(&key)? {
         return Ok(None);
     }
@@ -220,6 +215,53 @@ pub fn freeze(
     }
 }
 
+/// Of one forecast for the hut, the variant names the way of the calculation.
+pub fn key(station: &Station, cutoff: UtcHour, variant: String) -> ForecastKey {
+    ForecastKey {
+        cutoff,
+        site: station.id.clone(),
+        site_version: ControlPoint::hut(station.location(), station.elevation_m).version(),
+        variant,
+    }
+}
+
+impl RunDetails {
+    /// The nodes that stand for the place are given by their positions with the weights.
+    pub fn new(
+        origin: &RunOrigin,
+        fit: Option<Fit>,
+        nodes: impl Iterator<Item = (usize, f64)>,
+    ) -> Self {
+        let nodes = nodes.filter_map(|(position, weight)| {
+            let node = origin.geometry.nodes().get(position)?;
+            Some(NodeDetails {
+                index: node.index,
+                lat: node.lat,
+                lon: node.lon,
+                surface_m: node.surface_m,
+                weight,
+            })
+        });
+        Self {
+            source: origin.series.source.to_string(),
+            run: origin.start.to_string(),
+            access: origin.series.access,
+            grid: origin.series.grid.clone(),
+            geometry: origin.series.geometry.to_string(),
+            revisions_sha256: origin.revisions.to_string(),
+            fields: origin.fields,
+            unreadable: origin.unreadable,
+            ready_at: origin.ready_at.to_string(),
+            fit: fit.map(|fit| match fit {
+                Fit::Bilinear => "bilinear",
+                Fit::Triangle => "triangle",
+                Fit::Nearest => "nearest",
+            }),
+            nodes: nodes.collect(),
+        }
+    }
+}
+
 fn run_details(models: &Models, spot: &Spot) -> Vec<RunDetails> {
     let runs = models.inputs.runs().iter().map(|run| run.mesh);
     origin_details(runs, &models.origins, spot)
@@ -235,36 +277,10 @@ fn origin_details(
     origins: &[RunOrigin],
     spot: &Spot,
 ) -> Vec<RunDetails> {
-    let of_run = |(mesh, origin): (usize, &RunOrigin)| {
+    let of_run = |(mesh, origin)| {
         let stencil = spot.stencil(mesh);
         let nodes = stencil.iter().flat_map(|stencil| stencil.nodes());
-        let nodes = nodes.filter_map(|(position, weight)| {
-            let node = origin.geometry.nodes().get(position)?;
-            Some(NodeDetails {
-                index: node.index,
-                lat: node.lat,
-                lon: node.lon,
-                surface_m: node.surface_m,
-                weight,
-            })
-        });
-        RunDetails {
-            source: origin.series.source.to_string(),
-            run: origin.start.to_string(),
-            access: origin.series.access,
-            grid: origin.series.grid.clone(),
-            geometry: origin.series.geometry.to_string(),
-            revisions_sha256: origin.revisions.to_string(),
-            fields: origin.fields,
-            unreadable: origin.unreadable,
-            ready_at: origin.ready_at.to_string(),
-            fit: stencil.map(|stencil| match stencil.fit {
-                Fit::Bilinear => "bilinear",
-                Fit::Triangle => "triangle",
-                Fit::Nearest => "nearest",
-            }),
-            nodes: nodes.collect(),
-        }
+        RunDetails::new(origin, stencil.map(|one| one.fit), nodes)
     };
     meshes.zip(origins).map(of_run).collect()
 }

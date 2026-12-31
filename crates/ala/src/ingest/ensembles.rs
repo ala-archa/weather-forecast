@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::IFS_COLUMN;
 use super::models::{
-    AT_2_M, AT_10_M, GROUND, Leads, Meshes, Needed, QUARTER, Quantity, ReadModelsError, Reader,
-    RunOrigin, Wanted, by_run, origin, schedule,
+    AT_2_M, AT_10_M, GROUND, LONG_STEP_H, Leads, Meshes, Needed, QUARTER, Quantity,
+    ReadModelsError, Reader, RunOrigin, Wanted, by_run, origin, schedule,
 };
 use crate::core::{EnsembleRun, Member, Series, Total};
 use crate::domain::{
@@ -18,6 +18,7 @@ use crate::store::{Available, Catalog, SnapshotStore};
 
 const LEADS: Leads = Leads {
     hourly_to_h: 0,
+    step_h: LONG_STEP_H,
     last_h: 96,
 };
 
@@ -73,7 +74,7 @@ impl EnsembleFields {
                 wanted(self.wind[0], AT_10_M, Quantity::Speed),
                 wanted(self.wind[1], AT_10_M, Quantity::Speed),
             ],
-            water: wanted(self.water, GROUND, Quantity::Water),
+            water: Some(wanted(self.water, GROUND, Quantity::Water)),
             maximum: self.gust.map(|name| wanted(name, AT_10_M, Quantity::Speed)),
         }
     }
@@ -85,7 +86,7 @@ impl EnsembleFields {
             water,
             maximum,
         } = self.needed();
-        moments.push(water);
+        moments.extend(water);
         moments.extend(maximum);
         moments
     }
@@ -142,7 +143,7 @@ impl EnsembleFields {
                 };
                 fields.extend(controls.iter().filter(is_same).cloned());
             }
-            let mut origin = origin(self.ensemble.family(), &fields, &meshes.geometries[mesh])?;
+            let mut origin = origin(&fields, &meshes.geometries[mesh])?;
             let count = meshes.meshes[mesh].nodes().len();
             let needed: BTreeSet<usize> = places
                 .iter()

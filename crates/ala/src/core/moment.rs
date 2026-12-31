@@ -81,7 +81,12 @@ impl Series {
     }
 
     pub fn at(&self, time: UtcSecond) -> Option<f64> {
-        value_at(&(), time, &self.schedule, &self.moments).map(|found| found.value)
+        self.found(time).map(|found| found.value)
+    }
+
+    /// Value together with the moments that it comes from.
+    pub fn found(&self, time: UtcSecond) -> Option<Interpolated> {
+        value_at(&(), time, &self.schedule, &self.moments)
     }
 }
 

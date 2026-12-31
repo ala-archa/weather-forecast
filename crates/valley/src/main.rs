@@ -1,5 +1,6 @@
 //! Valley server: ingest, forecast and delivery.
 
+mod candidates;
 mod courier;
 mod demo_inputs;
 mod diary;
@@ -157,9 +158,14 @@ impl<'a> Experiments<'a> {
         Some(found)
     }
 
-    fn report(&self) {
+    /// Reports the states. Returns the name of the temperature evaluation if it is on.
+    fn report(&self) -> Option<String> {
+        let mut temperature = None;
         if let Some(file) = self.temperature {
             let state = load_temp_eval(file).map(|one| (one.mode, one.experiment_id));
+            if let Ok((EvalMode::Shadow, name)) = &state {
+                temperature = Some(name.clone());
+            }
             report_experiment("temperature evaluation", state);
         }
         if let Some(file) = self.window {
@@ -169,6 +175,7 @@ impl<'a> Experiments<'a> {
             });
             report_experiment("window evaluation", state);
         }
+        temperature
     }
 }
 
@@ -187,8 +194,8 @@ fn run(
 ) -> ExitCode {
     // A node never finishes by itself, only an error ends it.
     let Err(error) = config.map_err(Into::into).and_then(|config| {
-        experiments.report();
-        serve(&config)
+        let temperature = experiments.report();
+        serve(&config, temperature)
     });
     eprintln!("valley: {error}");
     ExitCode::FAILURE
@@ -242,7 +249,10 @@ fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn 
 }
 
 /// Closes every hour with a snapshot of its inputs.
-fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> {
+fn serve(
+    config: &Loaded<ValleySettings>,
+    temperature: Option<String>,
+) -> Result<Infallible, Box<dyn Error>> {
     let node = Node::start("valley", config)?;
     let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;
@@ -294,6 +304,11 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
         open_archive()?,
         Diary::open(&config.node.root),
     )?;
+    let mut candidates = temperature.and_then(|experiment| {
+        let started = candidates::start(config, experiment);
+        let report = |error| log("valley", format_args!("no candidates: {error}"));
+        started.map_err(report).ok()
+    });
     let mut inputs = config
         .lab
         .as_ref()
@@ -341,6 +356,13 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
                     "valley",
                     format_args!("no forecast of the hut for {cutoff}: {error}"),
                 ),
+            }
+            // After the forecast, so that they never delay it.
+            if let Some(queue) = &candidates
+                && queue.send((cutoff, snapshot)).is_err()
+            {
+                log("valley", "the calculation of the candidates has stopped");
+                candidates = None;
             }
         }
         Ok(())

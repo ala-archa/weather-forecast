@@ -6,14 +6,18 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
 
-use ala::core::{Absent, GustKind, PointHour, PointScenarios, Thresholds};
+use ala::core::{
+    Absent, Grid, GustKind, PointHour, PointScenarios, Thresholds, Told, Unshifted, Untold, told,
+};
 use ala::domain::{
     Access, Ensemble, Family, FieldKey, FieldRecord, Flags, Geometry, HeightCorrection, Interval,
     Level, Mode, Origin, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour,
     UtcInstant, UtcSecond,
 };
 use ala::geo::LonLat;
-use ala::ingest::{Choice, Excerpt, Models, read_models};
+use ala::ingest::{
+    AIFS, Choice, Excerpt, Models, SourceRuns, Thermometer, read_models, read_source,
+};
 use ala::store::{Catalog, SnapshotStore};
 
 const HUT: LonLat = LonLat {
@@ -617,4 +621,78 @@ fn sums_of_gefs_may_decrease_by_their_double_rounding() {
     let damaged = lowest(-0.03);
     assert_eq!(damaged.value, None);
     assert!(damaged.voices[0].is_err());
+}
+
+fn aifs(stand: &Stand, run: i64, valid: i64, celsius: f64) {
+    let field = ("2t", AT_2_M, SourceUnit::Kelvin, celsius + 273.15);
+    stand.put(
+        "aifs025",
+        run,
+        Timing::Instant(hour(valid)),
+        field,
+        "05:00:00",
+    );
+}
+
+impl Stand {
+    fn source(&self, source: &Thermometer, number: i64) -> SourceRuns {
+        let mut catalog = Catalog::open(&self.dir, Mode::Shadow).unwrap();
+        self.admit(&mut catalog);
+        catalog.close(cutoff(number)).unwrap();
+        read_source(&catalog, &self.store(), source, 24, cutoff(number), HUT).unwrap()
+    }
+}
+
+fn source_at(read: &SourceRuns, valid: i64) -> Result<Told, Untold> {
+    let [_, _, found, ..] = told(&read.runs, Grid::Native, (hour(valid), GROUND));
+    found
+}
+
+#[test]
+fn t07_learned_model_stays_between_its_own_supports() {
+    let stand = Stand::new("aifs-supports");
+    for (valid, celsius) in [(6, -2.0), (12, 4.0), (18, 10.0)] {
+        aifs(&stand, 0, valid, celsius);
+    }
+    let read = stand.source(&AIFS, 8);
+    let found = source_at(&read, 9).unwrap();
+    close(Some(found.temperature), 1.0);
+    assert_eq!(found.supports, [hour(6), hour(12)]);
+    let at_support = source_at(&read, 12).unwrap();
+    assert_eq!(at_support.supports, [hour(12); 2]);
+    let missing = Err(Untold::Unshifted(Unshifted::NoTemperature));
+    assert_eq!(source_at(&read, 19), missing);
+
+    // Neither a later support nor that of another run takes the place of the absent one.
+    let stand = Stand::new("aifs-gap");
+    for (run, valid) in [(0, 6), (0, 18), (-6, 12)] {
+        aifs(&stand, run, valid, -2.0);
+    }
+    let read = stand.source(&AIFS, 8);
+    assert_eq!(read.runs.len(), 2);
+    assert_eq!(source_at(&read, 9), missing);
+    // The run that has the hour itself still serves it.
+    assert_eq!(source_at(&read, 12).unwrap().run, 1);
+}
+
+#[test]
+fn t10_learned_model_does_not_touch_the_forecast() {
+    let without = Stand::new("aifs-absent");
+    without.gfs(0, -6.0, "05:00:00");
+    let before = without.read(6);
+    // Without it there is only a gap of its own.
+    let own = without.source(&AIFS, 6);
+    assert_eq!(source_at(&own, 6), Err(Untold::NoRun));
+    let with = Stand::new("aifs-present");
+    with.gfs(0, -6.0, "05:00:00");
+    for valid in [6, 12] {
+        aifs(&with, 0, valid, 3.0);
+    }
+    let after = with.read(6);
+    assert_eq!(after.origins.len(), before.origins.len());
+    for number in 0..6 {
+        assert_eq!(point(&after, number), point(&before, number));
+    }
+    let own = source_at(&with.source(&AIFS, 6), 6).unwrap();
+    close(Some(own.temperature), 3.0);
 }

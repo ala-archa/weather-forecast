@@ -445,7 +445,7 @@ fn date_and_hour(run: UtcSecond) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use ala::domain::Family;
-    use ala::ingest::{ENSEMBLE_FIELDS, MODELS};
+    use ala::ingest::{AIFS, ENSEMBLE_FIELDS, MODELS, Wanted};
 
     use super::*;
 
@@ -458,16 +458,7 @@ mod tests {
                 Members::None => 0,
             };
             assert_eq!(one.ensemble.members(), members + 1);
-            for field in one.fields() {
-                let is_it =
-                    |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
-                let own = product.variables.iter().find(is_it);
-                let own = own.unwrap_or_else(|| panic!("{field:?}"));
-                assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
-                let files = (1..=LAST_LEAD_H).filter(|lead| lead.is_multiple_of(product.step_h));
-                let loaded: Vec<_> = files.filter(|lead| !own.wanted(*lead).is_empty()).collect();
-                assert_eq!(field.leads.all().skip(1).collect::<Vec<_>>(), loaded);
-            }
+            check(product, &one.fields());
         }
     }
 
@@ -483,17 +474,21 @@ mod tests {
             };
             let mut fields = model.moments();
             fields.extend([model.water(), model.gust()]);
-            for field in fields {
-                let is_it =
-                    |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
-                let own = product.variables.iter().find(is_it);
-                let own = own.unwrap_or_else(|| panic!("{field:?}"));
-                assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
-                let files = (1..=LAST_LEAD_H).filter(|lead| lead.is_multiple_of(product.step_h));
-                let loaded: Vec<_> = files.filter(|lead| !own.wanted(*lead).is_empty()).collect();
-                let read: Vec<_> = field.leads.all().skip(1).collect();
-                assert_eq!(read, loaded, "{field:?}");
-            }
+            check(product, &fields);
+        }
+        check(product(AIFS.source).unwrap(), &AIFS.fields());
+    }
+
+    fn check(product: &Product, fields: &[Wanted]) {
+        for field in fields {
+            let is_it = |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
+            let own = product.variables.iter().find(is_it);
+            let own = own.unwrap_or_else(|| panic!("{field:?}"));
+            assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
+            let files = (1..=LAST_LEAD_H).filter(|lead| lead.is_multiple_of(product.step_h));
+            let loaded: Vec<_> = files.filter(|lead| !own.wanted(*lead).is_empty()).collect();
+            let read: Vec<_> = field.leads.all().skip(1).collect();
+            assert_eq!(read, loaded, "{field:?}");
         }
     }
 }

@@ -458,6 +458,7 @@ fn experiments_do_not_depend_on_each_other() {
         ),
     ];
     let mut seq = 0;
+    let mut is_evaluated = false;
     for (temperature, its_state, window, state) in states {
         fs::write(stand.dir.join("config/temp-eval.yaml"), temperature).unwrap();
         fs::write(stand.dir.join("config/window-eval.yaml"), window).unwrap();
@@ -473,6 +474,17 @@ fn experiments_do_not_depend_on_each_other() {
             let (_, report) = log.rsplit_once(&format!("{name} evaluation ")).unwrap();
             assert!(report.starts_with(state), "{seq}: {name} {report}");
         }
+        // Only the evaluation in shadow calculates anything.
+        let candidates = || {
+            stand
+                .log("valley")
+                .contains("valley: candidates of the temperature for ")
+        };
+        is_evaluated |= its_state == on;
+        if is_evaluated {
+            wait_until("candidates", candidates);
+        }
+        assert_eq!(candidates(), is_evaluated);
         let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
         let after = (stand.fetch(&point)["series"].clone(), stand.snapshots());
         assert_eq!(before.get_or_insert_with(|| after.clone()), &after);

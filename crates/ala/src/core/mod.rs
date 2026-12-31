@@ -14,6 +14,7 @@ mod profile;
 mod scenarios;
 mod shift;
 mod snow;
+mod source;
 mod wind;
 mod window;
 
@@ -37,6 +38,9 @@ pub use self::scenarios::{
 };
 pub use self::shift::{ModelAir, Shift, Shifted, Unshifted, shifted};
 pub use self::snow::{Crossing, phase};
+pub use self::source::{
+    Footprint, Grid, NodePart, SourceColumn, SourceNode, SourceRun, Told, Untold, told,
+};
 pub use self::wind::{Gust, GustKind, chill, published_gust};
 pub use self::window::{
     Loss, MEMBERS, Outing, Run, Sample, Samples, Window, comparable, fixed_run, latest_run,
