@@ -26,10 +26,16 @@ IN_TIME = timedelta(seconds=480)
 GAP = timedelta(seconds=150)
 MEMORY_KIB = 512 * 1024
 SERVICES = "ala-edge.service", "ala-map.service"
-COLUMNS = {
+HUT_COLUMNS = {
     "utc", "boot", "synced", "state", "seq", "edge_rss_kib", "edge_peak_kib", "map_rss_kib",
     "map_peak_kib", "available_kib", "load_5", "free_kib", "state_kib", "throttled",
 }
+
+VALLEY_COLUMNS = {
+    "utc", "boot", "restarts", "memory_kib", "peak_kib", "anon_kib", "available_kib", "load_5",
+    "free_kib", "state_kib",
+}
+UNNAMED = "сборка не названа"
 
 # Lines of normal work. Everything else is shown as trouble, known or not.
 NORMAL = re.compile(
@@ -40,7 +46,7 @@ NORMAL = re.compile(
     r"|map: (release \d+ is ready for fast answers|answers normally again)"
     r"|journal: (continues as|new period|observations are kept again)"
     r"|station: (the first measurements are recorded|answers again)"
-    r"|valley: (cutoff \S+ closed|forecast of the hut for|candidates of the temperature for"
+    r"|valley: (version \S+, sources|cutoff \S+ closed|forecast of the hut for|candidates of the temperature for"
     r"|outings after \S+: |(temperature|window) evaluation is (off$|in shadow))"
     r"|forecast: (release \d+ from|the release from \S+ is already there)"
     r"|courier: (release \d+ is delivered|the node answers again|observations come again"
@@ -110,15 +116,15 @@ class Collections:
         what = "последняя строка оборвана" if number == total else f"строка {number} не читается"
         self.damage.append(f"{path}: {what}")
 
-    def watch(self):
+    def watch(self, name, columns):
         """Rows of the last file, in their order."""
-        text = self.text(self.last, "hut/watch.csv")
+        text = self.text(self.last, name)
         if text is None:
             return []
         rows = list(csv.reader(io.StringIO(text)))
         head, found = rows[0], []
-        if not COLUMNS <= set(head):
-            self.damage.append(f"{self.last / 'hut/watch.csv'}: нет столбцов {sorted(COLUMNS - set(head))}")
+        if not columns <= set(head):
+            self.damage.append(f"{self.last / name}: нет столбцов {sorted(columns - set(head))}")
             return []
         for number, row in enumerate(rows[1:], 2):
             try:
@@ -128,7 +134,7 @@ class Collections:
                 one["time"] = moment(one["utc"])
                 found.append(one)
             except (ValueError, KeyError):
-                self.broken(self.last / "hut/watch.csv", number, len(rows))
+                self.broken(self.last / name, number, len(rows))
         return found
 
     def journal(self, name="hut/journal.jsonl", may_be_empty=False):
@@ -226,12 +232,15 @@ class Report:
         self.all = Collections(places)
         self.lines = []
         self.decisions = []
-        self.watch = [one for one in self.all.watch() if one["time"] >= start]
+        self.watch, self.valley_watch = (
+            [one for one in self.all.watch(name, columns) if one["time"] >= start]
+            for name, columns in (("hut/watch.csv", HUT_COLUMNS), ("valley/watch.csv", VALLEY_COLUMNS)))
         self.journal = self.all.journal()
         # Only the lines before the first one of the term: the order is that of the journal.
         while self.journal and self.journal[0]["time"] < start:
             del self.journal[0]
         self.valley = self.all.valley_log()
+        self.builds = self.read_builds()
         if self.valley is not None:
             self.valley = [one for one in self.valley if one[0] >= start]
         self.events = self.read_events()
@@ -243,6 +252,25 @@ class Report:
         self.taken = [moment(one["ended"]) if one and "ended" in one else None for one in told]
         # The nodes are read one after another, the hut first.
         self.end = min(ended) if ended else None
+
+    def read_builds(self):
+        """Builds of the valley with their starts, from the one that ran when the term began."""
+        starts = []
+        for time, text in self.valley or []:
+            told = re.match(r"valley: version (\S+), sources (\S+)", text)
+            if text.startswith("valley: started"):
+                starts.append((time, UNNAMED))
+            elif told and starts and told[2] != "unknown":
+                starts[-1] = (starts[-1][0], f"{told[1]}-{told[2]}")
+        before = [one for one in starts if one[0] <= self.start][-1:]
+        if not before and self.valley and starts and self.valley[0][0] < starts[0][0]:
+            # Its start is no longer in the log.
+            before = [(self.start, UNNAMED)]
+        found = []
+        for time, name in before + [one for one in starts if one[0] > self.start]:
+            if not found or found[-1][1] != name:
+                found.append((time, name))
+        return found
 
     def read_events(self):
         rows = self.all.rows(
@@ -332,8 +360,7 @@ class Report:
                 self.stops.append((since, None, unit))
                 rows.append((short(since), last[unit]["boot"], unit, "остановлена и больше не запускалась"))
             self.add("Хижина, время UTC:", "", *table(("Когда", "boot_id", "Служба", "Что"), rows))
-            seen = " → ".join(f"{name} ({short(time)})" for time, name in self.versions)
-            self.add(f"Версии: {seen or 'не видны'}.", "")
+            self.add(self.told_versions(self.versions), "")
         containers = self.all.json(self.all.last, "valley/containers.json") or []
         if self.valley is None:
             self.add("Журнала долины нет.", "")
@@ -347,11 +374,16 @@ class Report:
                     self.valley_stops.append((before, time))
             before = time
         self.add("Долина. Момент остановки не пишется, поэтому показано время от последней строки журнала:",
-                 "", *table(("Запуск", "Молчала до него"), rows))
+                 "", *table(("Запуск", "Молчала до него"), rows), self.told_versions(self.builds), "")
         for one in containers:
             self.add(f"- `{one['name']}`: {one['Status']}, код {one['ExitCode']}, сам перезапускался "
                      f"{one['restarts']} раз" + (", **не хватило памяти**" if one["OOMKilled"] else ""))
         self.add("")
+
+    @staticmethod
+    def told_versions(versions):
+        seen = " → ".join(f"{name} ({short(time)})" for time, name in versions)
+        return f"Версии: {seen or 'не видны'}."
 
     # --- releases by hours
 
@@ -431,8 +463,24 @@ class Report:
         self.add(f"- Перерывов связи: {len(breaks)}.")
         self.add(*(f"  - с {short(one)}, {length(end - one) if end else 'не закончился'}" for one, end in breaks))
         self.add(*(f"  - {count} раз: {text}" for text, count in reasons.most_common(10)))
-        self.add("- Число повторов: **данных нет**. Сервер пишет причину один раз, пока она не сменится, "
-                 "повторно переданные блоки не считает.", "")
+        self.efforts()
+
+    def efforts(self):
+        """Out of the lines that end a delivery and a break of the link."""
+        ends = [text for _, text in self.valley if re.match(r"courier: release \d+ is (delivered|overtaken)", text)]
+        told = [re.search(r", attempts (\d+), blocks sent again (\d+)$", text) for text in ends]
+        known = [(int(one[1]), int(one[2])) for one in told if one]
+        if known:
+            self.add(f"- Выпусков со счётом попыток {len(known)}, повторных попыток "
+                     f"{sum(one - 1 for one, _ in known)}, повторно переданных блоков {sum(two for _, two in known)}. "
+                     f"Больше всего попыток на один выпуск {max(known)[0]}.")
+        if len(known) < len(ends) or not ends:
+            self.add(f"- Число повторов у {len(ends) - len(known)} выпусков: **данных нет**, сборка его не писала."
+                     if ends else "- Число повторов: **данных нет**.")
+        failed = [re.search(r"node answers again, failed attempts (\d+)$", text) for _, text in self.valley]
+        failed = [int(one[1]) for one in failed if one]
+        self.add(*([f"- Неудачных обращений за перерывы связи: {sum(failed)}, счёт есть у {len(failed)}."] if failed else []),
+                 "- Перезапуск сервера начинает счёт заново.", "")
 
     # --- observations
 
@@ -505,22 +553,23 @@ class Report:
             if peaks and free:
                 self.add(f"Наибольшая память одной службы {self.peak / 1024:.0f} МиБ, меньше всего свободно "
                          f"{min(free) / 1024:.0f} МиБ.", "")
-            self.add(self.growth("state_kib", "Состояние хижины"), self.growth("free_kib", "Свободное место"), "")
+            self.add(self.growth(self.watch, "state_kib", "Состояние хижины"),
+                     self.growth(self.watch, "free_kib", "Свободное место"), "")
             self.add(*table(head, rows))
-        told = [self.all.json(place, "valley/node.json") for place in self.all.places]
-        told = [one for one in told if one and "state_bytes" in one]
-        if told:
-            self.add("Долина в моменты сбора. Почасовых записей о ней нет:", "")
-            self.add(*table(("UTC", "Состояние, МБ", "Свободно, ГБ", "Память"), [
-                (short(moment(one["ended"])), f"{sum(one['state_bytes'].values()) / 1e6:.1f}",
-                 f"{one['free_bytes'] / 1e9:.0f}", one.get("memory", "").strip() or "—") for one in told]))
-            days = (moment(told[-1]["ended"]) - moment(told[0]["ended"])) / (24 * HOUR)
-            more = sum(told[-1]["state_bytes"].values()) - sum(told[0]["state_bytes"].values())
-            self.add(f"Прирост долины: {more / 1e6 / days:.1f} МБ в сутки." if days >= 1 else
-                     "Прирост долины за сутки: данных нет, нужны два сбора с разницей не меньше суток.", "")
+        if not self.valley_watch:
+            return self.add("Почасовых записей долины нет.", "")
+        self.add(self.growth(self.valley_watch, "state_kib", "Состояние долины"),
+                 self.growth(self.valley_watch, "free_kib", "Свободное место долины"), "")
+        sizes = "memory_kib", "peak_kib", "anon_kib", "available_kib", "free_kib", "state_kib"
+        self.add(*table(
+            ("UTC", "boot_id", "Контейнер, МиБ", "наиб. с запуска", "без кеша файлов", "Свободно памяти, МиБ",
+             "Свободно на диске, МиБ", "Состояние, МиБ", "Нагрузка", "Сам перезапускался"),
+            [(short(one["time"]), one["boot"], *(mib(one[key]) for key in sizes), one["load_5"], one["restarts"])
+             for one in self.valley_watch]))
 
-    def growth(self, key, what):
-        known = [(one["time"], int(one[key])) for one in self.watch if one[key].isdigit()]
+    @staticmethod
+    def growth(watch, key, what):
+        known = [(one["time"], int(one[key])) for one in watch if one[key].isdigit()]
         if len(known) < 2 or known[-1][0] - known[0][0] < 24 * HOUR:
             return f"- {what}, изменение за сутки: данных нет, записей меньше чем за сутки."
         days = (known[-1][0] - known[0][0]) / (24 * HOUR)
@@ -737,16 +786,19 @@ class Report:
         else:
             first = self.watch[0]["time"]
             begin = max(begin, first) if first - self.start > 1.5 * HOUR else begin
-            # The week is that of the build that runs now. Another one in between was the
+            # The week is that of the builds that run now. Another one in between was the
             # rollback, but a build that came later has its own week.
-            names = [name for _, name in self.versions]
-            build = names.index(names[-1]) if names else 0
-            begin = max(begin, self.versions[build][0]) if build else begin
+            for versions in (self.versions, self.builds):
+                names = [name for _, name in versions]
+                build = names.index(names[-1]) if names else 0
+                begin = max(begin, versions[build][0]) if build else begin
             span = min(self.end, self.watch[-1]["time"] + HOUR) - begin
             holes = [one["time"] for one, two in zip(self.watch, self.watch[1:])
                      if two["time"] - one["time"] > 2.5 * HOUR and one["time"] >= begin]
             why = f"подряд {span / timedelta(days=1):.1f} сут с {short(begin)}"
-            if span >= WEEK and holes:
+            if span >= WEEK and (not self.builds or self.builds[-1][1] == UNNAMED):
+                self.decide(what, UNKNOWN, f"{why}, но сборка долины не названа: её смену не увидеть")
+            elif span >= WEEK and holes:
                 self.decide(what, UNKNOWN, f"{why}, но почасовых записей нет после {short(holes[0])}")
             else:
                 self.decide(what, YES if span >= WEEK else NO, why)
@@ -760,7 +812,8 @@ class Report:
             (UNKNOWN, "нет баз наблюдений обеих сторон") if self.lost is None else
             (NO, "; ".join(self.lost[:3])) if self.lost else (YES, "номера журнала сплошные на обеих сторонах")))
         self.decide(*self.number_decision)
-        self.rollback()
+        self.rollback("хижины", self.versions)
+        self.rollback("долины", self.builds)
         self.decide("Прежние службы хижины не пострадали", *(
             (UNKNOWN, "нужны сборы в начале и в конце срока") if self.harm is None else
             (NO, "; ".join(self.harm[:3])) if self.harm else (YES, "состояние и перезапуски те же")))
@@ -834,11 +887,11 @@ class Report:
                 lost.append(f"{short(one['time'])}: {one['text'][:120]}")
         return lost
 
-    def rollback(self):
-        names = [name for _, name in self.versions]
-        what = "Откат сработал: назад и снова вперёд, с теми же базами"
+    def rollback(self, where, versions):
+        names = [name for _, name in versions]
+        what = f"Откат {where} сработал: назад и снова вперёд, с теми же базами"
         if not names:
-            return self.decide(what, UNKNOWN, "версии служб в журнале не видны")
+            return self.decide(what, UNKNOWN, "версии в журнале не видны")
         if self.lost is None:
             return self.decide(what, UNKNOWN, "нет баз наблюдений обеих сторон")
         done = any(one == two for one, two in zip(names, names[2:]))

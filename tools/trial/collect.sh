@@ -128,8 +128,14 @@ try:
             told = json.loads(text)
             keys = "Status", "ExitCode", "OOMKilled", "StartedAt", "FinishedAt"
             rows.append({"name": one, "restarts": int(count), **{key: told[key] for key in keys}})
-            done = run("docker", "logs", "-t", "--since", since.isoformat(), one)
+            # From its start, where the server tells its build.
+            done = run("docker", "logs", "-t", one)
             save(f"{one}.log", done.stdout + done.stderr)
+        watch = state.parent / "watch.csv"
+        if watch.exists():
+            save("watch.csv", watch.read_bytes())
+        else:
+            notes["problems"].append("watch.csv: absent")
         save("containers.json", json.dumps(rows, indent=1).encode())
         for name in ("outbox/state.db", "events/events.db", "observations/observations.db",
                      "forecasts/forecasts.db"):
@@ -137,11 +143,6 @@ try:
         # It is there only after the first evening of the experiment.
         if (state / "outings").exists():
             database(state / "outings/outings.db", "outings.db")
-        # Without a name it would tell of all the containers of the machine.
-        running = [one["name"] for one in rows if one["Status"] == "running"]
-        if running:
-            told = run("docker", "stats", "--no-stream", "--format", "{{.Name}} {{.MemUsage}}", *running)
-            notes["memory"] = told.stdout.decode()
     disk = shutil.disk_usage(state)
     notes["free_bytes"] = disk.free
     notes["state_bytes"] = {one.name: bytes_of(one) if one.is_dir() else one.lstat().st_size

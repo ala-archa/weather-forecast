@@ -25,18 +25,20 @@ OLD, NEW = "ala-edge-1.0.0-aarch64", "ala-edge-1.1.0-aarch64"
 EPOCH = "5" * 32
 CURSORS = itertools.count()
 BOOT, NEXT_BOOT = "a" * 32, "b" * 32
-HEAD = (Path(__file__).parent / "watch.sh").read_text().split("echo 'utc")[1].split("'")[0]
-HEAD = ("utc" + HEAD).split(",")
-WEEK, KILLS, LOST_RELEASE, LOST_EVENT, NUMBERS, ROLLBACK, NEIGHBOURS = (
+HEAD, VALLEY_HEAD = (
+    ("utc" + (Path(__file__).parent / name).read_text().split("echo 'utc")[1].split("'")[0]).split(",")
+    for name in ("watch.sh", "watch-valley.sh"))
+WEEK, KILLS, LOST_RELEASE, LOST_EVENT, NUMBERS, ROLLBACK, VALLEY_ROLLBACK, NEIGHBOURS = (
     "Прошло 7 суток", "Сделаны три аварийные", "Нет потерянного подтверждённого", "Нет потерянного наблюдения",
-    "Ни один номер", "Откат сработал", "Прежние службы",
+    "Ни один номер", "Откат хижины", "Откат долины", "Прежние службы",
 )
 MEMORY, TIME, DAMAGE, LONG_STOP, CLOCK, T1, W1 = (
     "Повод прервать: соседним", "Повод прервать: карта", "Повод прервать: повреждена",
     "Остановка узла больше часа", "Часы:", "Тень T1", "Тень W1",
 )
 WANTED = {
-    WEEK: "да", KILLS: "да", LOST_RELEASE: "да", LOST_EVENT: "да", NUMBERS: "да", ROLLBACK: "да", NEIGHBOURS: "да",
+    WEEK: "да", KILLS: "да", LOST_RELEASE: "да", LOST_EVENT: "да", NUMBERS: "да", ROLLBACK: "да",
+    VALLEY_ROLLBACK: "да", NEIGHBOURS: "да",
     MEMORY: "нет", TIME: "нет", DAMAGE: "нет", LONG_STOP: "нет", CLOCK: "да", T1: "да", W1: "да",
 }
 
@@ -57,10 +59,13 @@ class Trial:
             self.event(at + SECOND, event="closed", cutoff=iso(at), snapshot="s")
             self.event(at + 7 * SECOND, event="released", stream="trial", seq=hour + 1, manifest="m", cutoff=iso(at))
             self.event(at + 100 * SECOND, event="confirmed", stream="trial", seq=hour + 1, recipient="hut")
-        self.valley = [(START - SECOND, "valley: temperature evaluation is in shadow, experiment t"),
-                       (START - SECOND, "valley: window evaluation is in shadow, experiment w"),
-                       (START - SECOND, "valley: started at 2027-01-10T00:00:00Z")]
-        self.valley = [(START, text) for _, text in self.valley]
+        self.valley = [(START, "valley: temperature evaluation is in shadow, experiment t"),
+                       (START, "valley: window evaluation is in shadow, experiment w")]
+        for day, sources in ((0, "new"), (5.25, "old"), (5.3, "new")):
+            self.start_valley(START + timedelta(days=day), sources)
+        self.valley += [(START + timedelta(hours=hour, seconds=100), f"courier: release {hour + 1} is delivered, "
+                         f"attempts {3 if hour == 7 else 1}, blocks sent again {2 if hour == 7 else 0}")
+                        for hour in range(HOURS)]
         self.valley += [(START + hour * HOUR, f"valley: cutoff {iso(START + hour * HOUR)} closed") for hour in range(HOURS)]
         self.journal = []
         self.start(START, NEW)
@@ -98,6 +103,12 @@ class Trial:
         }
         return told | changes
 
+    def start_valley(self, at, sources=None):
+        self.valley.append((at, f"valley: started at {iso(at)}"))
+        if sources:
+            self.valley.append((at + SECOND / 1000, f"valley: version 0.1.0, sources {sources}"))
+        self.valley.sort()
+
     def event(self, at, **contents):
         self.events.append((at, contents))
 
@@ -133,13 +144,18 @@ class Trial:
         end = START + (hours - 1) * HOUR + timedelta(minutes=30)
         for node in ("hut", "valley"):
             (place / node).mkdir(parents=True)
-            text = {"ended": end.isoformat(), "state_bytes": {"all": hours * 10**6}, "free_bytes": 10**11,
-                    "journal.jsonl lines": 5, "memory": "ala 40MiB"}
+            text = {"ended": end.isoformat(), "journal.jsonl lines": 5}
             (place / node / "node.json").write_text(json.dumps(text))
         with open(place / "hut/watch.csv", "w", newline="") as file:
             out = csv.DictWriter(file, HEAD, lineterminator="\n")
             out.writeheader()
             out.writerows(one for one in self.rows if report.moment(one["utc"]) <= end)
+        with open(place / "valley/watch.csv", "w", newline="") as file:
+            out = csv.DictWriter(file, VALLEY_HEAD, lineterminator="\n")
+            out.writeheader()
+            for hour in range(hours):
+                told = dict.fromkeys(VALLEY_HEAD, "0") | {"utc": self.rows[hour]["utc"], "state_kib": str(hour * 2048)}
+                out.writerow(told | {"peak_kib": "307200"})
         journal = sorted((one for one in self.journal if one[0] <= end), key=lambda one: one[0])
         (place / "hut/journal.jsonl").write_text("".join(json.dumps(one) + "\n" for _, one in journal))
         (place / "hut/kernel.jsonl").write_text(self.kernel)
@@ -216,9 +232,12 @@ class Reports(unittest.TestCase):
         self.assertIn("сделано 3, из них во время приёма выпуска 1", self.text)
         self.assertIn(f"{NEW} (10.01 00:00) → {OLD} (15.01 00:20) → {NEW} (15.01 02:44)", self.text)
         self.assertIn("Состояние хижины: +24.0 МиБ в сутки", self.text)
-        self.assertIn("Прирост долины: 24.0 МБ в сутки", self.text)
+        self.assertIn("Состояние долины: +48.0 МиБ в сутки", self.text)
+        self.assertIn("Версии: 0.1.0-new (10.01 00:00) → 0.1.0-old (15.01 06:00) → 0.1.0-new (15.01 07:12).", self.text)
+        self.assertIn("счётом попыток 169, повторных попыток 2, повторно переданных блоков 2. Больше всего "
+                      "попыток на один выпуск 3.", self.text)
         self.assertIn("медиана 93 с", self.text)
-        self.assertIn("## Ошибки в журналах", self.text)
+        self.assertIn("Долина:\n\nнет\n", self.text)
         self.assertNotIn("Чего не хватает", self.text)
 
     def test_one_collection_tells_nothing_of_numbers_and_neighbours(self):
@@ -286,9 +305,8 @@ class Reports(unittest.TestCase):
 
     def test_stopped_server_begins_the_week_again(self):
         gone = [START + timedelta(days=1, hours=hour) for hour in (3, 4)]
-        self.trial.valley = [one for one in self.trial.valley if one[0] not in gone]
-        self.trial.valley.append((START + timedelta(days=1, hours=4, minutes=30), "valley: started at 2027-01-11T04:30:00Z"))
-        self.trial.valley.sort()
+        self.trial.valley = [one for one in self.trial.valley if not min(gone) <= one[0] < max(gone) + HOUR / 2]
+        self.trial.start_valley(START + timedelta(days=1, hours=4, minutes=30), "new")
         self.check(self.report(), WEEK="нет", LONG_STOP="да")
 
     def test_missed_hour_is_shown_with_the_age_of_the_release(self):
@@ -304,7 +322,7 @@ class Reports(unittest.TestCase):
 
     def test_number_that_goes_back_on_the_map_is_seen(self):
         self.trial.rows[90] = Trial.row(90, seq="80")
-        self.check(self.report(), LOST_RELEASE="нет", NUMBERS="нет", ROLLBACK="нет")
+        self.check(self.report(), LOST_RELEASE="нет", NUMBERS="нет", ROLLBACK="нет", VALLEY_ROLLBACK="нет")
         self.assertIn("**уменьшился** `seq` на карте: 90 (13.01 17:05), затем 80 (13.01 18:05)", self.text)
 
     def test_number_that_goes_back_between_the_collections_is_seen(self):
@@ -317,19 +335,19 @@ class Reports(unittest.TestCase):
 
     def test_lost_observations_are_seen(self):
         del self.trial.samples[1000]
-        self.check(self.report(), LOST_EVENT="нет", ROLLBACK="нет")
+        self.check(self.report(), LOST_EVENT="нет", ROLLBACK="нет", VALLEY_ROLLBACK="нет")
 
     def test_told_loss_is_a_loss_too(self):
         self.trial.samples = [one for one in self.trial.samples if one[0] != 1001]
         self.trial.losses = [(EPOCH, 1001, 1001)]
         self.trial.epochs = [EPOCH]
-        self.check(self.report(), LOST_EVENT="нет", ROLLBACK="нет")
+        self.check(self.report(), LOST_EVENT="нет", ROLLBACK="нет", VALLEY_ROLLBACK="нет")
         self.assertIn("потеряны номера 1001–1001", self.text)
 
     def test_new_journal_is_a_loss(self):
         self.trial.epochs = [EPOCH, "6" * 32]
         self.trial.confirmed = 0
-        self.check(self.report(), LOST_EVENT="нет", ROLLBACK="нет")
+        self.check(self.report(), LOST_EVENT="нет", ROLLBACK="нет", VALLEY_ROLLBACK="нет")
 
     def test_other_reasons(self):
         self.trial.rows[60] = Trial.row(60, map_peak_kib=str(600 * 1024))
@@ -348,6 +366,35 @@ class Reports(unittest.TestCase):
         self.trial.valley = [one for one in self.trial.valley if "evaluation" not in one[1]]
         self.check(self.report(), KILLS="нет", ROLLBACK="нет", CLOCK="нет", T1="нет", W1="нет", NUMBERS="да")
 
+    def test_new_build_of_the_valley_begins_the_week_again(self):
+        self.trial.start_valley(START + timedelta(days=6), "newer")
+        self.check(self.report(), WEEK="нет")
+        self.assertIn("с 16.01 00:00", self.text)
+
+    def test_build_that_ran_before_the_term_is_known(self):
+        self.trial.valley = [one for one in self.trial.valley
+                             if one[0] > START + SECOND or "version" not in one[1] and "started" not in one[1]]
+        self.trial.start_valley(START - 30 * HOUR, "new")
+        self.check(self.report())
+
+        # Once its start is not in the log any more, only the second start is known.
+        self.trial.valley = [one for one in self.trial.valley if one[0] >= START]
+        self.trial.write(self.top / "5")
+        found = report.Report(START, [self.top / "5"])
+        found.write()
+        self.assertIn("сборка не названа (10.01 00:00) → 0.1.0-old", "\n".join(found.lines))
+        self.assertEqual(found.decisions[0][1], "нет")
+
+    def test_unnamed_build_of_the_valley_is_not_known(self):
+        self.trial.valley = [one for one in self.trial.valley if "version" not in one[1]]
+        self.check(self.report(), WEEK="данных нет", VALLEY_ROLLBACK="нет")
+
+    def test_deliveries_without_numbers_are_told(self):
+        self.trial.valley = [(at, text.split(", attempts")[0] if at < START + 3 * HOUR else text)
+                             for at, text in self.trial.valley]
+        self.check(self.report())
+        self.assertIn("Число повторов у 3 выпусков: **данных нет**", self.text)
+
     def test_two_kills_are_not_enough(self):
         last = START + timedelta(days=6)
         self.trial.journal = [one for one in self.trial.journal if one[0] < last]
@@ -359,10 +406,12 @@ class Reports(unittest.TestCase):
 
     def test_breaks_of_the_link_are_shown(self):
         for hour, text in ((5, "delivery is delayed: no connection: timed out"), (6, "the node answers again"),
+                           (30, "the node answers again, failed attempts 4"),
                            (160, "delivery is delayed: no connection: refused")):
             self.trial.valley.append((START + hour * HOUR, f"courier: {text}"))
         self.trial.valley.sort()
         self.check(self.report())
+        self.assertIn("Неудачных обращений за перерывы связи: 4, счёт есть у 1.", self.text)
         self.assertIn("Перерывов связи: 2.\n  - с 10.01 05:00, 60 мин 00 с\n  - с 16.01 16:00, не закончился", self.text)
 
     def test_errors_are_shown_once_with_their_count(self):
