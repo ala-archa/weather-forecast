@@ -50,6 +50,7 @@ fn model(rows: &[u8]) -> Trained {
         rows_sha256: Sha256Digest::of(rows),
         program: "valley 0.1.0".to_owned(),
         lines: BTreeMap::new(),
+        controls: BTreeMap::new(),
     }
 }
 

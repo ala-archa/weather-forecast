@@ -129,6 +129,17 @@ impl Site {
     /// Median error of a month for an hour told at a cutoff, out of what was known at
     /// `at`. It is to be taken from the forecast. Always calculated anew.
     pub fn month(&self, lead: u32, cutoff: UtcHour, at: UtcHour) -> Option<f64> {
+        self.usual_error(Learned::Month, lead, cutoff, at)
+    }
+
+    /// Like `month`, but found in any of the ways.
+    pub fn usual_error(
+        &self,
+        way: Learned,
+        lead: u32,
+        cutoff: UtcHour,
+        at: UtcHour,
+    ) -> Option<f64> {
         let target = cutoff.checked_add(i64::from(lead)).ok()?;
         let series = self.told(lead, target)?.series;
         let oldest = target.checked_add(-MONTH_REACH_H).ok()?;
@@ -144,7 +155,7 @@ impl Site {
                 })
             })
             .collect();
-        learned(Learned::Month, target, cutoff, &pairs).bias
+        learned(way, target, cutoff, &pairs).bias
     }
 }
 

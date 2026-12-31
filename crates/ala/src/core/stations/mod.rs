@@ -5,6 +5,7 @@
 
 mod blocks;
 mod carried;
+mod control;
 mod neighbours;
 mod outage;
 mod regional;
@@ -15,6 +16,7 @@ mod trial;
 
 pub use self::blocks::{interval, interval_of};
 pub use self::carried::{Carried, PARTS, carried, conclude};
+pub use self::control::{Control, Simple, Tried};
 pub use self::neighbours::{Factors, Own, Question, Ways, learn, own, ways};
 pub use self::outage::{OUTAGES_H, Outages};
 pub use self::regional::{Place, Regional, Withheld, regional};

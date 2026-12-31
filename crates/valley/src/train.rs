@@ -24,6 +24,8 @@ pub enum Action<'a> {
     Show,
     Back,
     Choose(&'a OsStr),
+    /// Compares a model with its control on everything known by a time.
+    Judge(&'a OsStr, &'a OsStr),
 }
 
 impl<'a> Action<'a> {
@@ -32,6 +34,7 @@ impl<'a> Action<'a> {
             [one] if one == "show" => Some(Self::Show),
             [one] if one == "back" => Some(Self::Back),
             [one, digest] if one == "choose" => Some(Self::Choose(digest)),
+            [one, digest, at] if one == "judge" => Some(Self::Judge(digest, at)),
             _ => None,
         }
     }
@@ -131,7 +134,47 @@ fn act(config: &Loaded<ValleySettings>, action: Action<'_>) -> Result<String, Bo
             models.choose(digest, wanted(station, &model.variant)?)?;
             Ok(format!("chosen {digest}"))
         }
+        Action::Judge(digest, at) => {
+            let model = models.read(digest.to_string_lossy().parse()?)?;
+            model.check(wanted(station, &model.variant)?)?;
+            judged(config, &model, at.to_string_lossy().parse()?)
+        }
     }
+}
+
+/// Later data than those of the training, and the control that was chosen then. Whatever
+/// comes out, nothing is put in force.
+fn judged(
+    config: &Loaded<ValleySettings>,
+    model: &Trained,
+    at: UtcHour,
+) -> Result<String, Box<dyn Error>> {
+    if at <= model.until {
+        return Err("only the time after the training tells anything".into());
+    }
+    // The errors of the month before the first forecast belong to its control.
+    let site = hut_series(config, &model.variant, (model.from, at))?;
+    let mut text = describe(model)?;
+    for &lead in model.lines.keys() {
+        let Some(found) = model.judge(&site, lead, at) else {
+            writeln!(text, "+{lead} h: no control")?;
+            continue;
+        };
+        write!(
+            text,
+            "+{lead} h: {}, {} hours of {} dates",
+            found.decision, found.hours, found.dates
+        )?;
+        if let Some((own, control)) = found.mae {
+            write!(text, ", mean error {own:.3} against {control:.3} C")?;
+        }
+        if let Some((low, high)) = found.interval {
+            write!(text, ", difference from {low:.3} to {high:.3}")?;
+        }
+        let (own, control) = found.missed;
+        writeln!(text, ", missed cold hours {own} against {control}")?;
+    }
+    Ok(text)
 }
 
 fn describe(model: &Trained) -> Result<String, std::fmt::Error> {
@@ -153,6 +196,14 @@ fn describe(model: &Trained) -> Result<String, std::fmt::Error> {
             text,
             "+{lead} h: {rows} rows, strength {strength}, at most {limit:.1} C"
         )?;
+        if let Some(control) = model.controls.get(lead) {
+            write!(text, "    control {}, out of", control.method.name())?;
+            for one in &control.tried {
+                let refused = if one.is_allowed { "" } else { " (misses cold)" };
+                write!(text, " {} {:.3}{refused}", one.method.name(), one.mae)?;
+            }
+            writeln!(text)?;
+        }
     }
     Ok(text)
 }
@@ -201,6 +252,19 @@ mod tests {
         let refused = super::act(&moved, Action::Choose(&digest)).unwrap_err();
         assert!(refused.to_string().contains("place of the station"));
 
+        let earlier = learn(config, MIX, (hour(-600), hour(-1))).unwrap();
+        let earlier = OsString::from(&earlier.split("kept as ").nth(1).unwrap()[..64]);
+        let judged = |at: i64| {
+            let at = OsString::from(hour(at).to_string());
+            super::act(config, Action::Judge(&earlier, &at))
+        };
+        let refused = judged(-1).unwrap_err().to_string();
+        assert!(refused.contains("after the training"), "{refused}");
+        // There is nothing after the gap yet, and that decides nothing.
+        let judged = judged(0).unwrap();
+        assert!(judged.contains("control "), "{judged}");
+        assert!(judged.contains("+1 h: insufficient, 0 hours"), "{judged}");
+
         assert_eq!(act(Action::Back).unwrap(), "no model is chosen any more");
         assert!(act(Action::Back).is_err());
         assert!(act(Action::Choose(OsStr::new("abc"))).is_err());
@@ -228,6 +292,7 @@ mod tests {
             Action::parse(&words).is_some()
         };
         assert!(parse(&["show"]) && parse(&["back"]) && parse(&["choose", "x"]));
+        assert!(parse(&["judge", "x", "y"]) && !parse(&["judge", "x"]));
         assert!(!parse(&[]) && !parse(&["choose"]) && !parse(&["show", "x"]));
     }
 }

@@ -83,8 +83,8 @@ cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml
 cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
 # Обучить поправку температуры по журналу и сохранить её в реестр: состав прогноза, первая отсечка, конец обучения. На прогноз не влияет. Сервер остановить
 cargo run --release -p valley -- train config/project.yaml config/valley.yaml <состав> <from> <until>
-# Показать выбранную модель, вернуть предыдущую или выбрать по SHA-256
-cargo run --release -p valley -- model config/project.yaml config/valley.yaml show|back|choose <sha256>
+# Показать выбранную модель, вернуть предыдущую, выбрать по SHA-256 или сравнить с её простым контролем на данных после обучения
+cargo run --release -p valley -- model config/project.yaml config/valley.yaml show|back|choose <sha256>|judge <sha256> <until>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …

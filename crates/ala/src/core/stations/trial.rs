@@ -99,9 +99,7 @@ pub fn judge(from: UtcHour, duels: &[Duel], measured: &BTreeMap<UtcHour, f64>) -
         ((risks[0].0, risks[1].0), risks[0].3)
     });
     let (missed, spells) = main;
-    let is_colder = risks.iter().all(|[method, control]| {
-        method.0 <= control.0 && method.1 <= control.1 && method.2 <= control.2
-    });
+    let is_colder = risks.iter().all(no_more);
     let is_better = mae
         .is_some_and(|(method, control)| control > 0.0 && method <= control * (1.0 - LEAST_GAIN));
     let is_even = [Period::Day, Period::Night].into_iter().all(|period| {
@@ -136,23 +134,34 @@ pub fn judge(from: UtcHour, duels: &[Duel], measured: &BTreeMap<UtcHour, f64>) -
     }
 }
 
+/// Whether the method misses no more hours, spells and starts of any cold than the
+/// control.
+pub(super) fn misses_no_more(duels: &[Duel], measured: &BTreeMap<UtcHour, f64>) -> bool {
+    COLD_C
+        .iter()
+        .all(|&limit| no_more(&risks(duels, measured, limit)))
+}
+
+fn no_more([method, control]: &[Risk; 2]) -> bool {
+    method.0 <= control.0 && method.1 <= control.1 && method.2 <= control.2
+}
+
 fn mean(values: impl ExactSizeIterator<Item = f64>) -> Option<f64> {
     let count = values.len();
     (count > 0).then(|| values.sum::<f64>() / count as f64)
 }
 
 /// Of the method and of the control.
-fn errors(duels: &[Duel], size: impl Fn(f64) -> f64) -> Option<(f64, f64)> {
+pub(super) fn errors(duels: &[Duel], size: impl Fn(f64) -> f64) -> Option<(f64, f64)> {
     let of = |value: fn(&Duel) -> f64| mean(duels.iter().map(|one| size(value(one) - one.truth)));
     Some((of(|one| one.method)?, of(|one| one.control)?))
 }
 
-/// Missed hours, spells and starts, and all spells: for the method and for the control.
-fn risks(
-    duels: &[Duel],
-    measured: &BTreeMap<UtcHour, f64>,
-    limit: f64,
-) -> [(usize, usize, usize, usize); 2] {
+/// Missed hours, spells and starts, and all spells.
+type Risk = (usize, usize, usize, usize);
+
+/// Of the method and of the control.
+fn risks(duels: &[Duel], measured: &BTreeMap<UtcHour, f64>, limit: f64) -> [Risk; 2] {
     let spells = cold_spells(measured, limit);
     [|one: &Duel| one.method, |one: &Duel| one.control].map(|value| {
         let case = |one: &Duel| ColdCase {

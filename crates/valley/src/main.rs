@@ -182,7 +182,9 @@ fn usage() -> ExitCode {
         "       valley train <project.yaml> <valley.yaml> <composition> <first cutoff> \
          <end of the training>"
     );
-    eprintln!("       valley model <project.yaml> <valley.yaml> show|back|choose <sha256>");
+    eprintln!(
+        "       valley model <project.yaml> <valley.yaml> show|back|choose <sha256>|judge <sha256> <until>"
+    );
     eprintln!("       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>");
     ExitCode::from(USAGE_ERROR)
 }

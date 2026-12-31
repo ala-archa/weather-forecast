@@ -7,7 +7,9 @@ use std::f64::consts::TAU;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::control::{Control, controls};
 use super::site::Site;
+use super::trial::{Duel, Judged, judge};
 use super::{GAP_H, LEADS, is_enough};
 use crate::domain::{Sha256Digest, UtcHour};
 
@@ -240,6 +242,8 @@ pub struct Trained {
     /// Program that has learned it.
     pub program: String,
     pub lines: BTreeMap<u32, Line>,
+    /// What the model has to beat, chosen before anything later was seen.
+    pub controls: BTreeMap<u32, Control>,
 }
 
 /// What a forecast wants to be corrected with.
@@ -290,6 +294,7 @@ impl Trained {
             rows_sha256: Sha256Digest::of(&serde_json::to_vec(&all)?),
             program,
             lines,
+            controls: controls(site, &cutoffs, until),
         };
         Ok((trained, failures))
     }
@@ -316,6 +321,35 @@ impl Trained {
         )
     }
 
+    /// Compares the model with its control at the cutoffs after the training and the gap,
+    /// out of what is known at `at`. Where the model has no answer the control stays.
+    /// Nothing for a lead without a line or a control.
+    pub fn judge(&self, site: &Site, lead: u32, at: UtcHour) -> Option<Judged> {
+        self.lines.get(&lead)?;
+        let control = self.controls.get(&lead)?.method;
+        let from = self.until.checked_add(GAP_H).ok()?;
+        let count = u32::try_from(at.hours_since(from)).unwrap_or(0);
+        let duel = |cutoff: UtcHour| {
+            let target = cutoff.checked_add(i64::from(lead)).ok()?;
+            let truth = site.known(target, at)?.value;
+            let control = control.told(site, lead, cutoff)?;
+            let correction = self.correction(site, lead, cutoff);
+            let method = match correction {
+                Some(correction) => site.told(lead, target)?.value + correction,
+                None => control,
+            };
+            Some(Duel {
+                target,
+                method,
+                control,
+                truth,
+            })
+        };
+        let cutoffs = from.range(count).into_iter().flatten();
+        let duels: Vec<Duel> = cutoffs.filter_map(duel).collect();
+        Some(judge(from, &duels, &site.measured(at)))
+    }
+
     /// Correction of a forecast that was made after the training and a gap. Absent when a
     /// fact or a line is, or when the forecast is of a series that was not learned.
     pub fn correction(&self, site: &Site, lead: u32, cutoff: UtcHour) -> Option<f64> {
@@ -332,6 +366,7 @@ impl Trained {
 
 #[cfg(test)]
 mod tests {
+    use super::super::control::Simple;
     use super::super::site::{Measured, Told, Version};
     use super::*;
     use crate::domain::UtcInstant;
@@ -428,6 +463,53 @@ mod tests {
         assert_eq!(usual, other);
         let earlier = learned(&site(|valid| if valid < UNTIL - 1 { 0.0 } else { 50.0 }));
         assert_ne!(usual.0.rows_sha256, earlier.0.rows_sha256);
+    }
+
+    #[test]
+    fn model_is_judged_against_the_control_of_its_training() {
+        let site = site(|_| 0.0);
+        let (mut model, _) = learned(&site);
+        assert_eq!(
+            model.controls.keys().collect::<Vec<_>>(),
+            model.lines.keys().collect::<Vec<_>>()
+        );
+        let judged = model.judge(&site, LEAD, hour(HOURS)).unwrap();
+        // The cutoffs from the gap on whose targets are known.
+        assert_eq!(judged.hours as i64, HOURS - UNTIL - 96 - 3);
+        let (own, control) = judged.mae.unwrap();
+        assert!(own < 0.25 && control > 0.8, "{own} {control}");
+        // Good, but five days are nothing.
+        assert_eq!(
+            judged.decision,
+            crate::core::stations::Decision::Insufficient
+        );
+        assert_eq!(model.judge(&site, 6, hour(HOURS)), None);
+        let early = model.judge(&site, LEAD, hour(UNTIL + 96)).unwrap();
+        assert_eq!((early.hours, early.mae), (0, None));
+
+        // It is the one that was kept, whatever would be the best now.
+        let kept = model.controls.get_mut(&LEAD).unwrap();
+        let other = match kept.method {
+            Simple::Raw => Simple::Month,
+            _ => Simple::Raw,
+        };
+        kept.method = other;
+        let again = model.judge(&site, LEAD, hour(HOURS)).unwrap();
+        assert_ne!(again.mae.unwrap().1, control);
+        model.controls.get_mut(&LEAD).unwrap().method = Simple::Month;
+        let control = model
+            .judge(&site, LEAD, hour(HOURS))
+            .unwrap()
+            .mae
+            .unwrap()
+            .1;
+
+        // Where the model has nothing to say the control stays.
+        model.lines.get_mut(&LEAD).unwrap().series.clear();
+        let silent = model.judge(&site, LEAD, hour(HOURS)).unwrap();
+        assert_eq!(silent.mae, Some((control, control)));
+        model.controls.clear();
+        assert_eq!(model.judge(&site, LEAD, hour(HOURS)), None);
     }
 
     #[test]
