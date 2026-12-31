@@ -1,0 +1,144 @@
+//! How uncertain a number is when the hours of one weather are not independent.
+
+use std::collections::BTreeMap;
+
+use super::day;
+use crate::domain::UtcHour;
+
+/// Days of a block.
+const BLOCK_DAYS: i64 = 5;
+const DRAWS: usize = 2500;
+const SEED: u64 = 3370;
+
+/// SplitMix64 of Steele, Lea and Flood: the same numbers on every machine.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        ((u128::from(self.next()) * limit as u128) >> 64) as usize
+    }
+}
+
+/// Puts the hours into blocks of 5 days counted from the first one. A short block at the
+/// end joins the one before it.
+fn blocks<T>(from: UtcHour, cases: &[(UtcHour, T)]) -> Vec<Vec<&T>> {
+    let number = |hour: UtcHour| (day(hour) - day(from)).div_euclid(BLOCK_DAYS);
+    let mut found = BTreeMap::<i64, Vec<&T>>::new();
+    for (hour, case) in cases {
+        found.entry(number(*hour)).or_default().push(case);
+    }
+    let last = cases.iter().map(|(hour, _)| day(*hour) - day(from)).max();
+    let is_short = last.is_some_and(|last| last.rem_euclid(BLOCK_DAYS) != BLOCK_DAYS - 1);
+    let mut found: Vec<_> = found.into_values().collect();
+    if is_short
+        && found.len() > 1
+        && let Some(edge) = found.pop()
+        && let Some(before) = found.last_mut()
+    {
+        before.extend(edge);
+    }
+    found
+}
+
+/// Number of the blocks and the bounds that 95 % of the values lie between when whole
+/// blocks are drawn again and again. There are no bounds for a single block, nor for a
+/// value that is not always there.
+pub fn interval<T>(
+    from: UtcHour,
+    cases: &[(UtcHour, T)],
+    value: impl Fn(&[&T]) -> Option<f64>,
+) -> (usize, Option<(f64, f64)>) {
+    let blocks = blocks(from, cases);
+    if blocks.len() < 2 {
+        return (blocks.len(), None);
+    }
+    let mut random = Random(SEED);
+    let draw = |_| {
+        let drawn = (0..blocks.len()).filter_map(|_| blocks.get(random.below(blocks.len())));
+        value(&drawn.flatten().copied().collect::<Vec<_>>())
+    };
+    let values: Option<Vec<f64>> = (0..DRAWS).map(draw).collect();
+    let bounds = values.and_then(|mut values| {
+        values.sort_unstable_by(f64::total_cmp);
+        let at = |share: f64| {
+            let place = share * (values.len() as f64 - 1.0);
+            let of = |place: f64| values.get(place as usize).copied();
+            let (low, high) = (of(place.floor())?, of(place.ceil())?);
+            Some(low + (high - low) * place.fract())
+        };
+        Some((at(0.025)?, at(0.975)?))
+    });
+    (blocks.len(), bounds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hour(number: i64) -> UtcHour {
+        let first: UtcHour = "2026-12-01T00:00:00Z".parse().unwrap();
+        first.checked_add(number).unwrap()
+    }
+
+    fn sizes(hours: impl IntoIterator<Item = i64>) -> Vec<usize> {
+        let cases: Vec<_> = hours.into_iter().map(|one| (hour(one), one)).collect();
+        blocks(hour(6), &cases).iter().map(Vec::len).collect()
+    }
+
+    #[test]
+    fn short_block_at_the_end_joins_the_one_before() {
+        assert_eq!(sizes(0..240), [120, 120]);
+        assert_eq!(sizes(0..216), [216]);
+        assert_eq!(sizes(0..217), [120, 97]);
+        assert_eq!(sizes(0..24), [24]);
+        // Nothing stands for the days without a value.
+        assert_eq!(sizes((0..120).chain(480..600)), [120, 120]);
+        assert_eq!(sizes([]), [0; 0]);
+    }
+
+    #[test]
+    fn numbers_are_those_of_the_reference() {
+        // The first ones of the published generator for the seed 1234567.
+        let mut random = Random(1_234_567);
+        assert_eq!(random.next(), 6_457_827_717_110_365_317);
+        assert_eq!(random.next(), 3_203_168_211_198_807_973);
+    }
+
+    #[test]
+    fn whole_blocks_are_drawn() {
+        let mean = |cases: &[&f64]| {
+            let sum: f64 = cases.iter().copied().sum();
+            (!cases.is_empty()).then(|| sum / cases.len() as f64)
+        };
+        // Within a block all hours are alike, so the bounds stay as wide as the blocks.
+        let value = |one: i64| if one / 120 % 2 == 0 { -1.0 } else { 1.0 };
+        let cases: Vec<_> = (0..480).map(|one| (hour(one), value(one))).collect();
+        assert_eq!(interval(hour(0), &cases, mean), (4, Some((-1.0, 1.0))));
+        assert_eq!(interval(hour(0), &cases[..120], mean), (1, None));
+        let never = |_: &[&f64]| None;
+        assert_eq!(interval(hour(0), &cases, never), (4, None));
+        // A block of one hour does not count as much as a full one.
+        let few: Vec<_> = cases[..120]
+            .iter()
+            .chain(&cases[239..240])
+            .copied()
+            .collect();
+        let (_, Some((low, high))) = interval(hour(0), &few, mean) else {
+            panic!("no bounds");
+        };
+        assert_eq!((low, high), (-1.0, 1.0));
+        let middle = |cases: &[&f64]| mean(cases).filter(|one| one.abs() < 1.0).or(Some(0.0));
+        let (_, Some((low, _))) = interval(hour(0), &few, middle) else {
+            panic!("no bounds");
+        };
+        assert!((low + 119.0 / 121.0).abs() < 1e-12);
+    }
+}
