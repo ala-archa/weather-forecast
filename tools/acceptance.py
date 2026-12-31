@@ -1,5 +1,6 @@
 """Report on the scenarios A01-A16 of the specification, docs/04-test-release.md, and T01-T16
 of its addendum on temperature, ACCEPTANCE.md. T17 and T18 belong to later steps.
+J01-J20 are those of the outings, TESTS.md of the addendum 1.3.1. J06-J08 are about the page.
 
 Reads the logs of finished checks and runs nothing itself:
     python3 -B tools/acceptance.py target/checks/offline.log target/checks/page.log
@@ -246,6 +247,115 @@ SCENARIOS = {
                     "ala:small_unsure_or_uneven_gain_is_refused",
                     "ala:t16_control_without_errors_stays"],
     }),
+    "J01": ("evening forecast: visibility, repeats, three moments", {
+        "works": ["ala:j01_first_entries_stay_with_their_time",
+                  "ala:j01_fixing_eligibility_and_delivery_are_three_different_things"],
+        "refuses": ["valley:only_what_was_ready_at_the_cutoff_takes_part",
+                    "valley:conflict_leaves_the_first_forecast_and_the_other_candidates",
+                    "ala:nothing_is_fixed_without_a_time_after_the_cutoff",
+                    "valley:missed_evenings_are_written_down"],
+    }),
+    "J02": ("control and fifty members of one run", {
+        "works": ["ala:control_and_fifty_members_give_all_days_with_the_reserve",
+                  "ala:members_are_told_by_their_numbers"],
+        "refuses": ["ala:wrong_members_are_refused", "ala:run_has_one_control",
+                    "ala:wind_needs_the_native_maximum_of_the_whole_block",
+                    "ala:ensemble_with_a_wrong_member_is_refused"],
+    }),
+    "J03": ("intervals and the kept part of the fields", {
+        "works": ["ala:one_physical_value_has_one_key", "ala:kept_values_outlive_the_fields",
+                  "valley:outings_find_the_native_values_of_a_loaded_run"],
+        "refuses": ["ala:lost_values_are_not_zeros",
+                    "ala:later_revision_does_not_change_the_old_cutoff"],
+    }),
+    "J04": ("measured wind of an hour", {
+        "works": ["ala:j04_five_messages_make_an_hour_full",
+                  "ala:j04_end_belongs_to_the_hour_and_start_to_the_one_before"],
+        "refuses": ["ala:j04_too_few_too_dense_or_too_short_hours_are_not_full",
+                    "ala:j04_another_host_does_not_fill_the_gaps",
+                    "ala:j04_contradicting_or_partial_messages_are_left_out",
+                    "ala:j04_zeros_are_full_but_not_strict",
+                    "ala:j04_three_hours_need_every_hour",
+                    "ala:j04_hour_that_is_not_full_can_only_confirm"],
+    }),
+    "J05": ("observed precipitation", {
+        "works": ["ala:j05_one_mark_is_a_yes_even_when_the_other_report_is_absent",
+                  "ala:j05_amounts_keep_their_length"],
+        "refuses": ["ala:j05_no_needs_both_reports_and_all_their_codes",
+                    "ala:j05_past_weather_alone_tells_neither_the_hour_nor_the_snow_of_now",
+                    "ala:j05_silence_and_unknown_words_are_not_dry",
+                    "ala:j05_two_different_codes_are_a_conflict"],
+    }),
+    "J09": ("profile of the outings beside that of the temperature", {
+        "works": ["ala:window_evaluation_is_off_by_default",
+                  "lab:experiments_do_not_depend_on_each_other"],
+        "refuses": ["ala:window_evaluation_can_not_publish",
+                    "ala:method_of_the_window_evaluation_is_fixed"],
+    }),
+    "J10": ("numbers of the archive", {
+        "works": ["ala:j10_archive_gives_the_same_local_scores",
+                  "ala:j10_archive_gives_the_same_shares_of_all_factors",
+                  "ala:j10_factors_are_named_as_in_the_archive",
+                  "ala:j10_bounds_of_the_change_of_the_hits"],
+        "refuses": ["ala:j10_days_without_the_marks_of_rain_count"],
+    }),
+    "J11": ("the end of the forecast", {
+        "works": ["ala:windows_of_the_sixteenth_of_november"],
+        "refuses": ["ala:lost_edge_takes_away_only_what_depends_on_it",
+                    "ala:fixed_run_is_not_replaced", "ala:free_choice_ends_after_a_day"],
+    }),
+    "J12": ("events of one member", {
+        "works": ["ala:j12_events_meet_inside_of_a_member",
+                  "ala:members_have_water_and_cold_at_the_end_of_the_same_block"],
+        "refuses": ["ala:j12_shares_stay_in_order_for_any_water"],
+    }),
+    "J13": ("truth that is not known in full", {
+        "works": ["ala:j13_one_strong_hour_is_enough_but_does_not_give_the_maximum",
+                  "ala:j13_cold_at_noon_belongs_to_both_halves_and_once_to_the_day",
+                  "ala:j13_wind_cold_and_rain_do_not_wait_for_each_other"],
+        "refuses": ["ala:j13_dry_morning_does_not_tell_of_the_day",
+                    "ala:j13_unknown_rain_leaves_known_what_does_not_depend_on_it"],
+    }),
+    "J14": ("history of the errors", {
+        "works": ["ala:j14_eight_dates_make_a_median_and_seven_do_not",
+                  "ala:j14_history_is_21_dates_before_the_run", "ala:j14_only_the_hut_is_lifted"],
+        "refuses": ["ala:j14_withdrawn_or_late_parts_take_their_date_away",
+                    "ala:j14_other_hours_leads_and_doubtful_dates_do_not_take_part"],
+    }),
+    "J15": ("precipitation inside of the common share", {
+        "works": ["ala:j15_weights_keep_the_probability_and_the_order",
+                  "ala:j15_mark_waits_for_the_water_only"],
+        "refuses": ["ala:j15_fit_serves_only_its_own_window", "ala:j15_damaged_sets_are_refused",
+                    "valley:rain_without_a_calibration_is_not_zero"],
+    }),
+    "J16": ("choice of a date", {
+        "works": ["ala:j16_first_date_stays_until_the_margin",
+                  "ala:j16_rules_on_the_same_plans", "ala:j16_choices_of_the_archive"],
+        "refuses": ["ala:j16_refusal_does_not_depend_on_the_margin",
+                    "ala:j16_refusals_of_the_archive", "ala:j16_cold_gives_way_to_a_gust"],
+    }),
+    "J17": ("the way back", {
+        "works": ["ala:j17_worsening_after_noon"],
+        "refuses": ["ala:j17_margin_itself_is_not_enough_for_two_dates"],
+    }),
+    "J18": ("signal that is taken back", {
+        "works": ["ala:j18_change_of_two_shares", "ala:j18_all_planned_pairs",
+                  "ala:j18_changes_on_the_days_with_all_measurements"],
+        "refuses": ["ala:j18_common_signal_hides_the_cold",
+                    "ala:j18_signal_moves_into_the_afternoon"],
+    }),
+    "J19": ("the last forecasts and releases are lost, server only", {
+        "works": ["ala:j19_older_forecasts_stay_as_they_were",
+                  "ala:j19_archive_without_the_last_forecasts",
+                  "ala:j19_hut_lives_on_the_last_release_and_then_on_none"],
+        "refuses": ["ala:lost_forecast_does_not_clear_a_signal",
+                    "ala:j19_hut_without_a_clock_or_a_whole_release_shows_nothing"],
+    }),
+    "J20": ("the same release with and without the outings", {
+        "works": ["lab:published_release_does_not_depend_on_the_outings"],
+        "refuses": ["valley:full_quota_stops_only_the_calculation",
+                    "valley:conflict_leaves_the_first_forecast_and_the_other_candidates"],
+    }),
 }
 PASSED, FAILED, SKIPPED, ABSENT = "passed", "failed", "not run", "no such test"
 RESULTS = {"ok": PASSED, "FAILED": FAILED, "ignored": SKIPPED}
@@ -299,6 +409,8 @@ def build(place):
              "sources sha256": digest([*sources, Path("Cargo.toml"), Path("Cargo.lock")])}
     for name in ("valley", "edge", "lab"):
         facts[f"{name} sha256"] = hashlib.sha256((place / name).read_bytes()).hexdigest()
+    for path in sorted(Path("doc").glob("*/SHA256SUMS")):
+        facts[f"{path.parent} sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     for path in sorted(Path("config").glob("*.yaml")):
         facts[f"{path} sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     return facts
@@ -319,8 +431,9 @@ def main():
         sys.exit(f"no tests in {logs[0]}")
     facts = build(places[0])
 
-    root = ET.Element("testsuites", name="A01-A16, T01-T16")
-    lines = ["# A01-A16, T01-T16", "", *(f"- {name}: `{value}`" for name, value in facts.items()), "",
+    root = ET.Element("testsuites", name="A01-A16, T01-T16, J01-J20")
+    lines = ["# A01-A16, T01-T16, J01-J20", "",
+             *(f"- {name}: `{value}`" for name, value in facts.items()), "",
              "| Scenario | Kind | Test | Result |", "|---|---|---|---|"]
     bad = []
     for scenario, (title, kinds) in SCENARIOS.items():
