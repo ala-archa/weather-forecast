@@ -22,7 +22,7 @@ pub use self::ensembles::{ENSEMBLE_FIELDS, EnsembleFields};
 pub use self::excerpt::Excerpt;
 pub use self::label::{
     HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT, Label, LabelError,
-    hourly_label, label_window,
+    hourly_label, is_strict, label_window,
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
 pub use self::models::{

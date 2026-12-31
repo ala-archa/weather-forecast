@@ -4,7 +4,7 @@
 mod common;
 
 use ala::domain::{Gap, Quality, Reading, Suspicion, UtcHour, UtcInstant};
-use ala::ingest::{HUT, HUT_TEMPERATURE, Label, LabelError, hourly_label, label_window};
+use ala::ingest::{HUT, HUT_TEMPERATURE, Label, LabelError, hourly_label, is_strict, label_window};
 use ala::store::{Archive, ArchiveError, Received};
 use ala::wire::{Page, Sample};
 use common::fresh_dir;
@@ -339,4 +339,51 @@ fn delayed_measurements_do_not_reach_earlier_cutoffs() {
     let found = valley.label(9, 16).unwrap();
     assert_eq!((found.id, found.ready_at), (1, at("15:30:00")));
     assert_eq!(valley.label(12, 16), None);
+}
+
+/// Measurements at the given seconds from 22:00, the first of them stands for the hour.
+fn strict(seconds: &[i64], cutoff: UtcHour) -> Option<bool> {
+    let ids = 1..;
+    let known: Vec<_> = ids
+        .zip(seconds)
+        .map(|(id, second)| good(id, after("22:00:00", *second), -5.0))
+        .collect();
+    is_strict(hour(22), after("22:00:00", seconds[0]), cutoff, &known)
+}
+
+#[test]
+fn narrow_mask_needs_a_close_measurement_away_from_gaps() {
+    let next = hour(23);
+    // Closer than half an hour to each other, on both sides.
+    let around = [-1799, 1799];
+    let with = |offset| [&[offset][..], &around].concat();
+    assert_eq!(strict(&with(0), next), Some(true));
+    assert_eq!(strict(&[60, -1739, 1859], next), Some(true));
+    assert_eq!(strict(&[-60, -1859, 1739], next), Some(true));
+    assert_eq!(strict(&[61, -1738, 1860], next), Some(false));
+    assert_eq!(strict(&[-61, -1860, 1738], next), Some(false));
+    // Half an hour is a gap already.
+    assert_eq!(strict(&[0, -1800, 1799], next), Some(false));
+    assert_eq!(strict(&[0, -1799, 1800], next), Some(false));
+    // 10 minutes from a gap are enough, a second less is not.
+    assert_eq!(strict(&[0, -600, 600], next), Some(true));
+    assert_eq!(strict(&[0, -599, 600], next), Some(false));
+    assert_eq!(strict(&[0, -600, 599], next), Some(false));
+}
+
+/// What follows is not known yet, but what is wrong already stays so.
+#[test]
+fn narrow_mask_waits_for_the_end_of_a_possible_gap() {
+    let known = |seconds: &[i64]| -> Vec<Received> {
+        let one = |(id, second): (u64, &i64)| good(id, after("22:00:00", *second), -5.0);
+        (1..).zip(seconds).map(one).collect()
+    };
+    let far = |cutoff| is_strict(hour(22), at("22:00:00"), cutoff, &known(&[0, -1000, 100]));
+    assert_eq!(far(hour(22)), None);
+    assert_eq!(far(hour(23)), Some(false));
+    // A measurement without a value does not fill a gap.
+    let mut gone = known(&[0, -1000, 1000]);
+    gone[2].sample.value = None;
+    let found = is_strict(hour(22), at("22:00:00"), hour(23), &gone);
+    assert_eq!(found, Some(false));
 }

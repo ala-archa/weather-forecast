@@ -50,7 +50,7 @@ pub fn start(
     Ok(sender)
 }
 
-struct Worker {
+pub struct Worker {
     root: PathBuf,
     mode: Mode,
     station: Station,
@@ -126,14 +126,14 @@ type Ways = [Vec<FrozenHour>; 6];
 
 /// How many forecasts were fixed.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Count {
+pub struct Count {
     new: usize,
     /// Of them those that are only for the history.
     late: usize,
 }
 
 impl Worker {
-    fn new(config: &Loaded<ValleySettings>, experiment: String) -> Self {
+    pub fn new(config: &Loaded<ValleySettings>, experiment: String) -> Self {
         let clock = &config.project.clock;
         Self {
             root: config.node.root.clone(),
@@ -162,7 +162,7 @@ impl Worker {
 
     /// Calculates the candidates of a closed cutoff out of what was known at it, however
     /// late it is now. Each keeps the time of its own fixing. Returns their number.
-    fn freeze(
+    pub fn freeze(
         &self,
         closed: Closed,
         now: impl Fn() -> Option<UtcInstant>,

@@ -74,6 +74,29 @@ fn fetch_refuses_times_that_are_not_clear() {
     }
 }
 
+/// Before the state is opened.
+#[test]
+fn replay_refuses_unclear_questions() {
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    let [project, node, lab] =
+        ["project", "valley", "lab"].map(|name| format!("{config}/{name}.yaml"));
+    let hour = "2026-12-29T06:00:00Z";
+    let ask = |kind: &str, to: &str| {
+        let out = run(&["replay", &project, &node, kind, hour, to, to, "report"]).unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(ask("archive", hour).contains("either operational or simulated"));
+    assert!(ask("operational", "2026-12-29T06:30:00Z").contains("not on a whole UTC hour"));
+    assert!(ask("operational", "2026-12-29T05:00:00Z").contains("must follow"));
+    // The option of the stand comes before the files.
+    let of_lab = [
+        "replay", "--lab", &lab, &project, &node, "archive", hour, hour, hour, "report",
+    ];
+    assert_eq!(run(&of_lab).unwrap().status.code(), Some(1));
+    assert_eq!(run(&of_lab[..9]).unwrap().status.code(), Some(2));
+}
+
 #[test]
 fn check_config_reports_the_result() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");

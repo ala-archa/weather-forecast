@@ -16,6 +16,8 @@ pub enum Lead {
     Frame(u32),
     /// Hours after the start of the only model run.
     Model(u32),
+    /// Whole days of the archive of former runs, whose exact hours are not known.
+    Day(u32),
 }
 
 impl Lead {
@@ -23,6 +25,7 @@ impl Lead {
         match self {
             Self::Frame(_) => "frame",
             Self::Model(_) => "model",
+            Self::Day(_) => "previous_day",
         }
     }
 
@@ -30,6 +33,7 @@ impl Lead {
     /// and the reserve stay apart from the frames that are issued as a forecast.
     pub fn groups(self) -> Vec<(u32, u32)> {
         let (lead, ranges): (_, &[(u32, u32)]) = match self {
+            Self::Day(day) => return vec![(day, day)],
             Self::Frame(lead) => (
                 lead,
                 &[
@@ -98,12 +102,35 @@ impl Period {
     }
 }
 
-/// One value that a method should have given.
+/// One value that a method should have given, with that of the control for the same hour
+/// of the same cutoff. Only what was there in time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Case {
     pub target: UtcHour,
     pub forecast: Option<f64>,
+    pub control: Option<f64>,
     pub truth: Option<f64>,
+}
+
+/// Which cases the errors are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SampleKind {
+    /// All where the control has a value: it is what a user would get instead of a method
+    /// that has none. The main one.
+    Service,
+    /// Only where both have a value. It flatters a method that fails in hard weather.
+    Paired,
+}
+
+impl SampleKind {
+    pub const ALL: [Self; 2] = [Self::Service, Self::Paired];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Service => "service",
+            Self::Paired => "paired",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -111,13 +138,18 @@ pub struct Score {
     pub planned: usize,
     pub truths: usize,
     pub forecasts: usize,
+    pub controls: usize,
+    /// Cases with errors.
     pub pairs: usize,
+    /// How many of the pairs have got the value of the control instead.
+    pub control_returns: usize,
     /// Different hours among the pairs. Many forecasts of an hour are one weather.
     pub targets: usize,
     /// Different local dates among the pairs.
     pub days: usize,
     /// Absent without pairs.
     pub errors: Option<Errors>,
+    pub control_errors: Option<Errors>,
 }
 
 /// Of the forecast minus the measurement.
@@ -130,24 +162,36 @@ pub struct Errors {
     pub rmse: f64,
 }
 
-pub fn score<'a>(cases: impl IntoIterator<Item = &'a Case>) -> Score {
+pub fn score<'a>(sample: SampleKind, cases: impl IntoIterator<Item = &'a Case>) -> Score {
     let mut score = Score::default();
     let mut targets = BTreeSet::new();
-    let mut errors = Vec::new();
+    let (mut errors, mut control_errors) = (Vec::new(), Vec::new());
     for case in cases {
         score.planned += 1;
         score.truths += usize::from(case.truth.is_some());
         score.forecasts += usize::from(case.forecast.is_some());
-        if let (Some(forecast), Some(truth)) = (case.forecast, case.truth) {
-            errors.push(forecast - truth);
-            targets.insert(case.target);
-        }
+        score.controls += usize::from(case.control.is_some());
+        let (Some(control), Some(truth)) = (case.control, case.truth) else {
+            continue;
+        };
+        let forecast = match (case.forecast, sample) {
+            (Some(forecast), _) => forecast,
+            (None, SampleKind::Service) => {
+                score.control_returns += 1;
+                control
+            }
+            (None, SampleKind::Paired) => continue,
+        };
+        errors.push(forecast - truth);
+        control_errors.push(control - truth);
+        targets.insert(case.target);
     }
     let local_day = |hour: &UtcHour| (hour.start().unix() + LOCAL_S).div_euclid(86_400);
     score.pairs = errors.len();
     score.targets = targets.len();
     score.days = targets.iter().map(local_day).collect::<BTreeSet<_>>().len();
     score.errors = summary(&errors);
+    score.control_errors = summary(&control_errors);
     score
 }
 
@@ -184,8 +228,17 @@ mod tests {
         assert_eq!(frame(72), [(72, 83)]);
         assert_eq!(frame(84), []);
         assert_eq!(Lead::Model(72).groups(), [(49, 72)]);
-        assert_ne!(Lead::Model(24), Lead::Frame(24));
-        assert_ne!(Lead::Model(24).axis(), Lead::Frame(24).axis());
+        // The first day of the archive of former runs is not the frame 24 either.
+        let kinds = [
+            Lead::Frame(24),
+            Lead::Model(24),
+            Lead::Day(1),
+            Lead::Day(24),
+        ];
+        let keys = kinds.map(|lead| (lead.axis(), lead.groups()));
+        assert_eq!(keys[2], ("previous_day", vec![(1, 1)]));
+        let axes: BTreeSet<_> = keys.iter().map(|(axis, _)| axis).collect();
+        assert_eq!(axes.len(), 3);
     }
 
     #[test]
@@ -212,29 +265,58 @@ mod tests {
         assert_eq!(Period::of(hour("2026-05-31T18"))[2], Summer);
     }
 
-    #[test]
-    fn what_is_missing_is_counted_and_never_replaced() {
-        let case = |target, forecast, truth| Case {
+    fn case(target: &str, [forecast, control, truth]: [Option<f64>; 3]) -> Case {
+        Case {
             target: hour(target),
             forecast,
+            control,
             truth,
-        };
+        }
+    }
+
+    /// The example of the addendum for T12.
+    #[test]
+    fn missing_forecast_is_paid_for_by_the_control() {
         let cases = [
-            case("2026-12-30T17", Some(-4.0), Some(-5.0)),
-            // The same hour in a later forecast, and the next local day.
-            case("2026-12-30T17", Some(-8.0), Some(-5.0)),
-            case("2026-12-30T18", Some(-5.0), Some(-5.0)),
-            case("2026-12-30T19", None, Some(-5.0)),
-            case("2026-12-30T20", Some(-5.0), None),
+            case("2026-12-30T17", [Some(1.0), Some(2.0), Some(0.0)]),
+            case("2026-12-30T18", [None, Some(4.0), Some(0.0)]),
         ];
-        let found = score(&cases);
-        assert_eq!((found.planned, found.truths, found.forecasts), (5, 4, 4));
-        assert_eq!((found.pairs, found.targets, found.days), (3, 2, 2));
-        let errors = found.errors.unwrap();
-        assert!((errors.mae - 4.0 / 3.0).abs() < 1e-12);
-        assert!((errors.bias + 2.0 / 3.0).abs() < 1e-12);
-        assert!((errors.p90 - 2.6).abs() < 1e-12);
-        assert!((errors.rmse - (10.0_f64 / 3.0).sqrt()).abs() < 1e-12);
-        assert_eq!(score(&cases[3..]).errors, None);
+        let of = |sample| {
+            let one = score(sample, &cases);
+            let mae = |errors: Option<Errors>| errors.unwrap().mae;
+            let errors = (mae(one.errors), mae(one.control_errors));
+            (one.pairs, one.control_returns, errors)
+        };
+        assert_eq!(of(SampleKind::Service), (2, 1, (2.5, 3.0)));
+        assert_eq!(of(SampleKind::Paired), (1, 0, (1.0, 2.0)));
+    }
+
+    #[test]
+    fn what_is_missing_is_counted_and_never_replaced() {
+        let known = Some(-5.0);
+        let cases = [
+            case("2026-12-30T17", [Some(-4.0), known, known]),
+            // The same hour in a later forecast, and the next local day.
+            case("2026-12-30T17", [Some(-8.0), known, known]),
+            case("2026-12-30T18", [known, known, known]),
+            // Without the control nothing can stand for it, not even in the service.
+            case("2026-12-30T19", [None, None, known]),
+            case("2026-12-30T19", [known, None, known]),
+            case("2026-12-30T20", [known, known, None]),
+        ];
+        for sample in SampleKind::ALL {
+            let found = score(sample, &cases);
+            let counts = (found.planned, found.truths, found.forecasts, found.controls);
+            assert_eq!(counts, (6, 5, 5, 4));
+            assert_eq!((found.pairs, found.targets, found.days), (3, 2, 2));
+            assert_eq!(found.control_returns, 0);
+            let errors = found.errors.unwrap();
+            assert!((errors.mae - 4.0 / 3.0).abs() < 1e-12);
+            assert!((errors.bias + 2.0 / 3.0).abs() < 1e-12);
+            assert!((errors.p90 - 2.6).abs() < 1e-12);
+            assert!((errors.rmse - (10.0_f64 / 3.0).sqrt()).abs() < 1e-12);
+            assert_eq!(found.control_errors.unwrap().mae, 0.0);
+            assert_eq!(score(sample, &cases[3..]).errors, None);
+        }
     }
 }

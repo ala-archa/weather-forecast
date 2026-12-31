@@ -20,7 +20,7 @@ const DATABASE_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Longest time from a cutoff to a forecast that is compared as one made in time.
-const IN_TIME_S: i64 = 8 * 60;
+pub const IN_TIME_S: i64 = 8 * 60;
 
 const SCHEMA: &str = "
     CREATE TABLE forecasts (

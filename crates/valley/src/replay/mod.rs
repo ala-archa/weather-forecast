@@ -10,18 +10,24 @@ mod output;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::ffi::OsStr;
+use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::Value;
 
 use ala::config::{Algorithm, ConfigError, Loaded, ValleySettings};
-use ala::domain::{Sha256Digest, SourceId, UtcHour, UtcInstant, UtcSecond};
-use ala::ingest::{Arrivals, ControlPoint, LabelError, Truth, label_window, temperatures};
-use ala::store::{Archive, Catalog, ForecastLog, Frozen, FrozenHour, KnownSeries, SnapshotStore};
+use ala::domain::{Seq, Sha256Digest, SourceId, StreamId, UtcHour, UtcInstant, UtcSecond};
+use ala::ingest::{
+    Arrivals, ControlPoint, LabelError, Truth, is_strict, label_window, temperatures,
+};
+use ala::store::{
+    Archive, Catalog, Event, EventLog, ForecastLog, Frozen, FrozenHour, KnownSeries, SnapshotStore,
+    is_in_time,
+};
 
 use crate::hut::{self, Calculated};
 
@@ -36,12 +42,20 @@ const ASSUMED_DELAYS_MIN: [(&str, i64); 6] = [
     ("ifs_ens025", 425 + 60),
 ];
 
+/// All assumed arrivals once more so much later: a result that depends on such a delay
+/// is not to be relied upon.
+const LATER_S: i64 = 2 * 3600;
+
 /// Where the times of the forecasts and of their inputs come from. It has nothing to do
 /// with the mode of delivery and that of the temperature evaluation.
 #[derive(Debug, Clone, PartialEq)]
 enum Availability {
     Operational,
-    Simulated { delays_s: BTreeMap<SourceId, i64> },
+    Simulated {
+        delays_s: BTreeMap<SourceId, i64>,
+        /// Already a part of the delays.
+        later_s: i64,
+    },
 }
 
 impl Availability {
@@ -99,7 +113,10 @@ enum Reproduced {
 struct Forecast {
     variant: String,
     cutoff: UtcHour,
+    /// Absent with assumed arrivals.
     snapshot: Option<Sha256Digest>,
+    /// Why it may not be compared at any hour.
+    refusal: Option<&'static str>,
     /// With assumed arrivals it is the cutoff itself.
     frozen_at: UtcInstant,
     details: Value,
@@ -122,13 +139,56 @@ struct Pair {
     frozen_at: Option<UtcInstant>,
     truth: Result<f64, String>,
     observed_at: Option<UtcInstant>,
+    /// When both the forecast and the measurement were known.
+    ready_at: Option<UtcInstant>,
+    /// Whether the hour passes the narrow mask too, absent while that is not known.
+    is_strict: Option<bool>,
 }
+
+/// What the server did with a cutoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Closed,
+    Missed,
+}
+
+/// A release and what the hut has answered. The journal does not tell its cutoff.
+#[derive(Debug, Default)]
+struct Delivery {
+    released_at: Option<UtcInstant>,
+    /// The first of the nodes.
+    confirmed_at: Option<UtcInstant>,
+    refused_at: Option<UtcInstant>,
+}
+
+#[derive(Debug, Default)]
+struct Journal {
+    works: BTreeMap<UtcHour, Work>,
+    /// By the stream and the number.
+    deliveries: BTreeMap<(String, Seq), Delivery>,
+}
+
+impl Journal {
+    fn delivery(&mut self, stream: &StreamId, seq: Seq) -> &mut Delivery {
+        self.deliveries
+            .entry((stream.to_string(), seq))
+            .or_default()
+    }
+}
+
+/// The truth of an hour and whether it passes the narrow mask.
+type Known = (Truth, Option<bool>);
 
 /// Everything that a report is made of.
 struct Findings {
     /// In the order of the report, the control first.
     methods: Vec<String>,
+    /// Those of the journal, the control first.
+    variants: Vec<String>,
+    cutoffs: Vec<UtcHour>,
     forecasts: Vec<Forecast>,
+    /// Empty with assumed arrivals: they never happened.
+    journal: Journal,
     pairs: Vec<Pair>,
 }
 
@@ -162,25 +222,38 @@ fn run(
     span: Span,
     dir: &Path,
 ) -> Result<Vec<String>, Box<dyn Error>> {
-    let availability = match kind.to_str() {
-        Some("operational") => Availability::Operational,
-        Some("simulated") => Availability::Simulated {
-            delays_s: assumed_delays()?,
-        },
+    let is_real = match kind.to_str() {
+        Some("operational") => true,
+        Some("simulated") => false,
         _ => return Err("the replay is either operational or simulated".into()),
     };
     // The stores create themselves, a mistake in the path must not leave empty ones.
     if !config.node.root.is_dir() {
         return Err(format!("{}: there is no state", config.node.root.display()).into());
     }
-    let found = find(config, &availability, span)?;
-    output::write(dir, config, &availability, span, &found)
+    let report = |availability: &Availability, dir: &Path| {
+        let found = find(config, availability, span)?;
+        output::write(dir, config, availability, span, &found)
+    };
+    if is_real {
+        return report(&Availability::Operational, dir);
+    }
+    let mut lines = Vec::new();
+    for (name, later_s) in [("as-assumed", 0), ("2h-later", LATER_S)] {
+        let availability = Availability::Simulated {
+            delays_s: assumed_delays(later_s)?,
+            later_s,
+        };
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        lines.extend(report(&availability, &dir.join(name))?);
+    }
+    Ok(lines)
 }
 
-fn assumed_delays() -> Result<BTreeMap<SourceId, i64>, Box<dyn Error>> {
+fn assumed_delays(later_s: i64) -> Result<BTreeMap<SourceId, i64>, Box<dyn Error>> {
     let delays = ASSUMED_DELAYS_MIN.iter();
     delays
-        .map(|(source, minutes)| Ok((source.parse()?, minutes * 60)))
+        .map(|(source, minutes)| Ok((source.parse()?, minutes * 60 + later_s)))
         .collect()
 }
 
@@ -193,9 +266,12 @@ fn find(
     let store = SnapshotStore::open(root, mode)?;
     let catalog = Catalog::open(root, mode)?;
     let models = (&store, &catalog);
-    let forecasts = match availability {
-        Availability::Operational => kept(config, models, span)?,
-        Availability::Simulated { delays_s } => assumed(config, models, span, delays_s)?,
+    let (forecasts, journal) = match availability {
+        Availability::Operational => (kept(config, models, span)?, journal(config, span)?),
+        Availability::Simulated { delays_s, .. } => {
+            let forecasts = assumed(config, models, span, delays_s)?;
+            (forecasts, Journal::default())
+        }
     };
     let truths = truths(config, span)?;
     let families = config.project.forecast.primary_families.iter();
@@ -207,17 +283,21 @@ fn find(
         })
         .collect::<Result<_, serde_json::Error>>()?;
     let control = Algorithm::Baseline1.id();
-    let mut others: Vec<&str> = forecasts.iter().map(|one| one.variant.as_str()).collect();
-    others.sort_unstable();
-    others.dedup();
-    others.retain(|one| *one != control);
+    let others: BTreeSet<&str> = forecasts.iter().map(|one| one.variant.as_str()).collect();
+    let others: Vec<&str> = others.into_iter().filter(|one| *one != control).collect();
 
+    let by_key: BTreeMap<_, _> = forecasts
+        .iter()
+        .map(|one| ((one.variant.as_str(), one.cutoff), one))
+        .collect();
     let mut pairs = Vec::new();
     let mut add = |method: &str, variant: &str, family: Option<usize>| {
         for cutoff in span.cutoffs()? {
-            let forecast = forecasts
-                .iter()
-                .find(|one| one.variant == variant && one.cutoff == cutoff);
+            let forecast = by_key.get(&(variant, cutoff)).copied();
+            let forecast = forecast.ok_or(match journal.works.get(&cutoff) {
+                Some(Work::Missed) => "server_stopped",
+                _ => "no_forecast",
+            });
             pairs.extend(pairs_of(
                 config,
                 (method, family),
@@ -236,12 +316,15 @@ fn find(
     for other in &others {
         add(other, other, None)?;
     }
-    let methods = [control.to_owned()].into_iter();
     let families = families.into_iter().map(|(name, _)| name);
-    let others = others.into_iter().map(str::to_owned);
+    let others: Vec<String> = others.into_iter().map(str::to_owned).collect();
+    let control = || [control.to_owned()].into_iter();
     Ok(Findings {
-        methods: methods.chain(families).chain(others).collect(),
+        methods: control().chain(families).chain(others.clone()).collect(),
+        variants: control().chain(others).collect(),
+        cutoffs: span.cutoffs()?,
         forecasts,
+        journal,
         pairs,
     })
 }
@@ -264,6 +347,7 @@ fn kept(
             else {
                 continue;
             };
+            let refusal = refusal(models.0, cutoff, &frozen);
             let reproduced = (variant == control).then(|| repeat(config, models, cutoff, &frozen));
             let Frozen {
                 snapshot,
@@ -273,9 +357,53 @@ fn kept(
             } = frozen;
             found.push(Forecast {
                 snapshot: Some(snapshot),
+                refusal,
                 reproduced,
                 ..forecast(&variant, cutoff, frozen_at, Calculated { details, hours })?
             });
+        }
+    }
+    Ok(found)
+}
+
+/// Why a forecast may not be compared, whatever the hour is.
+fn refusal(store: &SnapshotStore, cutoff: UtcHour, frozen: &Frozen) -> Option<&'static str> {
+    // Saving what is there already writes nothing and tells its digest.
+    let snapshot = store.load(cutoff).and_then(|one| store.save(&one));
+    match snapshot {
+        Err(_) => Some("no_snapshot"),
+        Ok(snapshot) if snapshot != frozen.snapshot => Some("other_snapshot"),
+        Ok(_) => None,
+    }
+}
+
+/// Events that were known at the time of the report.
+fn journal(config: &Loaded<ValleySettings>, span: Span) -> Result<Journal, Box<dyn Error>> {
+    let log = EventLog::open(&config.node.root)?;
+    let mut found = Journal::default();
+    let since = UtcInstant::from(span.from.start());
+    for one in log.known_at(span.as_of.start().into(), log.last_number()?)? {
+        let at = Some(one.happened_at);
+        let is_asked = one.happened_at >= since;
+        match one.event {
+            Event::Closed { cutoff, .. } => {
+                found.works.insert(cutoff, Work::Closed);
+            }
+            Event::Missed { cutoff } => {
+                found.works.insert(cutoff, Work::Missed);
+            }
+            Event::Released { stream, seq, .. } if is_asked => {
+                found.delivery(&stream, seq).released_at = at;
+            }
+            Event::Confirmed { stream, seq, .. } if is_asked => {
+                let one = found.delivery(&stream, seq);
+                one.confirmed_at = one.confirmed_at.or(at);
+            }
+            Event::Refused { stream, seq, .. } if is_asked => {
+                let one = found.delivery(&stream, seq);
+                one.refused_at = one.refused_at.or(at);
+            }
+            Event::Released { .. } | Event::Confirmed { .. } | Event::Refused { .. } => {}
         }
     }
     Ok(found)
@@ -336,6 +464,7 @@ fn forecast(
         variant: variant.to_owned(),
         cutoff,
         snapshot: None,
+        refusal: None,
         frozen_at,
         details: serde_json::from_str(&details)?,
         hours,
@@ -349,7 +478,7 @@ fn forecast(
 fn truths(
     config: &Loaded<ValleySettings>,
     span: Span,
-) -> Result<BTreeMap<UtcHour, Truth>, Box<dyn Error>> {
+) -> Result<BTreeMap<UtcHour, Known>, Box<dyn Error>> {
     let archive = Archive::open(&config.node.root, config.node.stream.clone())?;
     let station = &config.project.station;
     let hut = [ControlPoint::hut(station.location(), station.elevation_m)];
@@ -360,7 +489,12 @@ fn truths(
     for hour in span.from.range(count)? {
         let known = archive.known_at(span.as_of, label_window(hour)?)?;
         match temperatures(hour, span.as_of, &hut, &known, &KnownSeries::new()) {
-            Ok(truths) => found.extend(truths.into_iter().map(|truth| (hour, truth))),
+            Ok(truths) => found.extend(truths.into_iter().map(|truth| {
+                let strict = truth
+                    .observed_at
+                    .and_then(|time| is_strict(hour, time, span.as_of, &known));
+                (hour, (truth, strict))
+            })),
             Err(LabelError::WindowOpen(_)) => {}
             Err(error) => return Err(error.into()),
         }
@@ -376,16 +510,19 @@ fn pairs_of(
     config: &Loaded<ValleySettings>,
     (method, family): (&str, Option<usize>),
     cutoff: UtcHour,
-    forecast: Option<&Forecast>,
-    truths: &BTreeMap<UtcHour, Truth>,
+    forecast: Result<&Forecast, &'static str>,
+    truths: &BTreeMap<UtcHour, Known>,
 ) -> Result<Vec<Pair>, Box<dyn Error>> {
     let mut pairs = Vec::new();
     for (frame, target) in (0..).zip(cutoff.range(frames(config))?) {
-        let truth = truths.get(&target);
+        let (truth, is_strict) = match truths.get(&target) {
+            Some((truth, is_strict)) => (Some(truth), *is_strict),
+            None => (None, None),
+        };
         let observed_at = truth.and_then(|truth| truth.observed_at);
         let (value, run) = match forecast {
-            None => (Err("no_forecast"), None),
-            Some(one) => {
+            Err(reason) => (Err(reason), None),
+            Ok(one) => {
                 let hour = one.hours.iter().find(|hour| hour.start == target.start());
                 let (value, run) = match family {
                     None => (
@@ -395,11 +532,14 @@ fn pairs_of(
                     Some(number) => voice(&one.details, hour, number)?,
                 };
                 let value = value.ok_or("no_model").and_then(|value| {
-                    timely(cutoff, one.frozen_at, target, observed_at).map(|()| value)
+                    timely(cutoff, one.frozen_at, target, observed_at)?;
+                    one.refusal.map_or(Ok(value), Err)
                 });
                 (value, run)
             }
         };
+        let frozen_at = forecast.ok().map(|one| one.frozen_at);
+        let known_at = truth.and_then(|truth| truth.ready_at);
         pairs.push(Pair {
             method: method.to_owned(),
             cutoff,
@@ -407,30 +547,38 @@ fn pairs_of(
             target,
             run,
             forecast: value,
-            frozen_at: forecast.map(|one| one.frozen_at),
+            frozen_at,
             truth: truth.map_or(Err("pending".to_owned()), |truth| {
                 truth.value.map_err(|refusal| refusal.to_string())
             }),
             observed_at,
+            ready_at: frozen_at.zip(known_at).map(|(one, other)| one.max(other)),
+            is_strict,
         });
     }
     Ok(pairs)
 }
 
-/// Whether the forecast was fixed before anybody could know the result. The current hour
-/// is only a diagnosis, it is never ahead.
+/// Why the forecast may not be compared as one made ahead of the hour. The current hour is
+/// only a diagnosis: it is never ahead, so it is judged as the next one.
 fn timely(
     cutoff: UtcHour,
     frozen_at: UtcInstant,
     target: UtcHour,
     observed_at: Option<UtcInstant>,
 ) -> Result<(), &'static str> {
+    let ahead = target.max(cutoff.checked_add(1).unwrap_or(target));
+    // The window of a measurement opens long after the limit, so it needs no other check.
+    if is_in_time(cutoff, frozen_at, ahead.start()) {
+        return Ok(());
+    }
     let target_at = UtcInstant::from(target.start());
     let known_from = observed_at.map_or(target_at, |time| time.min(target_at));
-    if target > cutoff && frozen_at >= known_from {
-        return Err("after_target");
-    }
-    Ok(())
+    Err(if target > cutoff && frozen_at >= known_from {
+        "after_target"
+    } else {
+        "late"
+    })
 }
 
 /// Temperature that one family has given to the blend, and the run it comes from.

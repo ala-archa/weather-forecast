@@ -10,14 +10,21 @@ use std::path::Path;
 use serde_json::json;
 
 use ala::config::{Loaded, ValleySettings};
-use ala::core::{Case, Errors, Lead, Period, score};
-use ala::domain::Sha256Digest;
+use ala::core::{Case, Errors, Lead, Period, SampleKind, score};
+use ala::domain::{Sha256Digest, UtcHour};
+use ala::store::IN_TIME_S;
 
-use super::{Availability, Findings, Pair, Reproduced, Span};
+use super::{Availability, Findings, Pair, Reproduced, Span, Work, timely};
 use crate::hut;
 
 /// An exact lead, or the first and the last one of a group.
 type Leads = (&'static str, u32, u32);
+
+/// Values of the control by the cutoff and the frame.
+type Controls = BTreeMap<(UtcHour, u32), Option<f64>>;
+
+/// All usable measurements, and only those of the narrow mask.
+const MASKS: [&str; 2] = ["main", "strict"];
 
 /// Writes the report into a new directory and returns the lines for the operator. The
 /// manifest comes last: a report without it is not complete.
@@ -42,6 +49,9 @@ pub fn write(
     manifest["run_id"] = json!(run_id);
     save("forecasts.csv", &forecasts)?;
     save("pairs.csv", &pairs)?;
+    if matches!(availability, Availability::Operational) {
+        save("deliveries.csv", &deliveries(found))?;
+    }
     save("coverage.csv", &coverage(run_id, found))?;
     save("scores.csv", &scores((run_id, availability, span), found))?;
     save(
@@ -58,21 +68,24 @@ fn manifest(
     found: &Findings,
 ) -> serde_json::Value {
     let place = hut::key(&config.project.station, span.from, String::new());
-    let (delays, frozen_at) = match availability {
-        Availability::Operational => (None, "kept in the journal"),
-        Availability::Simulated { delays_s } => {
+    let (delays, later_s, frozen_at) = match availability {
+        Availability::Operational => (None, None, "kept in the journal"),
+        Availability::Simulated { delays_s, later_s } => {
             let names = delays_s
                 .iter()
                 .map(|(one, delay)| (one.to_string(), *delay));
             let delays: BTreeMap<_, _> = names.collect();
-            (Some(delays), "assumed to be the cutoff")
+            (Some(delays), Some(later_s), "assumed to be the cutoff")
         }
     };
     json!({
         "format": "ala-replay-1",
         "availability_mode": availability.name(),
         "assumed_delays_s": delays,
+        "all_later_by_s": later_s,
         "frozen_at": frozen_at,
+        "in_time_s": IN_TIME_S,
+        "main_sample": SampleKind::Service.name(),
         "program": env!("CARGO_PKG_VERSION"),
         "mode": config.node.mode.to_string(),
         "project_sha256": config.project_digest,
@@ -100,24 +113,66 @@ fn code<T, E: ToString>(value: &Result<T, E>) -> String {
     }
 }
 
+/// Every cutoff of every variant, with those that have no forecast at all.
 fn forecasts(found: &Findings) -> String {
-    let mut text = "variant,cutoff,frozen_at,snapshot,sha256,reproduced\n".to_owned();
-    for one in &found.forecasts {
-        let reproduced = one.reproduced.map(|one| match one {
-            Reproduced::Same => "same",
-            Reproduced::OtherInputs => "other_inputs",
-            Reproduced::OtherResult => "other_result",
-            Reproduced::Failed => "failed",
-        });
+    let by_key: BTreeMap<_, _> = found
+        .forecasts
+        .iter()
+        .map(|one| ((&one.variant, one.cutoff), one))
+        .collect();
+    let mut text =
+        "variant,cutoff,server,state,delay_s,frozen_at,snapshot,sha256,reproduced\n".to_owned();
+    for variant in &found.variants {
+        for cutoff in &found.cutoffs {
+            let server = found.journal.works.get(cutoff).map(|one| match one {
+                Work::Closed => "closed",
+                Work::Missed => "missed",
+            });
+            let kept = by_key.get(&(variant, *cutoff)).copied();
+            let start = cutoff.start().into();
+            let state = kept.map_or("absent", |one| {
+                let is_late = timely(*cutoff, one.frozen_at, *cutoff, None).is_err();
+                one.refusal
+                    .unwrap_or(if is_late { "late" } else { "in_time" })
+            });
+            let delay = kept.map(|one| one.frozen_at.nanos_since(start) as f64 / 1e9);
+            let reproduced = kept.and_then(|one| one.reproduced).map(|one| match one {
+                Reproduced::Same => "same",
+                Reproduced::OtherInputs => "other_inputs",
+                Reproduced::OtherResult => "other_result",
+                Reproduced::Failed => "failed",
+            });
+            let _ = writeln!(
+                text,
+                "{variant},{cutoff},{},{state},{},{},{},{},{}",
+                cell(server),
+                cell(delay),
+                cell(kept.map(|one| one.frozen_at)),
+                cell(kept.and_then(|one| one.snapshot)),
+                cell(kept.map(|one| one.sha256)),
+                cell(reproduced),
+            );
+        }
+    }
+    text
+}
+
+/// What happened to the releases of the map. An answer means that a release is active in
+/// the hut, whether anybody has looked at it is not known.
+fn deliveries(found: &Findings) -> String {
+    let mut text = "stream,seq,released_at,confirmed_at,refused_at,state\n".to_owned();
+    for ((stream, seq), one) in &found.journal.deliveries {
+        let state = match (one.confirmed_at, one.refused_at) {
+            (Some(_), _) => "confirmed",
+            (None, Some(_)) => "refused",
+            (None, None) => "unconfirmed",
+        };
         let _ = writeln!(
             text,
-            "{},{},{},{},{},{}",
-            one.variant,
-            one.cutoff,
-            one.frozen_at,
-            cell(one.snapshot),
-            one.sha256,
-            cell(reproduced),
+            "{stream},{seq},{},{},{},{state}",
+            cell(one.released_at),
+            cell(one.confirmed_at),
+            cell(one.refused_at),
         );
     }
     text
@@ -125,12 +180,12 @@ fn forecasts(found: &Findings) -> String {
 
 fn pairs(found: &Findings) -> String {
     let mut text = "method,cutoff,i,target,run,frozen_at,forecast_c,forecast_code,\
-                    observed_at,truth_c,truth_code\n"
+                    observed_at,truth_c,truth_code,pair_ready_at,strict\n"
         .to_owned();
     for one in &found.pairs {
         let _ = writeln!(
             text,
-            "{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
             one.method,
             one.cutoff,
             one.frame,
@@ -142,15 +197,26 @@ fn pairs(found: &Findings) -> String {
             cell(one.observed_at),
             cell(one.truth.as_ref().ok()),
             code(&one.truth),
+            cell(one.ready_at),
+            cell(one.is_strict),
         );
     }
     text
 }
 
-fn case(pair: &Pair) -> Case {
+fn controls(found: &Findings) -> Controls {
+    let is_control = |pair: &&Pair| Some(&pair.method) == found.methods.first();
+    let pairs = found.pairs.iter().filter(is_control);
+    pairs
+        .map(|pair| ((pair.cutoff, pair.frame), pair.forecast.ok()))
+        .collect()
+}
+
+fn case(pair: &Pair, controls: &Controls) -> Case {
     Case {
         target: pair.target,
         forecast: pair.forecast.ok(),
+        control: controls.get(&(pair.cutoff, pair.frame)).copied().flatten(),
         truth: pair.truth.as_ref().ok().copied(),
     }
 }
@@ -199,15 +265,19 @@ fn coverage(run_id: &str, found: &Findings) -> String {
     text
 }
 
+/// Every group twice: the whole service and the cases that both methods have. Then the
+/// same again for the hours of the narrow mask only.
 fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Findings) -> String {
-    let mut text = "run_id,availability_mode,method,lead_axis,lead_from,lead_to,period,\
-                    start_utc,end_utc,n_planned,n_truth,n_forecast,n_paired,n_targets,n_days,\
-                    mae,bias,p90_abs,rmse\n"
+    let mut text = "run_id,availability_mode,sample,mask,method,control,lead_axis,lead_from,\
+                    lead_to,period,start_utc,end_utc,n_planned,n_truth,n_forecast,n_control,\
+                    n_paired,n_baseline_return,n_targets,n_days,mae,bias,p90_abs,rmse,\
+                    mae_control,delta_mae\n"
         .to_owned();
+    let controls = controls(found);
     for method in &found.methods {
-        let mut groups_of = BTreeMap::<(Leads, Period), Vec<Case>>::new();
+        let mut groups_of = BTreeMap::<(Leads, Period), Vec<(Case, bool)>>::new();
         for pair in found.pairs.iter().filter(|pair| pair.method == *method) {
-            let case = case(pair);
+            let case = (case(pair, &controls), pair.is_strict == Some(true));
             for leads in groups(pair) {
                 for period in Period::of(pair.target) {
                     groups_of.entry((leads, period)).or_default().push(case);
@@ -221,60 +291,80 @@ fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Fin
             }
         }
         for (((axis, first, last), period), cases) in groups_of {
-            let one = score(&cases);
-            let _ = writeln!(
-                text,
-                "{run_id},{},{method},{axis},{first},{last},{},{},{},{},{},{},{},{},{},{}",
-                availability.name(),
-                period.name(),
-                span.from,
-                span.to,
-                one.planned,
-                one.truths,
-                one.forecasts,
-                one.pairs,
-                one.targets,
-                one.days,
-                errors(one.errors),
-            );
+            for (mask, sample) in MASKS
+                .iter()
+                .flat_map(|mask| SampleKind::ALL.iter().map(move |sample| (*mask, *sample)))
+            {
+                let cases = cases.iter().map(|(case, is_strict)| Case {
+                    truth: case.truth.filter(|_| mask == "main" || *is_strict),
+                    ..*case
+                });
+                let one = score(sample, &cases.collect::<Vec<_>>());
+                let _ = writeln!(
+                    text,
+                    "{run_id},{},{},{mask},{method},{},{axis},{first},{last},{},{},{},{},{},{},\
+                     {},{},{},{},{},{}",
+                    availability.name(),
+                    sample.name(),
+                    cell(found.methods.first()),
+                    period.name(),
+                    span.from,
+                    span.to,
+                    one.planned,
+                    one.truths,
+                    one.forecasts,
+                    one.controls,
+                    one.pairs,
+                    one.control_returns,
+                    one.targets,
+                    one.days,
+                    errors(one.errors, one.control_errors),
+                );
+            }
         }
     }
     text
 }
 
-fn errors(errors: Option<Errors>) -> String {
-    let cells = errors.map(|one| [one.mae, one.bias, one.p90, one.rmse]);
-    let cells = cells.map(|cells| cells.map(|value| format!("{value:.6}")));
+fn errors(errors: Option<Errors>, control: Option<Errors>) -> String {
+    let cells = errors.zip(control).map(|(one, control)| {
+        let delta = one.mae - control.mae;
+        [one.mae, one.bias, one.p90, one.rmse, control.mae, delta]
+            .map(|value| format!("{value:.6}"))
+    });
     cells.unwrap_or_default().join(",")
 }
 
 fn summary(run_id: &str, availability: &Availability, found: &Findings) -> Vec<String> {
     let mut lines = vec![format!("{} report {run_id}", availability.name())];
     let checked = found.forecasts.iter().filter_map(|one| one.reproduced);
-    let (mut same, mut other) = (0, 0);
-    for one in checked {
-        if one == Reproduced::Same {
-            same += 1;
-        } else {
-            other += 1;
-        }
-    }
-    if same + other > 0 {
+    let (same, other): (Vec<_>, Vec<_>) = checked.partition(|one| *one == Reproduced::Same);
+    if !same.is_empty() || !other.is_empty() {
         lines.push(format!(
-            "calculated again: {same} forecasts are the same, {other} are not"
+            "calculated again: {} forecasts are the same, {} are not",
+            same.len(),
+            other.len()
         ));
     }
+    let controls = controls(found);
     for method in &found.methods {
         let ahead = |pair: &&Pair| pair.method == *method && (1..=71).contains(&pair.frame);
-        let cases: Vec<Case> = found.pairs.iter().filter(ahead).map(case).collect();
-        let one = score(&cases);
-        let errors = one.errors.map_or("no errors yet".to_owned(), |errors| {
-            format!("MAE {:.2} C, bias {:+.2} C", errors.mae, errors.bias)
-        });
-        lines.push(format!(
-            "{method}, 1 to 71 h: {} pairs of {} planned, {errors}",
-            one.pairs, one.planned
-        ));
+        let ahead = found.pairs.iter().filter(ahead);
+        let cases: Vec<Case> = ahead.map(|pair| case(pair, &controls)).collect();
+        for sample in SampleKind::ALL {
+            let one = score(sample, &cases);
+            let errors = one.errors.map_or("no errors yet".to_owned(), |errors| {
+                format!("MAE {:.2} C, bias {:+.2} C", errors.mae, errors.bias)
+            });
+            lines.push(format!(
+                "{method}, 1 to 71 h, {}: {} pairs of {} planned, {} of them returned to the \
+                 control, {errors}",
+                sample.name(),
+                one.pairs,
+                one.planned,
+                one.control_returns,
+            ));
+        }
     }
     lines
 }

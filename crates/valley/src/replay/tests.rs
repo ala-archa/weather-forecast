@@ -1,11 +1,13 @@
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ala::domain::Quality;
-use ala::store::Admission;
+use ala::store::{Admission, Ledger};
 use ala::wire::{Name, Page, Sample};
 
 use super::*;
+use crate::candidates::Worker;
 use crate::hut::tests::{Root, config, icon};
 
 fn hour(number: i64) -> UtcHour {
@@ -77,10 +79,18 @@ impl Valley {
         self.archive.close(hour(number)).unwrap();
     }
 
+    fn snapshot(&self, number: i64) -> Sha256Digest {
+        self.store.put_object(&self.config.project_bytes).unwrap();
+        let mut ledger = Ledger::new(self.config.node.mode);
+        ledger.restore_cutoff(hour(number));
+        let context = self.config.snapshot_context();
+        let snapshot = ledger.snapshot(hour(number), context).unwrap();
+        self.store.save(&snapshot).unwrap()
+    }
+
     fn freeze(&self, number: i64, frozen_at: UtcInstant) {
-        let snapshot = Sha256Digest::of(b"snapshot");
         let models = (&self.store, &self.catalog);
-        let cutoff = (hour(number), snapshot);
+        let cutoff = (hour(number), self.snapshot(number));
         let frozen = hut::freeze(&self.config, models, cutoff, || Some(frozen_at));
         assert!(frozen.unwrap().is_some());
     }
@@ -190,7 +200,11 @@ fn later_inputs_do_not_change_an_earlier_report() {
     let mut valley = worked("later");
     valley.close(10);
     let first = valley.replay("operational", [6, 8, 10], "first");
-    let kept = first.rows("forecasts.csv", &[], &["cutoff", "reproduced"]);
+    let kept = first.rows(
+        "forecasts.csv",
+        &[("state", "in_time")],
+        &["cutoff", "reproduced"],
+    );
     assert_eq!(
         kept,
         [
@@ -264,13 +278,12 @@ fn changed_journal_or_inputs_are_noticed() {
     let other = of(9)
         .details
         .replace("ready_at\":\"2026", "ready_at\":\"2025");
-    let snapshot = Sha256Digest::of(b"snapshot");
     for (number, details, hours) in [(8, &wrong.details, &wrong.hours), (9, &other, &of(9).hours)] {
         let time = Some(minute(number, 3));
         let contents = (details.as_str(), hours.as_slice());
         valley
             .log
-            .freeze(&key(number), snapshot, contents, || time)
+            .freeze(&key(number), valley.snapshot(number), contents, || time)
             .unwrap();
     }
     let report = valley.replay("operational", [6, 9, 10], "report");
@@ -285,6 +298,10 @@ fn changed_journal_or_inputs_are_noticed() {
 fn gaps_are_counted_with_their_reasons() {
     let mut valley = worked("gaps");
     valley.freeze_as(6, "late", 1.0, minute(8, 0));
+    let missed = Event::Missed { cutoff: hour(8) };
+    let mut events = EventLog::open(&valley.root.0).unwrap();
+    let time = minute(9, 0);
+    events.register(&[(missed, time)], time).unwrap();
     valley.close(10);
     let report = valley.replay("operational", [6, 8, 10], "report");
     let codes = |method: &str, cutoff: i64| -> Vec<(String, String)> {
@@ -305,35 +322,62 @@ fn gaps_are_counted_with_their_reasons() {
     is(&icon[4], "no_model", "pending");
     assert_eq!(codes("icon", 6), icon);
     is(&codes("gfs", 6)[1], "no_model", "ok");
-    is(&codes("baseline-1", 8)[1], "no_forecast", "ok");
+    is(&codes("baseline-1", 8)[1], "server_stopped", "ok");
+    is(&codes("late", 7)[1], "no_forecast", "ok");
     // At 8:00 the hours 7 and 8 are over, and the hour 9 is still ahead.
     let late = codes("late", 6);
-    is(&late[0], "ok", "no_sample");
+    is(&late[0], "late", "no_sample");
     is(&late[1], "after_target", "ok");
     is(&late[2], "after_target", "ok");
-    is(&late[3], "ok", "ok");
+    is(&late[3], "late", "ok");
 
-    let cells = [("lead_from", "1"), ("lead_to", "71"), ("period", "all")];
-    let columns = [
-        "method",
-        "n_planned",
-        "n_truth",
-        "n_forecast",
-        "n_paired",
-        "n_targets",
-    ];
+    let table = |sample: &str| {
+        let cells = [
+            ("sample", sample),
+            ("mask", "main"),
+            ("lead_from", "1"),
+            ("lead_to", "71"),
+            ("period", "all"),
+        ];
+        let columns = [
+            "method",
+            "n_planned",
+            "n_truth",
+            "n_forecast",
+            "n_control",
+            "n_paired",
+            "n_baseline_return",
+            "n_targets",
+        ];
+        let rows = report.rows("scores.csv", &cells, &columns);
+        rows.into_iter()
+            .map(|row| row.join(" "))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        report.rows("scores.csv", &cells, &columns),
+        table("service"),
         [
-            ["baseline-1", "213", "6", "5", "5", "3"],
-            ["gfs", "213", "6", "0", "0", "0"],
-            ["icon", "213", "6", "5", "5", "3"],
-            ["ifs", "213", "6", "0", "0", "0"],
-            ["late", "213", "6", "1", "1", "1"],
+            "baseline-1 213 6 5 5 5 0 3",
+            "gfs 213 6 0 5 5 5 3",
+            "icon 213 6 5 5 5 0 3",
+            "ifs 213 6 0 5 5 5 3",
+            "late 213 6 0 5 5 5 3",
+        ]
+    );
+    assert_eq!(
+        table("paired"),
+        [
+            "baseline-1 213 6 5 5 5 0 3",
+            "gfs 213 6 0 5 0 0 0",
+            "icon 213 6 5 5 5 0 3",
+            "ifs 213 6 0 5 0 0 0",
+            "late 213 6 0 5 0 0 0",
         ]
     );
     // The same values of the only run by its own leads, and nothing for a blend.
     let cells = [
+        ("sample", "paired"),
+        ("mask", "main"),
         ("lead_axis", "model"),
         ("lead_from", "7"),
         ("period", "all"),
@@ -347,12 +391,189 @@ fn gaps_are_counted_with_their_reasons() {
         report.rows("coverage.csv", &cells, &["side", "code", "n"]),
         [
             ["forecast", "after_target", "2"],
-            ["forecast", "no_forecast", "12"],
+            ["forecast", "late", "1"],
+            ["forecast", "no_forecast", "6"],
             ["forecast", "no_model", "3"],
-            ["forecast", "ok", "1"],
+            ["forecast", "server_stopped", "6"],
             ["truth", "ok", "6"],
             ["truth", "pending", "12"],
         ]
+    );
+    let states = report.rows(
+        "forecasts.csv",
+        &[],
+        &["variant", "server", "state", "delay_s"],
+    );
+    let states: Vec<_> = states.into_iter().map(|row| row.join(" ")).collect();
+    assert_eq!(
+        states,
+        [
+            "baseline-1  in_time 180",
+            "baseline-1  in_time 240",
+            "baseline-1 missed absent ",
+            "late  late 7200",
+            "late  absent ",
+            "late missed absent ",
+        ]
+    );
+}
+
+/// T02: the limit of 8 minutes belongs to every result by itself, and a withdrawn
+/// measurement takes its pair away from the next cutoff on.
+#[test]
+fn t02_late_candidate_and_withdrawn_measurement_are_not_compared() {
+    let mut valley = worked("t02");
+    let moment = |time: UtcInstant, nanos| time.checked_add(Duration::from_nanos(nanos)).unwrap();
+    valley.freeze_as(6, "at-limit", 1.0, minute(6, 8));
+    valley.freeze_as(6, "beyond-limit", 1.0, moment(minute(6, 8), 1));
+    valley.close(10);
+    let withdrawn_at = moment(minute(10, 0), 1_000_000);
+    valley.measure(minute(8, 1), -6.0, Quality::Suspect, withdrawn_at);
+    valley.close(11);
+    let of = |as_of: i64| {
+        let report = valley.replay("operational", [6, 6, as_of], &format!("as-of-{as_of}"));
+        let cells = [("target", hour(8).to_string())];
+        let cells = cells
+            .each_ref()
+            .map(|(column, cell)| (*column, cell.as_str()));
+        let columns = ["method", "forecast_code", "truth_code"];
+        let rows = report.rows("pairs.csv", &cells, &columns);
+        let codes = rows
+            .into_iter()
+            .map(|row| row.join(" "))
+            .collect::<Vec<_>>();
+        (codes, report.text("forecasts.csv"))
+    };
+    let (codes, forecasts) = of(10);
+    assert_eq!(
+        codes,
+        [
+            "baseline-1 ok ok",
+            "gfs no_model ok",
+            "icon ok ok",
+            "ifs no_model ok",
+            "at-limit ok ok",
+            "beyond-limit late ok",
+        ]
+    );
+    let (codes, later) = of(11);
+    assert_eq!(codes[0], "baseline-1 ok suspect");
+    assert_eq!(codes[4], "at-limit ok suspect");
+    assert_eq!(forecasts, later);
+}
+
+#[test]
+fn forecast_belongs_to_the_snapshot_of_its_cutoff() {
+    let mut valley = Valley::new("snapshots");
+    valley.icon(0, -8.0, minute(5, 0));
+    valley.measure(minute(8, 0), -7.0, Quality::Ok, minute(8, 0));
+    valley.close(9);
+    valley.snapshot(6);
+    let models = (&valley.store, &valley.catalog);
+    for number in [6, 7] {
+        let key = hut::key(
+            &valley.config.project.station,
+            hour(number),
+            "baseline-1".to_owned(),
+        );
+        let one = hut::calculate(&valley.config, models, hour(number), Arrivals::Kept).unwrap();
+        let contents = (one.details.as_str(), one.hours.as_slice());
+        let time = Some(minute(number, 1));
+        let other = Sha256Digest::of(b"other");
+        valley.log.freeze(&key, other, contents, || time).unwrap();
+    }
+    let report = valley.replay("operational", [6, 7, 9], "report");
+    let states = report.rows("forecasts.csv", &[], &["state"]).concat();
+    assert_eq!(states, ["other_snapshot", "no_snapshot"]);
+    let cells = [("method", "icon"), ("target", &hour(8).to_string())];
+    let codes = report.rows("pairs.csv", &cells, &["forecast_code", "truth_code"]);
+    assert_eq!(codes, [["other_snapshot", "ok"], ["no_snapshot", "ok"]]);
+}
+
+#[test]
+fn answers_of_the_hut_are_told_as_they_were_known() {
+    let valley = Valley::new("answers");
+    valley.close(9);
+    let mut events = EventLog::open(&valley.root.0).unwrap();
+    let stream = &valley.config.node.stream;
+    let seq = |number: u64| number.try_into().unwrap();
+    let released = |number| Event::Released {
+        stream: stream.clone(),
+        seq: seq(number),
+        manifest: Sha256Digest::of(b"manifest"),
+    };
+    let confirmed = |number| Event::Confirmed {
+        stream: stream.clone(),
+        seq: seq(number),
+        recipient: "hut".to_owned(),
+    };
+    let refused = Event::Refused {
+        stream: stream.clone(),
+        seq: seq(3),
+        recipient: "hut".to_owned(),
+        reason: "full".to_owned(),
+    };
+    for (event, time) in [
+        // Before the first cutoff.
+        (released(1), minute(5, 7)),
+        (
+            Event::Closed {
+                cutoff: hour(6),
+                snapshot: Sha256Digest::of(b"6"),
+            },
+            minute(6, 0),
+        ),
+        (released(2), minute(6, 7)),
+        (confirmed(2), minute(6, 20)),
+        (released(3), minute(7, 7)),
+        (refused, minute(7, 9)),
+        (released(4), minute(8, 7)),
+        // Not known yet.
+        (confirmed(4), minute(9, 1)),
+    ] {
+        events.register(&[(event, time)], time).unwrap();
+    }
+    let report = valley.replay("operational", [6, 8, 9], "report");
+    let rows = report.rows("deliveries.csv", &[], &["seq", "state"]);
+    assert_eq!(
+        rows,
+        [["2", "confirmed"], ["3", "refused"], ["4", "unconfirmed"]]
+    );
+    let servers = report.rows("forecasts.csv", &[], &["server"]).concat();
+    assert_eq!(servers, ["closed", "", ""]);
+}
+
+/// The narrow mask is another table over the same forecasts.
+#[test]
+fn narrow_mask_is_reported_beside_the_main_one() {
+    let mut valley = Valley::new("strict");
+    valley.icon(0, -8.0, minute(5, 0));
+    valley.close(6);
+    valley.freeze(6, minute(6, 3));
+    // Every 10 minutes, with a gap from 7:20 to 7:55.
+    for minutes in (0..=20).chain(55..=150).step_by(5) {
+        let time = minute(7, minutes);
+        valley.measure(time, -7.0 - 0.01 * minutes as f64, Quality::Ok, time);
+    }
+    valley.close(10);
+    let report = valley.replay("operational", [6, 6, 10], "report");
+    let cells = [("method", "baseline-1"), ("truth_code", "ok")];
+    assert_eq!(
+        report.rows("pairs.csv", &cells, &["i", "strict"]),
+        // Nothing is before 7:00, and 8:00 is 5 minutes after the gap.
+        [["1", "false"], ["2", "false"], ["3", "true"]]
+    );
+    let cells = [("method", "baseline-1"), ("sample", "service")];
+    let cells = [
+        cells[0],
+        cells[1],
+        ("lead_to", "71"),
+        ("lead_from", "1"),
+        ("period", "all"),
+    ];
+    assert_eq!(
+        report.rows("scores.csv", &cells, &["mask", "n_truth", "n_paired"]),
+        [["main", "3", "3"], ["strict", "1", "1"]]
     );
 }
 
@@ -365,8 +586,13 @@ fn simulated_archive_stays_apart() {
     valley.measure(minute(5, 1), -7.0, Quality::Ok, minute(9, 2));
     valley.close(10);
     let real = valley.replay("operational", [3, 4, 10], "real");
-    assert_eq!(real.rows("forecasts.csv", &[], &["cutoff"]).len(), 0);
-    let assumed = valley.replay("simulated", [3, 4, 10], "assumed");
+    let states = real.rows("forecasts.csv", &[], &["state"]).concat();
+    assert_eq!(states, ["absent", "absent"]);
+    assert!(real.0.join("deliveries.csv").exists());
+    valley.replay("simulated", [3, 4, 10], "assumed");
+    let of = |name: &str| Report(valley.root.0.join("assumed").join(name));
+    let (assumed, later) = (of("as-assumed"), of("2h-later"));
+    assert!(!assumed.0.join("deliveries.csv").exists());
     let cells = [("method", "icon"), ("target", &hour(5).to_string())];
     let columns = ["cutoff", "forecast_code", "truth_c"];
     assert_eq!(
@@ -377,7 +603,15 @@ fn simulated_archive_stays_apart() {
             [&hour(4).to_string(), "ok", "-7"],
         ]
     );
+    // T12: two hours more take the forecast away, but its row stays.
+    let rows = later.rows("pairs.csv", &cells, &columns);
+    assert_eq!(rows[1], [&hour(4).to_string(), "no_model", "-7"]);
+    let later = later.manifest();
+    assert_eq!(later["assumed_delays_s"]["icon13"], 12_900 + 7200);
+    assert_eq!(later["all_later_by_s"], 7200);
     let manifest = assumed.manifest();
+    assert_eq!(manifest["all_later_by_s"], 0);
+    assert_ne!(manifest["run_id"], later["run_id"]);
     assert_eq!(manifest["availability_mode"], "simulated_available");
     assert_eq!(manifest["assumed_delays_s"]["icon13"], 12_900);
     assert_eq!(real.manifest()["availability_mode"], "operational");
@@ -437,4 +671,92 @@ fn wrong_questions_are_refused() {
             .unwrap_err()
             .contains("exists")
     );
+}
+
+/// All families have a value here, each from its own run.
+#[test]
+fn every_family_is_judged_by_its_own_voice() {
+    let mut valley = Valley::new("voices");
+    valley.close(9);
+    let voices = r#"[{"run": 2, "values": [1.0]}, {"run": 0, "values": [2.0]},
+        {"run": 1, "values": [3.0]}]"#;
+    let hours = [FrozenHour {
+        start: hour(7).start(),
+        temperature: Ok(2.0),
+        details: format!(r#"{{"temperature": {{"voices": {voices}}}}}"#),
+    }];
+    let [icon, ifs, gfs] = [0, 1, 2].map(|number| hour(number).to_string());
+    let details =
+        format!(r#"{{"runs": [{{"run": "{icon}"}}, {{"run": "{ifs}"}}, {{"run": "{gfs}"}}]}}"#);
+    let key = hut::key(
+        &valley.config.project.station,
+        hour(6),
+        "baseline-1".to_owned(),
+    );
+    let time = Some(minute(6, 1));
+    let snapshot = valley.snapshot(6);
+    let contents = (details.as_str(), hours.as_slice());
+    valley
+        .log
+        .freeze(&key, snapshot, contents, || time)
+        .unwrap();
+    let report = valley.replay("operational", [6, 6, 9], "report");
+    assert_eq!(
+        report.rows("pairs.csv", &[("i", "1")], &["method", "forecast_c", "run"]),
+        [
+            ["baseline-1", "2", ""],
+            ["gfs", "1", &gfs],
+            ["icon", "2", &icon],
+            ["ifs", "3", &ifs],
+        ]
+    );
+}
+
+/// The candidates of the same place come into the report by themselves, each with its own
+/// time and beside the forecast that they are compared with.
+#[test]
+fn candidates_are_compared_with_the_forecast() {
+    let valley = worked("candidates");
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    for (number, minutes) in [(6, 8), (7, 9)] {
+        let closed = (hour(number), valley.snapshot(number));
+        worker
+            .freeze(closed, || Some(minute(number, minutes)))
+            .unwrap();
+    }
+    valley.close(10);
+    let report = valley.replay("operational", [6, 7, 10], "report");
+    // The control, three families and 56 candidates.
+    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 60);
+    let codes = |method: &str| {
+        let target = hour(8).to_string();
+        let cells = [("method", method), ("target", &target)];
+        report
+            .rows("pairs.csv", &cells, &["forecast_code"])
+            .concat()
+    };
+    assert_eq!(codes("icon13/nearest/k65"), ["ok", "late"]);
+    assert_eq!(codes("icon13/native/raw"), ["ok", "late"]);
+    assert_eq!(codes("trio/native/k65"), ["no_model", "no_model"]);
+    let score = |sample: &str| {
+        let cells = [
+            ("method", "icon13/native/k65"),
+            ("sample", sample),
+            ("mask", "main"),
+            ("lead_from", "1"),
+            ("lead_to", "71"),
+            ("period", "all"),
+        ];
+        let columns = [
+            "control",
+            "n_forecast",
+            "n_paired",
+            "n_baseline_return",
+            "delta_mae",
+        ];
+        report.rows("scores.csv", &cells, &columns).concat()
+    };
+    // ICON is alone here, so the blend is the same as its native candidate.
+    assert_eq!(score("service"), ["baseline-1", "3", "5", "2", "0.000000"]);
+    assert_eq!(score("paired"), ["baseline-1", "3", "3", "0", "0.000000"]);
 }

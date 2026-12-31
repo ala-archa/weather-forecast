@@ -20,6 +20,10 @@ pub const HUT_TEMPERATURE_LIMITS: (f64, f64) = (-70.0, 55.0);
 const QC_VERSION: &str = "hut-t1";
 
 pub(super) const MAX_OFFSET: Duration = Duration::from_secs(900);
+const STRICT_OFFSET: Duration = Duration::from_secs(60);
+/// Beside a gap the sensor may still be warming up or already failing.
+const STRICT_EDGE: Duration = Duration::from_secs(600);
+const STRICT_GAP: Duration = Duration::from_secs(1800);
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LabelError {
@@ -129,6 +133,47 @@ pub fn hourly_label(
         reasons,
         ready_at,
     }))
+}
+
+/// Whether an hour also passes the narrow mask that tells how much the result depends on
+/// the matching: a measurement within a minute of the hour, not in the first or the last
+/// 10 minutes beside a gap of half an hour. Unknown while such a gap may still open.
+///
+/// Takes what `hourly_label` has taken and the time of the measurement that it has chosen.
+pub fn is_strict(
+    hour: UtcHour,
+    observed_at: UtcInstant,
+    cutoff: UtcHour,
+    known: &[Received],
+) -> Option<bool> {
+    let nanos = |time: Duration| i128::try_from(time.as_nanos()).unwrap_or(i128::MAX);
+    let (edge, gap) = (nanos(STRICT_EDGE), nanos(STRICT_GAP));
+    let offset = observed_at.nanos_since(hour.start().into());
+    if offset.abs() > nanos(STRICT_OFFSET) {
+        return Some(false);
+    }
+    let measured = known.iter().filter(|one| {
+        one.sample.source.to_string() == HUT
+            && one.sample.key.to_string() == HUT_TEMPERATURE
+            && !matches!(judge_one(one), Reading::Missing(_))
+    });
+    let times: BTreeSet<UtcInstant> = measured.map(|one| one.sample.observed_at).collect();
+    let near = |one: &&UtcInstant| one.nanos_since(observed_at).abs() < edge;
+    let mut is_known = true;
+    for time in times.iter().filter(near) {
+        let before = times.range(..time).next_back();
+        if *time <= observed_at && before.is_none_or(|one| time.nanos_since(*one) >= gap) {
+            return Some(false);
+        }
+        let after = times.range(time..).nth(1);
+        if *time >= observed_at && after.is_none_or(|one| one.nanos_since(*time) >= gap) {
+            if UtcInstant::from(cutoff.start()).nanos_since(*time) >= gap {
+                return Some(false);
+            }
+            is_known = false;
+        }
+    }
+    is_known.then_some(true)
 }
 
 /// Judges a measurement only by itself. An impossible value is worse than a wrong clock,
