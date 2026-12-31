@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use ala::config::ProjectSettings;
 use ala::domain::Sha256Digest;
-use ala::geo::{CELLS, Grid, LonLat, PIXEL_M, SIDE, Utm43};
+use ala::geo::{CELLS, Grid, Heights, LonLat, PIXEL_M, SIDE, Terrain, Utm43};
 use ala::store::read_bounded;
 
 use self::ice::Ice;
@@ -49,9 +49,8 @@ const NO_HEIGHT: f64 = -9999.0;
 const HEIGHTS: Range = Range(-500.0, 9000.0);
 /// The geoid is below the ellipsoid in all of these mountains.
 const UNDULATIONS: Range = Range(-60.0, -20.0);
-/// Difference of the prepared heights from the original surface. It is below 1 m when all is
-/// right, 9 m after a shift by half a cell and 37 m when the geoid is forgotten.
-const SURFACE_RMS_M: f64 = 5.0;
+/// Rounding of the reference and of our own mean, it stays below 0.23 m.
+const SURFACE_ERROR_M: f32 = 0.5;
 const FILE_MAX_BYTES: u64 = 1 << 30;
 
 #[derive(Debug, Error)]
@@ -83,6 +82,8 @@ fn wrong(path: &Path, reason: impl Into<String>) -> GeoError {
 pub struct Geodata {
     /// Heights above EGM2008 in the cells of the product.
     pub heights: Raster,
+    /// Shape of the ground from the original surface, with the surroundings of the grid.
+    pub terrain: Terrain,
     /// Historical share of ice in the same cells.
     pub ice: Ice,
     /// Height of the geoid above the ellipsoid, in degrees.
@@ -125,6 +126,10 @@ impl Geodata {
             return Err(wrong(&path, "a part of the surface is missing").into());
         }
 
+        let halo = project.area.halo_cells;
+        let around = Heights::new(grid, halo, surface.means(grid, halo)?)?;
+        let terrain = Terrain::new(around);
+
         let path = dir.join(GEOID);
         let geoid = Raster::read(&path, WGS84_3D_EPSG)?;
         check_values(&path, &geoid, UNDULATIONS)?;
@@ -137,10 +142,11 @@ impl Geodata {
         let heights = Raster::read(&path, PRODUCT_EPSG)?;
         check_prepared(&path, &heights, grid)?;
         check_values(&path, &heights, HEIGHTS)?;
-        check_place(&path, &heights, &surface, grid)?;
+        check_place(&path, &heights, terrain.heights())?;
 
         Ok(Self {
             heights,
+            terrain,
             ice,
             geoid,
             glaciers,
@@ -185,6 +191,30 @@ pub fn report(dir: &Path, project: &ProjectSettings) -> Result<(), Box<dyn Error
             project.station.elevation_m
         );
     }
+    if let Some(cell) = cell {
+        let shape = data.terrain.shape(cell)?;
+        if let (Some(slope), Some(aspect)) = (shape.slope_deg, shape.aspect_deg) {
+            println!("station slope {slope:.1} deg towards {aspect:.0} deg");
+        }
+        let view = data.terrain.view(cell)?;
+        let horizon = |bearing| view.as_ref()?.horizon(bearing);
+        let sides = [
+            ("north", 0.0),
+            ("east", 90.0),
+            ("south", 180.0),
+            ("west", 270.0),
+        ];
+        for (side, bearing) in sides {
+            if let Some(reach) = horizon(bearing) {
+                let note = if reach.is_complete {
+                    ""
+                } else {
+                    ", not complete"
+                };
+                println!("station horizon {side} {:.1} deg{note}", reach.angle_deg);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -228,24 +258,20 @@ fn check_cover(path: &Path, raster: &Raster, area: &[LonLat]) -> Result<(), GeoE
 }
 
 /// Refuses heights that are not those of the original surface in the same places.
-fn check_place(
-    path: &Path,
-    heights: &Raster,
-    surface: &Raster,
-    grid: Grid,
-) -> Result<(), Box<dyn Error>> {
-    let mut sum = 0.0;
-    for (cell, height) in Grid::cells().zip(heights.values()) {
-        let original = surface.between(LonLat::try_from(grid.center(cell))?);
-        let original = original.ok_or_else(|| wrong(path, "its surface is not known"))?;
-        sum += (f64::from(*height) - original).powi(2);
+fn check_place(path: &Path, heights: &Raster, original: &Heights) -> Result<(), GeoError> {
+    let mut differences = Grid::cells().zip(heights.values()).map(|(cell, height)| {
+        let original = original.at(cell).unwrap_or(f32::NAN);
+        (cell, (height - original).abs())
+    });
+    // An unknown difference is refused as well.
+    match differences.find(|(_, one)| one.is_nan() || *one > SURFACE_ERROR_M) {
+        Some((cell, by)) => {
+            let (row, col) = (cell.row(), cell.col());
+            let reason = format!("cell [{row}, {col}] differs from the surface by {by:.1} m");
+            Err(wrong(path, reason))
+        }
+        None => Ok(()),
     }
-    let rms = (sum / CELLS as f64).sqrt();
-    if rms > SURFACE_RMS_M {
-        let reason = format!("it differs from the surface by {rms:.1} m");
-        return Err(wrong(path, reason).into());
-    }
-    Ok(())
 }
 
 fn digest(path: &Path) -> Result<Sha256Digest, Box<dyn Error>> {

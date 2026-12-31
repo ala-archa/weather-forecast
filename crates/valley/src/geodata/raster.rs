@@ -1,12 +1,13 @@
 //! Rasters of the terrain and the geoid.
 
 use std::fmt;
+use std::ops;
 use std::path::Path;
 
 use gdal::raster::GdalDataType;
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
 
-use ala::geo::{EPSG, Grid, LonLat, PIXEL_M, SIDE};
+use ala::geo::{EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
 
 use super::{GeoError, wrong};
 
@@ -105,6 +106,53 @@ impl Raster {
         west <= own_east && east >= self.west && south <= self.north && north >= own_south
     }
 
+    /// Mean height of every cell with its surroundings, by the shares of the original cells
+    /// in it. A mean that needs an unknown height is absent.
+    pub fn means(&self, grid: Grid, halo: u32) -> Result<Vec<Option<f32>>, ProjectionError> {
+        let pixel = f64::from(PIXEL_M);
+        let place = |row: f64, col: f64| {
+            let halo = f64::from(halo);
+            LonLat::try_from(Utm43 {
+                east: f64::from(grid.west()) + (col - halo) * pixel,
+                north: f64::from(grid.north()) - (row - halo) * pixel,
+            })
+        };
+        let side = SIDE + 2 * halo;
+        let mut means = Vec::new();
+        for (row, col) in (0..side).flat_map(|row| (0..side).map(move |col| (row, col))) {
+            let (row, col) = (f64::from(row), f64::from(col));
+            // Meridians turn from the lines of the grid by less than half a degree here,
+            // so a cell is nearly a rectangle between its middles of the sides.
+            let (west, east) = (place(row + 0.5, col)?.lon, place(row + 0.5, col + 1.0)?.lon);
+            let (north, south) = (place(row, col + 0.5)?.lat, place(row + 1.0, col + 0.5)?.lat);
+            let cols = (west - self.west) / self.step.0..(east - self.west) / self.step.0;
+            let rows = (self.north - north) / self.step.1..(self.north - south) / self.step.1;
+            means.push(self.mean(rows, cols));
+        }
+        Ok(means)
+    }
+
+    /// Mean over a rectangle, counted in own cells from the north-western corner.
+    fn mean(&self, rows: ops::Range<f64>, cols: ops::Range<f64>) -> Option<f32> {
+        // The comparison also refuses NaN.
+        if !(rows.start >= 0.0 && cols.start >= 0.0) {
+            return None;
+        }
+        let whole = |one: &ops::Range<f64>| one.start.floor() as usize..one.end.ceil() as usize;
+        let share = |one: &ops::Range<f64>, index: usize| {
+            one.end.min(index as f64 + 1.0) - one.start.max(index as f64)
+        };
+        let (mut sum, mut area) = (0.0, 0.0);
+        for row in whole(&rows) {
+            for col in whole(&cols) {
+                let part = share(&rows, row) * share(&cols, col);
+                sum += part * f64::from(self.value(row, col)?);
+                area += part;
+            }
+        }
+        Some((sum / area) as f32)
+    }
+
     /// Value between the centres of the four nearest cells, only for a raster in degrees.
     /// Absent outside of them or when one of them has no value.
     pub fn between(&self, point: LonLat) -> Option<f64> {
@@ -185,5 +233,28 @@ mod tests {
         assert_eq!(between(70.4, 42.5), None);
         assert_eq!(between(70.5, 41.4), None);
         assert_eq!(between(f64::NAN, 42.0), None);
+    }
+
+    #[test]
+    fn mean_over_a_part_of_cells() {
+        let mut raster = Raster {
+            west: 70.0,
+            north: 43.0,
+            step: (1.0, 1.0),
+            cols: 3,
+            rows: 2,
+            no_data: Some(-1.0),
+            values: vec![1.0, 2.0, -1.0, 5.0, 10.0, 7.0],
+        };
+        assert_eq!(raster.mean(0.0..1.0, 0.0..1.0), Some(1.0));
+        assert_eq!(raster.mean(0.0..1.0, 0.75..1.25), Some(1.5));
+        assert_eq!(raster.mean(0.5..2.0, 0.25..0.75), Some(11.0 / 3.0));
+        // The hole and everything outside of the raster are not known.
+        assert_eq!(raster.mean(0.5..1.5, 1.5..2.5), None);
+        assert_eq!(raster.mean(1.0..2.0, 2.0..3.1), None);
+        assert_eq!(raster.mean(1.5..2.5, 0.0..1.0), None);
+        assert_eq!(raster.mean(-0.1..1.0, 0.0..1.0), None);
+        raster.no_data = None;
+        assert_eq!(raster.mean(0.0..1.0, 1.0..3.0), Some(0.5));
     }
 }
