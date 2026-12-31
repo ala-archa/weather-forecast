@@ -59,7 +59,8 @@ pub enum Source {
     Glo30 = 2,
 }
 
-/// Heights within one cell above EGM2008.
+/// Details within one cell. The lowest and the highest place are told from the mean height
+/// of HMA itself: its shift is about the same all over a cell, so it is not in them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spread {
     pub min: f32,
@@ -100,11 +101,12 @@ impl Ground {
         let variance = heights().map(|one| (one - mean).powi(2)).sum::<f64>() / count;
         // The only place where the geoid is subtracted.
         let above_geoid = |height: f64| (height - undulation) as f32;
+        let from_mean = |height: f64| (height - mean) as f32;
         Self {
             height: Some((above_geoid(mean), Source::Hma)),
             spread: Some(Spread {
-                min: above_geoid(heights().fold(f64::INFINITY, f64::min)),
-                max: above_geoid(heights().fold(f64::NEG_INFINITY, f64::max)),
+                min: from_mean(heights().fold(f64::INFINITY, f64::min)),
+                max: from_mean(heights().fold(f64::NEG_INFINITY, f64::max)),
                 deviation: variance.sqrt() as f32,
             }),
             valid_pct,
@@ -332,18 +334,18 @@ impl Prepared {
         let mut digests = serde_json::Map::new();
         for (name, what, values) in [
             (
-                "height.tif",
-                "mean height above EGM2008, m",
+                "hma_height.tif",
+                "mean HMA height above EGM2008, m, too high here and not for the product",
                 self.layer(|one| one.height.map(|(height, _)| height)),
             ),
             (
-                "height_min.tif",
-                "lowest HMA height above EGM2008, m",
+                "lowest_from_mean.tif",
+                "lowest HMA height from the mean one of the cell, m",
                 spread(|one| one.min),
             ),
             (
-                "height_max.tif",
-                "highest HMA height above EGM2008, m",
+                "highest_from_mean.tif",
+                "highest HMA height from the mean one of the cell, m",
                 spread(|one| one.max),
             ),
             (

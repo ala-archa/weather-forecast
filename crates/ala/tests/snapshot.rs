@@ -38,7 +38,7 @@ fn context() -> SnapshotContext {
     SnapshotContext {
         mode: Mode::Synthetic,
         algorithm: "baseline-1".to_owned(),
-        terrain: "hma8_mos_v1".to_owned(),
+        terrain: "cop30-rgi7".to_owned(),
         ice: "rgi7".to_owned(),
         calibration: None,
         project_sha256: Sha256Digest::of(PROJECT),

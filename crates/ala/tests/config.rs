@@ -160,10 +160,12 @@ fn strict_yaml() {
         ("project", "[gfs, icon, ifs]", "[gfs, icon, aifs]", "aifs"),
         (
             "project",
-            "hma8_mos_v1",
+            "cop30-rgi7",
             "cop30-demo-rgi7",
             "cop30-demo-rgi7",
         ),
+        // Its heights are wrong here by up to 22 m.
+        ("project", "cop30-rgi7", "hma8_mos_v1", "hma8_mos_v1"),
         ("lab", "egress: deny", "egress: allow", "allow"),
         // Features of YAML that are not needed here.
         ("valley", "threads: 20", "threads: &n 20", "anchor"),
@@ -1031,7 +1033,7 @@ fn lab_profile_replaces_every_address_and_secret() {
 
 #[test]
 fn synthetic_values_are_not_accepted_from_files() {
-    let demo = [("terrain: hma8_mos_v1", "terrain: cop30-demo-rgi7")];
+    let demo = [("terrain: cop30-rgi7", "terrain: cop30-demo-rgi7")];
     let file = altered("synthetic", "project", &demo);
     assert!(load("project", &file).is_err());
     let demo = [("algorithm: baseline-1", "algorithm: synthetic-v1")];

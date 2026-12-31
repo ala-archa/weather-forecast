@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use thiserror::Error;
 
-use ala::config::{ConfigError, Loaded, ValleySettings};
+use ala::config::{ConfigError, Loaded, Terrain, ValleySettings};
 use ala::core::Thresholds;
 use ala::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::CELLS;
@@ -27,8 +27,6 @@ use self::cells::{Done, Ground, REQUIRED, Used, calculate, centres};
 use crate::fetch::time;
 use crate::geodata::Geodata;
 
-/// Heights of the grid that are in use until those of HMA are accepted.
-const TERRAIN: &str = "cop30-rgi7";
 /// Digits of the digest that tell one version of the ground from another.
 const VERSION_LEN: usize = 12;
 const MANIFEST: &str = "manifest.json";
@@ -94,7 +92,6 @@ fn make(
     let ground = Ground::new(
         heights.map(|&height| (!geodata.heights.is_no_data(height)).then_some(height.into())),
         &geodata.ice.shares,
-        true,
     )?;
     drop(geodata);
 
@@ -229,7 +226,7 @@ impl Release<'_> {
             generated: now()?,
             grid,
             algorithm: project.forecast.algorithm.id().to_owned(),
-            terrain: version(&self.ground.planes),
+            terrain: version(project.area.terrain, &self.ground.planes),
             sources: sources(self.models, done.iter().map(|one| &one.used)),
         };
         let mut entries = vec![terrain.entry];
@@ -266,10 +263,10 @@ fn ready_hours(done: &[Done], cells: usize, publish: usize) -> Result<usize, Not
 }
 
 /// Name of the ground with its version, any other height or ice gives another one.
-fn version(planes: &ala::wire::Static) -> String {
+fn version(terrain: Terrain, planes: &ala::wire::Static) -> String {
     let digest = Sha256Digest::of(planes.as_bytes()).to_string();
     let version: String = digest.chars().take(VERSION_LEN).collect();
-    format!("{TERRAIN}-{version}")
+    format!("{}-{version}", terrain.id())
 }
 
 /// Runs that have given something to the published hours, each once.

@@ -10,7 +10,7 @@ area:
   cols: 167
   rows: 167
   halo_cells: 167
-  terrain: hma8_mos_v1
+  terrain: cop30-rgi7
   ice: rgi7
 station:
   id: hut

@@ -456,7 +456,9 @@ fn compare(
         let phase = hour.get(HourField::Phase, cell).unwrap() as i16;
         let flags = hour.get(HourField::Flags, cell).unwrap() as i16;
         let flags = Flags::try_from(flags).unwrap();
-        assert!(flags.contains(Flags::UNCALIBRATED | Flags::FALLBACK_DEM | Flags::MISSING_INPUT));
+        assert!(flags.contains(Flags::UNCALIBRATED | Flags::MISSING_INPUT));
+        // GLO-30 is what the project asks for, nothing stands in for it.
+        assert!(!flags.contains(Flags::FALLBACK_DEM));
         assert!(!flags.contains(Flags::SYNTHETIC));
         let is_unknown = phase == Phase::Unknown.code();
         assert_eq!(flags.contains(Flags::PHASE_UNCERTAIN), is_unknown);

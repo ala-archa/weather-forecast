@@ -56,8 +56,10 @@ impl Area {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Terrain {
-    #[serde(rename = "hma8_mos_v1")]
-    Hma8MosV1,
+    /// Heights of GLO-30. Those of HMA are not even here, only its details within a cell
+    /// may be used.
+    #[serde(rename = "cop30-rgi7")]
+    Cop30Rgi7,
     /// Set only by the test stand, never read from a file.
     #[serde(skip_deserializing)]
     Cop30DemoRgi7,
@@ -67,7 +69,7 @@ impl Terrain {
     /// Identifier used in snapshots and manifests.
     pub fn id(self) -> &'static str {
         match self {
-            Self::Hma8MosV1 => "hma8_mos_v1",
+            Self::Cop30Rgi7 => "cop30-rgi7",
             Self::Cop30DemoRgi7 => "cop30-demo-rgi7",
         }
     }

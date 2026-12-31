@@ -138,8 +138,8 @@ fn heights_within_a_cell_are_described() {
     let found = Ground::choose(&points, -30.0, Some(7.0), 80);
     assert_eq!(found.height, Some((130.0, Source::Hma)));
     let spread = Spread {
-        min: 120.0,
-        max: 140.0,
+        min: -10.0,
+        max: 10.0,
         deviation: 10.0,
     };
     assert_eq!(found.spread, Some(spread));
@@ -217,7 +217,7 @@ fn tiles_give_the_heights_of_the_ground() {
         let values = file.rasterband(1).unwrap().read_band_as::<f32>().unwrap();
         let cell = &prepared.cells[at_station];
         let expected = match name.as_str() {
-            "height.tif" => cell.height.unwrap().0,
+            "hma_height.tif" => cell.height.unwrap().0,
             "source.tif" => 2.0,
             "valid_pct.tif" => 0.0,
             _ => HOLE,

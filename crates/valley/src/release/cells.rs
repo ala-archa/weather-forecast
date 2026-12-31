@@ -50,18 +50,11 @@ pub struct Ground {
     /// In metres above EGM2008, absent where it is not known.
     pub heights: Vec<Option<f64>>,
     pub planes: Static,
-    /// Remarks that belong to every cell.
-    flags: Flags,
 }
 
 impl Ground {
-    /// Takes the heights and the percents of ice in the order of the cells. A fallback
-    /// stands in for the heights that the project asks for.
-    pub fn new(
-        heights: impl Iterator<Item = Option<f64>>,
-        ice: &[u8],
-        is_fallback: bool,
-    ) -> Result<Self, ValueError> {
+    /// Takes the heights and the percents of ice in the order of the cells.
+    pub fn new(heights: impl Iterator<Item = Option<f64>>, ice: &[u8]) -> Result<Self, ValueError> {
         let heights: Vec<_> = heights.collect();
         let mut planes = Static::missing();
         for cell in Grid::cells() {
@@ -70,15 +63,7 @@ impl Ground {
             planes.set(StaticField::Height, cell, height)?;
             planes.set(StaticField::Ice, cell, ice)?;
         }
-        Ok(Self {
-            heights,
-            planes,
-            flags: if is_fallback {
-                Flags::FALLBACK_DEM
-            } else {
-                Flags::NONE
-            },
-        })
+        Ok(Self { heights, planes })
     }
 
     pub fn known(&self) -> usize {
@@ -128,7 +113,7 @@ pub fn calculate(
     threads: u32,
     keep: impl Fn(&Packed) -> io::Result<()> + Sync,
 ) -> Result<Vec<Done>, CellsError> {
-    let mut flags = ground.flags | Flags::UNCALIBRATED;
+    let mut flags = Flags::UNCALIBRATED;
     if mode == Mode::Synthetic {
         flags |= Flags::SYNTHETIC;
     }
@@ -436,26 +421,26 @@ mod tests {
     }
 
     /// Only a few cells have a height, the first one has not.
-    fn ground(is_fallback: bool) -> Ground {
+    fn ground() -> Ground {
         let height = |cell: Cell| {
             let index = cell.index();
             (index % 1000 == 1).then_some(3000.0 + (index / 1000) as f64 * 10.0)
         };
-        Ground::new(Grid::cells().map(height), &[], is_fallback).unwrap()
+        Ground::new(Grid::cells().map(height), &[]).unwrap()
     }
 
     fn cell() -> Cell {
         Cell::from_index(1).unwrap()
     }
 
-    fn hours(node: &Node, (mode, is_fallback): (Mode, bool), threads: u32) -> Vec<(Done, Hour)> {
+    fn hours(node: &Node, mode: Mode, threads: u32) -> Vec<(Done, Hour)> {
         let objects = Mutex::new(Vec::new());
         let keep = |packed: &Packed| {
             let bytes = packed.bytes.clone();
             objects.lock().unwrap().push((packed.entry.id, bytes));
             Ok(())
         };
-        let ground = ground(is_fallback);
+        let ground = ground();
         let done = calculate(&models(node), &ground, (grid(), mode), threads, keep).unwrap();
         let objects = objects.into_inner().unwrap();
         let hour = |one: Done| {
@@ -469,7 +454,7 @@ mod tests {
     }
 
     fn shadow(node: &Node) -> Vec<(Done, Hour)> {
-        hours(node, (Mode::Shadow, false), 2)
+        hours(node, Mode::Shadow, 2)
     }
 
     #[test]
@@ -510,34 +495,33 @@ mod tests {
     }
 
     #[test]
-    fn flags_tell_the_mode_the_ground_and_the_doubts() {
+    fn flags_tell_the_mode_and_the_doubts() {
         let wet = node(-5.0, [3.0, 4.0], &[(0, 6, 6.0)]);
-        let flags = |node: &Node, mode, is_fallback| {
-            let hour = &hours(node, (mode, is_fallback), 2)[0].1;
+        let flags = |node: &Node, mode| {
+            let hour = &hours(node, mode, 2)[0].1;
             Flags::try_from(hour.get(HourField::Flags, cell()).unwrap() as i16).unwrap()
         };
         for mode in [Mode::Synthetic, Mode::Shadow, Mode::Operational] {
-            let found = flags(&wet, mode, false);
+            let found = flags(&wet, mode);
             assert_eq!(found.contains(Flags::SYNTHETIC), mode == Mode::Synthetic);
             assert!(found.contains(Flags::UNCALIBRATED | Flags::DISAGGREGATED));
             assert!(found.contains(Flags::MISSING_INPUT | Flags::DEGRADED));
             assert!(!found.contains(Flags::FALLBACK_DEM));
             assert!(!found.contains(Flags::PHASE_UNCERTAIN));
         }
-        assert!(flags(&wet, Mode::Shadow, true).contains(Flags::FALLBACK_DEM));
         // It rains or snows, but without the humidity nobody knows which.
         let schedule: Arc<[UtcSecond]> = (0..=6).map(time).collect();
         let doubtful = Node {
             vapour: Series::new(&schedule, |_| None),
             ..wet
         };
-        assert!(flags(&doubtful, Mode::Shadow, false).contains(Flags::PHASE_UNCERTAIN));
+        assert!(flags(&doubtful, Mode::Shadow).contains(Flags::PHASE_UNCERTAIN));
     }
 
     #[test]
     fn cell_without_a_height_is_empty_and_not_counted() {
         let found = shadow(&node(-5.0, [3.0, 4.0], &[(0, 6, 6.0)]));
-        let known = ground(false).known();
+        let known = ground().known();
         assert_eq!((found.len(), known), (6, 28));
         let empty = Cell::from_index(0).unwrap();
         for (done, hour) in &found {
@@ -553,7 +537,7 @@ mod tests {
     fn number_of_threads_changes_nothing() {
         let node = node(1.0, [3.0, 4.0], &[(0, 3, 0.02), (3, 6, 0.013)]);
         let entries = |threads| {
-            let found = hours(&node, (Mode::Shadow, false), threads).into_iter();
+            let found = hours(&node, Mode::Shadow, threads).into_iter();
             found.map(|(done, _)| done.entry).collect::<Vec<_>>()
         };
         let one = entries(1);
