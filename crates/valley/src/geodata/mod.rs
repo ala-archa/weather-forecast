@@ -3,6 +3,8 @@
 //!
 //! The only place that uses GDAL.
 
+mod compare;
+mod hma;
 mod ice;
 mod outlines;
 mod raster;
@@ -20,6 +22,8 @@ use ala::config::ProjectSettings;
 use ala::domain::Sha256Digest;
 use ala::geo::{CELLS, Grid, Heights, LonLat, PIXEL_M, SIDE, Terrain, Utm43};
 use ala::store::read_bounded;
+
+pub use self::hma::prepare;
 
 use self::ice::Ice;
 use self::outlines::Glacier;
@@ -98,10 +102,7 @@ pub struct Geodata {
 impl Geodata {
     pub fn open(dir: &Path, project: &ProjectSettings) -> Result<Self, Box<dyn Error>> {
         for (name, expected) in ORIGINALS {
-            let path = dir.join(name);
-            if digest(&path)?.to_string() != expected {
-                return Err(wrong(&path, "it is not the file that was checked").into());
-            }
+            check_digest(&dir.join(name), expected)?;
         }
         Self::read(dir, project)
     }
@@ -131,7 +132,7 @@ impl Geodata {
         check_cover(&path, &geoid, &area)?;
 
         let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface)?;
-        let ice = Ice::cover(grid, &glaciers);
+        let ice = Ice::cover(grid, 0, &glaciers);
 
         let path = dir.join(format!("{}_dem.tif", project.area.id));
         let heights = Raster::read(&path, PRODUCT_EPSG)?;
@@ -156,6 +157,8 @@ fn configure() -> Result<(), GdalError> {
         ("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR"),
         // Otherwise the environment could move the originals by half a cell.
         ("GTIFF_POINT_GEO_IGNORE", "NO"),
+        // Otherwise a system of heights in a file may be left out without a word.
+        ("GTIFF_REPORT_COMPD_CS", "YES"),
     ] {
         set_config_option(option, value)?;
     }
@@ -282,28 +285,36 @@ fn check_place(path: &Path, heights: &Raster, original: &Heights) -> Result<(), 
     }
 }
 
+fn check_digest(path: &Path, expected: &str) -> Result<(), Box<dyn Error>> {
+    if digest(path)?.to_string() != expected {
+        return Err(wrong(path, "it is not the file that was checked").into());
+    }
+    Ok(())
+}
+
 fn digest(path: &Path) -> Result<Sha256Digest, Box<dyn Error>> {
     let bytes = read_bounded(path, FILE_MAX_BYTES)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Sha256Digest::of(&bytes))
 }
 
+/// Point in cells from the north-western corner of the surroundings.
+fn place(grid: Grid, halo: u32, row: f64, col: f64) -> Utm43 {
+    let (halo, pixel) = (f64::from(halo), f64::from(PIXEL_M));
+    Utm43 {
+        east: f64::from(grid.west()) + (col - halo) * pixel,
+        north: f64::from(grid.north()) - (row - halo) * pixel,
+    }
+}
+
 /// Corners of all cells of the grid with its surroundings.
 fn corners(grid: Grid, halo_cells: u32) -> Result<Vec<LonLat>, Box<dyn Error>> {
-    let pixel = f64::from(PIXEL_M);
-    let halo = f64::from(halo_cells) * pixel;
-    let (west, north) = (
-        f64::from(grid.west()) - halo,
-        f64::from(grid.north()) + halo,
-    );
     let count = SIDE + 2 * halo_cells;
     let mut points = Vec::new();
     for row in 0..=count {
         for col in 0..=count {
-            points.push(LonLat::try_from(Utm43 {
-                east: west + f64::from(col) * pixel,
-                north: north - f64::from(row) * pixel,
-            })?);
+            let corner = place(grid, halo_cells, row.into(), col.into());
+            points.push(LonLat::try_from(corner)?);
         }
     }
     Ok(points)

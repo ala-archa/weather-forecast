@@ -121,3 +121,39 @@ fn check_geodata_reports_the_files() {
     let text = String::from_utf8(bad.stderr).unwrap();
     assert!(text.contains("cop_all.tif"), "{text}");
 }
+
+/// The tiles are not in the repository, so only the refusals can be seen here.
+#[test]
+fn prepare_terrain_refuses_unknown_tiles() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let project = format!("{root}/config/project.yaml");
+    let node = format!("{root}/config/valley.yaml");
+    let data = format!("{root}/doc/ala-archa-rust-spec-v1.0/geo/data");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hma-tiles");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("out");
+    let refusal = || {
+        let paths = [&dir, &out].map(|path| path.to_str().unwrap());
+        let args = [
+            "prepare-terrain",
+            &project,
+            &node,
+            &data,
+            paths[0],
+            paths[1],
+        ];
+        let refused = run(&args).unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(refused.stdout.is_empty() && !out.exists());
+        String::from_utf8(refused.stderr).unwrap()
+    };
+    let tile = dir.join("HMA_DEM8m_MOS_20170716_tile-105.tif");
+    let _ = std::fs::remove_file(&tile);
+    assert!(refusal().contains("tile-105.tif: No such file"));
+    let file = std::fs::File::create(&tile).unwrap();
+    file.set_len(160_382_482).unwrap();
+    assert!(refusal().contains("160382482 bytes instead of 160382483"));
+    // A sparse file of the right size takes no place on the disk.
+    file.set_len(160_382_483).unwrap();
+    assert!(refusal().contains("not the file that was checked"));
+}

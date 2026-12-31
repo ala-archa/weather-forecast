@@ -18,8 +18,16 @@ pub struct ValleySettings {
     pub root: PathBuf,
     pub threads: u32,
     pub memory_mib: u32,
+    pub terrain: ValleyTerrain,
     pub network: ValleyNetwork,
     pub link: ValleyLink,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValleyTerrain {
+    /// A cell where a smaller share is known takes its height from the other surface.
+    pub min_valid_pct: u8,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,6 +64,7 @@ pub(super) struct Raw {
     root: PathBuf,
     threads: u32,
     memory_mib: u32,
+    terrain: ValleyTerrain,
     network: ValleyNetwork,
     link: RawLink,
 }
@@ -83,6 +92,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     let root = check.root(&raw.root);
     check.range("threads", raw.threads, 1..=1024);
     check.range("memory_mib", raw.memory_mib, 512..=1_048_576);
+    check.range("terrain.min_valid_pct", raw.terrain.min_valid_pct, 1..=100);
     check_network(&mut check, &raw.network);
     let link = check_link(&mut check, raw.link, raw.mode);
     let settings = stream.zip(link).map(|(stream, link)| ValleySettings {
@@ -91,6 +101,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
         root,
         threads: raw.threads,
         memory_mib: raw.memory_mib,
+        terrain: raw.terrain,
         network: raw.network,
         link,
     });

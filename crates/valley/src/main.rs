@@ -56,6 +56,12 @@ fn main() -> ExitCode {
         [command, project, node, dir] if command == "check-geodata" => {
             check_geodata(Path::new(project), Path::new(node), Path::new(dir))
         }
+        [command, project, node, dir, tiles, new_dir] if command == "prepare-terrain" => {
+            prepare_terrain(
+                load_valley(Path::new(project), Path::new(node)),
+                [dir, tiles, new_dir].map(Path::new),
+            )
+        }
         [command, lab_flag, lab, project, node, options @ ..]
             if command == "run" && lab_flag == "--lab" =>
         {
@@ -100,6 +106,10 @@ fn usage() -> ExitCode {
     eprintln!("Usage: valley --version");
     eprintln!("       valley check-config <project.yaml> <valley.yaml>");
     eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
+    eprintln!(
+        "       valley prepare-terrain <project.yaml> <valley.yaml> <directory> \
+         <directory of HMA> <new directory>"
+    );
     eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc [<from> <to>]");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> sentinel2 <first time>");
@@ -307,6 +317,20 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
 fn check_geodata(project: &Path, node: &Path, dir: &Path) -> ExitCode {
     let checked = load_valley(project, node).map_err(Into::into);
     match checked.and_then(|config| geodata::report(dir, &config.project)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn prepare_terrain(
+    config: Result<Loaded<ValleySettings>, ConfigError>,
+    [dir, tiles, new_dir]: [&Path; 3],
+) -> ExitCode {
+    let config = config.map_err(Into::into);
+    match config.and_then(|config| geodata::prepare(dir, tiles, new_dir, &config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

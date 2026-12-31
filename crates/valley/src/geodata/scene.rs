@@ -14,7 +14,7 @@ use gdal::{Dataset, DatasetOptions, GdalOpenFlags, Metadata};
 
 use ala::geo::{Frame, Grid, SEEN_PIXEL_M};
 
-use super::raster::{PRODUCT_EPSG, place};
+use super::raster::{PRODUCT_EPSG, check_system, corner};
 use super::{GeoError, configure, wrong};
 
 /// Files in the memory of GDAL have one directory for all threads.
@@ -122,7 +122,9 @@ impl SceneFile {
 
 /// Checks that the raster is a classification map in the projection of the grid.
 fn frame(file: &Dataset, path: &Path) -> Result<Frame, GeoError> {
-    let (west, north, step) = place(file, path, PRODUCT_EPSG)?;
+    let system = file.spatial_ref().map_err(GeoError::gdal(path))?;
+    check_system(&system, path, PRODUCT_EPSG)?;
+    let (west, north, step) = corner(file, path)?;
     let pixel = f64::from(SEEN_PIXEL_M);
     if step != (pixel, pixel) {
         return Err(wrong(path, format!("its pixels are not of {pixel} m")));

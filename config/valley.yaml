@@ -4,6 +4,8 @@ stream: compact-shadow-v1
 root: /srv/ala
 threads: 20
 memory_mib: 43008
+terrain:
+  min_valid_pct: 80
 network:
   all_mbit_s: 40
   nwp_mbit_s: 32

@@ -2,19 +2,105 @@
 
 use std::fmt;
 use std::ops;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gdal::raster::GdalDataType;
+use gdal::spatial_ref::SpatialRef;
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
 
-use ala::geo::{EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
+use ala::geo::{EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE};
 
-use super::{GeoError, wrong};
+use super::{GeoError, place, wrong};
 
 /// Files are small cuts of the original ones.
 const MAX_CELLS: usize = 1 << 28;
 /// Metres or degrees, both are far below a cell.
 const EDGE_TOLERANCE: f64 = 1e-6;
+
+/// A file with one band of Float32 and north at the top, its values are not read yet.
+pub struct RasterFile {
+    path: PathBuf,
+    file: Dataset,
+    pub west: f64,
+    pub north: f64,
+    /// Size of a cell, both are positive.
+    pub step: (f64, f64),
+    pub cols: usize,
+    pub rows: usize,
+    pub no_data: Option<f64>,
+}
+
+impl RasterFile {
+    pub fn open(path: &Path) -> Result<Self, GeoError> {
+        let failed = GeoError::gdal(path);
+        let options = DatasetOptions {
+            open_flags: GdalOpenFlags::GDAL_OF_RASTER | GdalOpenFlags::GDAL_OF_VERBOSE_ERROR,
+            allowed_drivers: Some(&["GTiff"]),
+            ..DatasetOptions::default()
+        };
+        let file = Dataset::open_ex(path, options).map_err(&failed)?;
+        let (west, north, step) = corner(&file, path)?;
+        let (cols, rows) = file.raster_size();
+        if file.raster_count() != 1 || cols.saturating_mul(rows) > MAX_CELLS {
+            return Err(wrong(path, "it is not one band of a reasonable size"));
+        }
+        let band = file.rasterband(1).map_err(&failed)?;
+        if band.band_type() != GdalDataType::Float32 {
+            return Err(wrong(path, "its values are not Float32"));
+        }
+        // Stored numbers must be the values themselves.
+        if band.scale().is_some_and(|scale| scale != 1.0)
+            || band.offset().is_some_and(|offset| offset != 0.0)
+        {
+            return Err(wrong(path, "its values are scaled"));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            west,
+            north,
+            step,
+            cols,
+            rows,
+            no_data: band.no_data_value(),
+            file,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn system(&self) -> Result<SpatialRef, GeoError> {
+        self.file.spatial_ref().map_err(GeoError::gdal(&self.path))
+    }
+
+    /// Reads a part of the file, its place stays exact.
+    pub fn read(
+        &self,
+        rows: ops::Range<usize>,
+        cols: ops::Range<usize>,
+    ) -> Result<Raster, GeoError> {
+        let failed = GeoError::gdal(&self.path);
+        let size = (cols.len(), rows.len());
+        let corner = isize::try_from(cols.start).and_then(|col| {
+            let row = isize::try_from(rows.start)?;
+            Ok((col, row))
+        });
+        let corner = corner.map_err(|error| wrong(&self.path, error.to_string()))?;
+        let band = self.file.rasterband(1).map_err(&failed)?;
+        let values = band.read_as::<f32>(corner, size, size, None);
+        let (_, values) = values.map_err(&failed)?.into_shape_and_vec();
+        Ok(Raster {
+            west: self.west + cols.start as f64 * self.step.0,
+            north: self.north - rows.start as f64 * self.step.1,
+            step: self.step,
+            cols: cols.len(),
+            rows: rows.len(),
+            no_data: self.no_data,
+            values,
+        })
+    }
+}
 
 /// One band with north at the top.
 #[derive(Debug)]
@@ -32,38 +118,9 @@ pub struct Raster {
 impl Raster {
     /// Reads a file that has to be in the given system and to hold Float32.
     pub fn read(path: &Path, epsg: u32) -> Result<Self, GeoError> {
-        let failed = GeoError::gdal(path);
-        let options = DatasetOptions {
-            open_flags: GdalOpenFlags::GDAL_OF_RASTER | GdalOpenFlags::GDAL_OF_VERBOSE_ERROR,
-            allowed_drivers: Some(&["GTiff"]),
-            ..DatasetOptions::default()
-        };
-        let file = Dataset::open_ex(path, options).map_err(&failed)?;
-        let (west, north, step) = place(&file, path, epsg)?;
-        let (cols, rows) = file.raster_size();
-        if file.raster_count() != 1 || cols.saturating_mul(rows) > MAX_CELLS {
-            return Err(wrong(path, "it is not one band of a reasonable size"));
-        }
-        let band = file.rasterband(1).map_err(&failed)?;
-        if band.band_type() != GdalDataType::Float32 {
-            return Err(wrong(path, "its values are not Float32"));
-        }
-        // Stored numbers must be the values themselves.
-        if band.scale().is_some_and(|scale| scale != 1.0)
-            || band.offset().is_some_and(|offset| offset != 0.0)
-        {
-            return Err(wrong(path, "its values are scaled"));
-        }
-        let values = band.read_band_as::<f32>().map_err(&failed)?;
-        Ok(Self {
-            west,
-            north,
-            step,
-            cols,
-            rows,
-            no_data: band.no_data_value(),
-            values: values.data().to_vec(),
-        })
+        let file = RasterFile::open(path)?;
+        check_system(&file.system()?, path, epsg)?;
+        file.read(0..file.rows, 0..file.cols)
     }
 
     pub fn values(&self) -> &[f32] {
@@ -99,14 +156,7 @@ impl Raster {
     /// Mean height of every cell with its surroundings, by the shares of the original cells
     /// in it. A mean that needs an unknown height is absent.
     pub fn means(&self, grid: Grid, halo: u32) -> Result<Vec<Option<f32>>, ProjectionError> {
-        let pixel = f64::from(PIXEL_M);
-        let place = |row: f64, col: f64| {
-            let halo = f64::from(halo);
-            LonLat::try_from(Utm43 {
-                east: f64::from(grid.west()) + (col - halo) * pixel,
-                north: f64::from(grid.north()) - (row - halo) * pixel,
-            })
-        };
+        let place = |row, col| LonLat::try_from(place(grid, halo, row, col));
         let side = SIDE + 2 * halo;
         let mut means = Vec::new();
         for (row, col) in (0..side).flat_map(|row| (0..side).map(move |col| (row, col))) {
@@ -167,26 +217,25 @@ impl Raster {
         Some(sum)
     }
 
-    fn value(&self, row: usize, col: usize) -> Option<f32> {
+    pub fn value(&self, row: usize, col: usize) -> Option<f32> {
         let index = (col < self.cols).then_some(row * self.cols + col)?;
         let value = self.values.get(index).copied()?;
         (value.is_finite() && !self.is_no_data(value)).then_some(value)
     }
 }
 
-/// Western and northern edge of a raster in the given system and the size of its cells.
-pub(super) fn place(
-    file: &Dataset,
-    path: &Path,
-    epsg: u32,
-) -> Result<(f64, f64, (f64, f64)), GeoError> {
-    let failed = GeoError::gdal(path);
-    let reference = file.spatial_ref().map_err(&failed)?;
-    let found = (reference.auth_name(), reference.auth_code().ok());
+pub(super) fn check_system(system: &SpatialRef, path: &Path, epsg: u32) -> Result<(), GeoError> {
+    let found = (system.auth_name(), system.auth_code().ok());
     if found != (Some("EPSG".to_owned()), i32::try_from(epsg).ok()) {
         return Err(wrong(path, format!("its system is not EPSG:{epsg}")));
     }
-    let [west, step_x, turn_x, north, turn_y, step_y] = file.geo_transform().map_err(&failed)?;
+    Ok(())
+}
+
+/// Western and northern edge of a raster and the size of its cells.
+pub(super) fn corner(file: &Dataset, path: &Path) -> Result<(f64, f64, (f64, f64)), GeoError> {
+    let [west, step_x, turn_x, north, turn_y, step_y] =
+        file.geo_transform().map_err(GeoError::gdal(path))?;
     let is_north_up = step_x > 0.0 && step_y < 0.0 && turn_x == 0.0 && turn_y == 0.0;
     if !is_north_up {
         return Err(wrong(path, "north is not at the top"));

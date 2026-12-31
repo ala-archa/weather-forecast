@@ -36,6 +36,22 @@ fn near(found: f32, expected: f32, error: f32) {
     assert!((found - expected).abs() <= error, "{found} {expected}");
 }
 
+/// The edge has no neighbours outside, so its slope is not known.
+#[test]
+fn slopes_are_known_around_the_grid_too() {
+    let slopes = ground(|east, _| east * 0.1).slopes();
+    let side = (SIDE + 2 * HALO) as usize;
+    assert_eq!(slopes.len(), side * side);
+    for (index, slope) in slopes.into_iter().enumerate() {
+        let is_edge = |place: usize| place == 0 || place == side - 1;
+        if is_edge(index / side) || is_edge(index % side) {
+            assert_eq!(slope, None);
+        } else {
+            near(slope.unwrap(), 5.71, 0.02);
+        }
+    }
+}
+
 #[test]
 fn flat_ground_has_no_direction_and_no_shade() {
     let heights = ground(|_, _| 3500.0);

@@ -1,12 +1,12 @@
 //! Share of ice in every cell, from the outlines of glaciers.
 
-use ala::geo::{CELLS, Grid, PIXEL_M, SIDE, Utm43};
+use ala::geo::{Grid, PIXEL_M, SIDE, Utm43};
 
 use super::outlines::Glacier;
+use super::place;
 
 /// Points along one side of a cell, in the middles of equal parts.
 const PARTS: usize = 10;
-const POINTS: usize = SIDE as usize * PARTS;
 const STEP_M: f64 = PIXEL_M as f64 / PARTS as f64;
 
 /// Ice as it was when the outlines were drawn, not as it is now.
@@ -21,19 +21,23 @@ pub struct Ice {
 }
 
 impl Ice {
-    pub fn cover(grid: Grid, glaciers: &[Glacier]) -> Self {
-        let mut covered = vec![false; POINTS * POINTS];
-        let mut seen = vec![None; CELLS];
+    /// Covers the grid with as many cells around it as asked.
+    pub fn cover(grid: Grid, halo: u32, glaciers: &[Glacier]) -> Self {
+        let side = (SIDE + 2 * halo) as usize;
+        let line = side * PARTS;
+        let corner = place(grid, halo, 0.0, 0.0);
+        let mut covered = vec![false; line * line];
+        let mut seen = vec![None; side * side];
         let mut days = Vec::new();
         for glacier in glaciers {
             let mut is_here = false;
             let own = glacier.day.as_str();
             for polygon in &glacier.polygons {
-                fill(grid, polygon, |row, col| {
-                    if let Some(point) = covered.get_mut(row * POINTS + col) {
+                fill(corner, line, polygon, |row, col| {
+                    if let Some(point) = covered.get_mut(row * line + col) {
                         *point = true;
                     }
-                    if let Some(day) = seen.get_mut(row / PARTS * SIDE as usize + col / PARTS) {
+                    if let Some(day) = seen.get_mut(row / PARTS * side + col / PARTS) {
                         // Outlines of different age meet in a few cells, the older one is told.
                         let oldest = day.take().map_or(own, |day: &str| day.min(own));
                         *day = Some(oldest);
@@ -46,11 +50,11 @@ impl Ice {
             }
         }
         // A point below two glaciers counts once.
-        let mut shares = vec![0; CELLS];
-        for (row, line) in covered.chunks(POINTS).enumerate() {
-            for (col, points) in line.chunks(PARTS).enumerate() {
+        let mut shares = vec![0; side * side];
+        for (row, points) in covered.chunks(line).enumerate() {
+            for (col, points) in points.chunks(PARTS).enumerate() {
                 let count = points.iter().filter(|point| **point).count() as u8;
-                if let Some(share) = shares.get_mut(row / PARTS * SIDE as usize + col) {
+                if let Some(share) = shares.get_mut(row / PARTS * side + col) {
                     *share += count;
                 }
             }
@@ -65,10 +69,9 @@ impl Ice {
 }
 
 /// Tells rows and columns of the points inside of a polygon, its inner rings are holes.
-fn fill(grid: Grid, rings: &[Vec<Utm43>], mut mark: impl FnMut(usize, usize)) {
-    let (west, north) = (f64::from(grid.west()), f64::from(grid.north()));
-    for row in 0..POINTS {
-        let y = north - (row as f64 + 0.5) * STEP_M;
+fn fill(corner: Utm43, side: usize, rings: &[Vec<Utm43>], mut mark: impl FnMut(usize, usize)) {
+    for row in 0..side {
+        let y = corner.north - (row as f64 + 0.5) * STEP_M;
         let mut crossings: Vec<f64> = Vec::new();
         for ring in rings {
             let ends = ring.iter().skip(1).chain(ring.first());
@@ -84,8 +87,8 @@ fn fill(grid: Grid, rings: &[Vec<Utm43>], mut mark: impl FnMut(usize, usize)) {
         for pair in crossings.as_chunks::<2>().0 {
             // The first point at the crossing or to the east of it.
             let point = |east: f64| {
-                let steps = ((east - west) / STEP_M - 0.5).ceil();
-                steps.clamp(0.0, POINTS as f64) as usize
+                let steps = ((east - corner.east) / STEP_M - 0.5).ceil();
+                steps.clamp(0.0, side as f64) as usize
             };
             for col in point(pair[0])..point(pair[1]) {
                 mark(row, col);
@@ -130,7 +133,7 @@ mod tests {
 
     fn cover(polygons: Vec<Vec<Vec<Utm43>>>) -> Ice {
         let day = "2002-07-10".to_owned();
-        Ice::cover(grid(), &[Glacier { day, polygons }])
+        Ice::cover(grid(), 0, &[Glacier { day, polygons }])
     }
 
     /// Both areas of the specification have the same shares in every cell.
@@ -143,7 +146,7 @@ mod tests {
             ("compact_glacier.u8", grid(), 18, 1),
             ("glacier_fraction.u8", Grid::new(458_811, 4_711_785), 9, 1),
         ] {
-            let ice = Ice::cover(grid, &glaciers);
+            let ice = Ice::cover(grid, 0, &glaciers);
             let reference = std::fs::read(dir.join(name)).unwrap();
             let differ = ice.shares.iter().zip(&reference);
             let differ: Vec<_> = differ.filter(|(one, other)| one != other).collect();
@@ -192,7 +195,7 @@ mod tests {
             glacier("1994-09-01", 15.0),
             glacier("2013-01-01", 30.0),
         ];
-        let ice = Ice::cover(grid(), &glaciers);
+        let ice = Ice::cover(grid(), 0, &glaciers);
         assert_eq!(ice.seen[0].as_deref(), Some("1994-09-01"));
         assert_eq!(ice.seen[1].as_deref(), Some("1994-09-01"));
         assert_eq!(ice.seen[2], None);
@@ -220,5 +223,18 @@ mod tests {
         assert!(ice.days.is_empty());
         let ice = cover(vec![vec![square(-100.0, -100.0, side + 200.0)]]);
         assert!(ice.shares.iter().all(|share| *share == 100));
+    }
+
+    #[test]
+    fn cells_around_the_grid_do_not_move_it() {
+        let polygons = vec![vec![square(-30.0, -60.0, 45.0)]];
+        let day = "2002-07-10".to_owned();
+        let ice = Ice::cover(grid(), 2, &[Glacier { day, polygons }]);
+        let side = SIDE as usize + 4;
+        assert_eq!(ice.shares.len(), side * side);
+        let known = ice.shares.iter().enumerate().filter(|one| *one.1 > 0);
+        // Two rows and one column before the corner of the grid.
+        let expected = [(1, 100), (2, 50), (side + 1, 50), (side + 2, 25)];
+        assert!(known.eq(expected.iter().map(|(at, share)| (*at, share))));
     }
 }

@@ -53,6 +53,19 @@ impl Heights {
         })
     }
 
+    /// Every cell with the surroundings, rows from north to south.
+    pub fn values(&self) -> &[Option<f32>] {
+        &self.values
+    }
+
+    /// Slope in degrees in the same places as the heights.
+    pub fn slopes(&self) -> Vec<Option<f32>> {
+        let places = (0..self.side).flat_map(|row| (0..self.side).map(move |col| (row, col)));
+        places
+            .map(|(row, col)| gradient(self, row, col).map(slope))
+            .collect()
+    }
+
     pub fn at(&self, cell: Cell) -> Option<f32> {
         let (row, col) = self.place(cell);
         self.value(row, col).map(|height| height as f32)
@@ -197,8 +210,6 @@ fn north_on_grid(point: Utm43) -> Result<f64, ProjectionError> {
 fn shape(heights: &Heights, sums: &Sums, cell: Cell, north: f64) -> Shape {
     let (row, col) = heights.place(cell);
     let gradient = gradient(heights, row, col);
-    // Up the slope to the east and to the north.
-    let steepness = gradient.map(|(east, north)| east.hypot(north));
     let aspect = gradient
         .filter(|(east, north)| east.hypot(*north) >= FLAT)
         .map(|(east, up_north)| {
@@ -209,7 +220,7 @@ fn shape(heights: &Heights, sums: &Sums, cell: Cell, north: f64) -> Shape {
         });
     let height = heights.value(row, col);
     Shape {
-        slope_deg: steepness.map(|one| one.atan().to_degrees() as f32),
+        slope_deg: gradient.map(slope),
         aspect_deg: aspect,
         curvature: curvature(heights, row, col).map(|one| one as f32),
         above_m: RADII_M.map(|radius| {
@@ -225,6 +236,11 @@ fn neighbour(heights: &Heights, row: usize, col: usize, down: isize, right: isiz
         row.checked_add_signed(down)?,
         col.checked_add_signed(right)?,
     )
+}
+
+/// Angle in degrees from the way up the slope to the east and to the north.
+fn slope((east, north): (f64, f64)) -> f32 {
+    east.hypot(north).atan().to_degrees() as f32
 }
 
 /// Horn's formula over eight neighbours.

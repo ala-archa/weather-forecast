@@ -466,6 +466,20 @@ fn values_out_of_range() {
         ),
         (
             "valley",
+            "min_valid_pct: 80",
+            "min_valid_pct: 0",
+            "terrain.min_valid_pct",
+            "outside",
+        ),
+        (
+            "valley",
+            "min_valid_pct: 80",
+            "min_valid_pct: 101",
+            "terrain.min_valid_pct",
+            "outside",
+        ),
+        (
+            "valley",
             "nwp_mbit_s: 32",
             "nwp_mbit_s: 41",
             "network.nwp_mbit_s",

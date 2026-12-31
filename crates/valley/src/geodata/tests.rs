@@ -11,7 +11,7 @@ use ala::config::{Loaded, ValleySettings, load_valley};
 
 use super::*;
 
-const DATA: &str = concat!(
+pub const DATA: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../doc/ala-archa-rust-spec-v1.0/geo/data"
 );
@@ -33,13 +33,13 @@ const POINTS: [Point; 9] = [
     ("korona_6", [74.5710934, 42.504688], (130, 140), 4656.25),
 ];
 
-fn config() -> Loaded<ValleySettings> {
+pub fn config() -> Loaded<ValleySettings> {
     let config = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"));
     load_valley(&config.join("project.yaml"), &config.join("valley.yaml")).unwrap()
 }
 
 /// Directory that is removed after the test.
-struct Files(PathBuf);
+pub struct Files(PathBuf);
 
 impl Drop for Files {
     fn drop(&mut self) {
@@ -55,15 +55,21 @@ impl std::ops::Deref for Files {
     }
 }
 
-/// A new directory with links to the good files.
-fn copy_of_data(name: &str) -> Files {
+/// A new empty directory.
+pub fn scratch(name: &str) -> Files {
     let dir = std::env::temp_dir().join(format!("ala-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+    Files(dir)
+}
+
+/// A new directory with links to the good files.
+fn copy_of_data(name: &str) -> Files {
+    let dir = scratch(name);
     for file in [SURFACE, GEOID, GLACIERS, "compact_dem.tif"] {
         std::os::unix::fs::symlink(Path::new(DATA).join(file), dir.join(file)).unwrap();
     }
-    Files(dir)
+    dir
 }
 
 fn plain_heights() -> Vec<f32> {
