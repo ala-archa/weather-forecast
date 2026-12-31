@@ -2031,10 +2031,17 @@ fn calculated_release_reaches_the_map_and_stays_there_without_the_valley() {
 
     // Nothing of the valley is left, and the age of the release is still true.
     stand.valley("off");
-    let shown = stand.answer("/map/v1/releases/2/layers/20/t2");
+    let layer = || {
+        let answer = stand.answer("/map/v1/releases/2/layers/20/t2");
+        // Everything but the time of the answer.
+        let lines = answer.split("\r\n");
+        let lines: Vec<_> = lines.filter(|one| !one.starts_with("date: ")).collect();
+        lines.join("\r\n")
+    };
+    let shown = layer();
     stand.advance(7);
     assert_eq!(stand.status(), ("stale".to_owned(), Some(2), 7, 72));
-    assert_eq!(stand.answer("/map/v1/releases/2/layers/20/t2"), shown);
+    assert_eq!(layer(), shown);
     stand.valley("on");
     wait_for_active(&stand, 3);
     // Those hours will never have a release.
