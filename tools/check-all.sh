@@ -5,6 +5,13 @@
 # The logs and the report on A01-A16 (acceptance.xml, acceptance.md) stay in target/checks.
 # Prints one line for every check.
 set -u
+
+# The whole run is lost when it fails only at the end because of a line break.
+cargo fmt --all --check || {
+    echo "not formatted: run cargo fmt --all and begin again"
+    exit 1
+}
+
 root=$PWD
 out=$root/target/checks
 mkdir -p "$out/clean"
