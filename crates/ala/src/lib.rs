@@ -10,6 +10,7 @@ pub mod geo;
 pub mod ingest;
 pub mod node;
 pub mod store;
+pub mod wire;
 
 /// Version of the forecast package format, the `schema` field of a manifest.
 pub const PACKAGE_SCHEMA: u32 = 1;

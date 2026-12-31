@@ -14,6 +14,7 @@
 //! station(WindSpeed::new(5.0, SpeedUnit::MetersPerSecond).unwrap());
 //! ```
 
+mod codes;
 mod digest;
 mod message;
 mod pressure;
@@ -25,6 +26,7 @@ mod text;
 mod time;
 mod wind;
 
+pub use self::codes::{CodeError, Flags, Phase, SnowState};
 pub use self::digest::{DigestError, Sha256Digest};
 pub use self::message::{GridNode, Level, Message, SourceUnit, SourceUnitError, Statistic, Timing};
 pub use self::pressure::{Pressure, PressureError, PressureUnit};

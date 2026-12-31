@@ -16,5 +16,8 @@ thiserror.workspace = true
 time = { workspace = true, features = ["parsing"] }
 url.workspace = true
 
+[dev-dependencies]
+zstd.workspace = true
+
 [lints]
 workspace = true
