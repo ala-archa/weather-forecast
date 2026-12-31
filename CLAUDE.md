@@ -64,6 +64,8 @@ cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edg
 # Загрузить один запуск GFS в каталог, сервер должен быть остановлен. Идёт в сеть, около 2 ГБ, повтор докачивает недостающее
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gfs025 2026-12-31T00:00:00Z
 # Другие источники: ifs025 (IFS 0,25°, около 0,5 ГБ), icon13 (ICON, около 2,5 ГБ), ifs_o1280 (IFS 9 км через Open-Meteo, около 75 кБ)
+# Опросить станции ISOC и догрузить пропущенное, сервер должен быть остановлен. С двумя временами UTC загружается это окно
+cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc [<from> <to>]
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
