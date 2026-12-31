@@ -6,6 +6,7 @@
 //! calculation that never ends must hold back nothing else.
 
 mod evening;
+mod rain;
 mod report;
 
 use std::collections::BTreeSet;
@@ -29,6 +30,7 @@ use ala::store::{
 };
 
 use self::evening::{Plan, TRIAL};
+pub use self::rain::{Step, rain_trial};
 pub use self::report::report;
 
 /// Below the state directory.

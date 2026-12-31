@@ -324,8 +324,11 @@ SCENARIOS = {
     }),
     "J15": ("precipitation inside of the common share", {
         "works": ["ala:j15_weights_keep_the_probability_and_the_order",
-                  "ala:j15_mark_waits_for_the_water_only"],
+                  "ala:j15_mark_waits_for_the_water_only",
+                  "ala:j15_trained_calibration_serves_only_its_own_outing",
+                  "valley:j15_calibration_is_trained_on_the_kept_evenings_and_stays_out_of_force"],
         "refuses": ["ala:j15_fit_serves_only_its_own_window", "ala:j15_damaged_sets_are_refused",
+                    "ala:j15_training_refuses_one_outcome_and_what_is_not_an_amount",
                     "valley:rain_without_a_calibration_is_not_zero"],
     }),
     "J16": ("choice of a date", {
@@ -364,6 +367,9 @@ SCENARIOS = {
                     "ala:j21_archive_does_not_accept_the_correction",
                     "ala:j21_nothing_is_divided_by_zero",
                     "ala:j21_loss_on_a_day_with_gaps_has_to_be_excluded",
+                    "ala:j21_periods_of_the_trial_do_not_touch",
+                    "ala:j21_trial_is_registered_before_its_test_and_ends_after_it",
+                    "valley:j21_trial_registered_late_or_changed_is_refused",
                     "valley:j21_command_never_concludes_in_favour_of_a_candidate"],
     }),
 }

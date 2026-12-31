@@ -147,6 +147,16 @@ fn main() -> ExitCode {
                 Path::new(dir),
             )
         }
+        [command, project, node, settings, step @ ..] if command == "rain-trial" => {
+            let Some(step) = outings::Step::parse(step) else {
+                return usage();
+            };
+            outings::rain_trial(
+                load_valley(Path::new(project), Path::new(node)),
+                load_window_eval(Path::new(settings)),
+                step,
+            )
+        }
         [command, project, node, variant, from, until] if command == "train" => train::train(
             load_valley(Path::new(project), Path::new(node)),
             variant,
@@ -213,6 +223,11 @@ fn usage() -> ExitCode {
     eprintln!(
         "       valley outings [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          <window-eval.yaml> <first evening> <last evening> <as of> <new directory>"
+    );
+    eprintln!(
+        "       valley rain-trial <project.yaml> <valley.yaml> <window-eval.yaml> \
+         register <name> <days ahead> <hours> <first evening> <last evening> \
+         <first evening of the test> <last one> <new file>|run <file> <new directory>"
     );
     eprintln!(
         "       valley train <project.yaml> <valley.yaml> <composition> <first cutoff> \

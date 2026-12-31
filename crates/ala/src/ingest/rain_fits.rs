@@ -67,16 +67,16 @@ impl FitKey {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    key: FitKey,
-    bias: f64,
-    slope: f64,
+pub struct Entry {
+    pub key: FitKey,
+    pub bias: f64,
+    pub slope: f64,
     /// The last target of the period that it was made of.
-    trained_to: UtcInstant,
-    ready_at: UtcInstant,
+    pub trained_to: UtcInstant,
+    pub ready_at: UtcInstant,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contents {
     format: Format,
@@ -84,7 +84,7 @@ struct Contents {
     fits: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 enum Format {
     #[serde(rename = "ala-rain-fits-1")]
     V1,
@@ -132,6 +132,18 @@ pub struct ChosenFit {
 }
 
 impl FitSet {
+    /// Contents of a file that [`Self::parse`] accepts under the same name.
+    pub fn write(id: &str, fits: Vec<Entry>) -> Result<Vec<u8>, FitSetError> {
+        let contents = Contents {
+            format: Format::V1,
+            id: id.to_owned(),
+            fits,
+        };
+        let text = serde_json::to_vec_pretty(&contents)?;
+        Self::parse(id, &text)?;
+        Ok(text)
+    }
+
     /// `id` is the name in the settings.
     pub fn parse(id: &str, contents: &[u8]) -> Result<Self, FitSetError> {
         let Contents {

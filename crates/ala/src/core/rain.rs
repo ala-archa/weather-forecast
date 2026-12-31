@@ -33,6 +33,14 @@ impl RainFit {
     }
 }
 
+impl Outing {
+    /// Mean over the members of the whole water in mm, what a fit is made of and takes.
+    pub fn mean_water(&self) -> Option<f64> {
+        let amounts = self.water.as_ref().ok()?;
+        Some(exact_sum(amounts.iter().flatten().copied()) / f64::from(MEMBERS))
+    }
+}
+
 /// Weight of the mark in a member, when a part `wet` of the members is wet and the mark
 /// has the probability `mark`. The mean over all members is `mark` again.
 pub fn mark_weight(is_wet: bool, wet: f64, mark: f64) -> f64 {
@@ -66,9 +74,7 @@ impl RegionChances {
     /// a calibration stay valid then, but they are not those of the mark.
     pub fn of(outing: &Outing, fit: &RainFit) -> Option<Self> {
         let count = f64::from(MEMBERS);
-        let amounts = outing.water.as_ref().ok()?;
-        let water = exact_sum(amounts.iter().flatten().copied()) / count;
-        let mark = fit.probability(water)?;
+        let mark = fit.probability(outing.mean_water()?)?;
         let wet = wet_members(outing)?;
         let part = wet.iter().filter(|&&is_wet| is_wet).count() as f64 / count;
         let weights: Vec<f64> = wet

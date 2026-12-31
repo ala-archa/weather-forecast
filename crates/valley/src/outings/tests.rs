@@ -13,6 +13,8 @@ use ala::store::{Chosen, Fixed, Ledger, OutingChoice, OutingForecast, Phase, Sta
 
 use super::*;
 
+mod rain;
+
 const EVENING: &str = "2026-12-29T12:00:00Z";
 const HOUR_S: i64 = 3600;
 const DAY_S: i64 = 24 * HOUR_S;
@@ -36,6 +38,8 @@ struct Weather {
     celsius: fn(u8, i64) -> f64,
     /// Of the maximum in hours.
     gust_h: i64,
+    /// Of three hours, from the first outing on.
+    water_mm: f64,
 }
 
 /// Tomorrow morning ten members have wind, and in the evening other eleven have cold. The
@@ -54,6 +58,7 @@ const CHANGING: Weather = Weather {
         }
     },
     gust_h: 3,
+    water_mm: 0.0,
 };
 
 struct Stand {
@@ -162,7 +167,8 @@ impl Stand {
                 let (above, unit) = (Level::AboveGroundM(10), SourceUnit::MetrePerSecond);
                 put("10fg", above, block, unit, (weather.gust)(member, hours));
                 let sum = over(0, hours, Statistic::Sum);
-                put("tp", Level::Surface, sum, SourceUnit::MetreOfWater, 0.0);
+                let water = weather.water_mm / 1000.0 * ((hours - 24) / 3) as f64;
+                put("tp", Level::Surface, sum, SourceUnit::MetreOfWater, water);
             }
         }
         self.catalog
@@ -399,6 +405,7 @@ fn unknown_wind_leaves_the_cold_and_no_choice() {
     let cutoff = hour(EVENING);
     let weather = Weather {
         gust_h: 1,
+        water_mm: 0.0,
         ..CHANGING
     };
     stand.put(cutoff, &weather);
@@ -494,6 +501,7 @@ fn second_evening_looks_at_the_same_dates() {
         gust: |member, lead| if lead == 51 && member < 40 { 20.0 } else { 5.0 },
         celsius: |_, _| 0.0,
         gust_h: 3,
+        water_mm: 0.0,
     };
     stand.put(second, &turned);
     stand.fix(second, 60);
@@ -658,6 +666,7 @@ fn three_weeks_of_errors_shift_the_temperature() {
         gust: |_, _| 5.0,
         celsius: |_, _| -4.0,
         gust_h: 3,
+        water_mm: 0.0,
     };
     let first = days_after(cutoff, -9);
     for days in 0..=9 {

@@ -98,6 +98,20 @@ impl OutingInputs {
         }))
     }
 
+    /// The set of an evening at whatever node it was, the only one of the experiment.
+    pub fn of_evening(log: &ForecastLog, cutoff: UtcHour) -> Result<Option<Kept>, OutingError> {
+        let places = log.places(cutoff, VARIANT)?;
+        let place = match places.as_slice() {
+            [] => return Ok(None),
+            [one] => one,
+            _ => return Err(OutingError::Kept("they are of several places".to_owned())),
+        };
+        let node = place.site.strip_prefix(IFS_GRID);
+        let node = node.and_then(|rest| rest.strip_prefix('-')?.parse().ok());
+        let node = node.ok_or_else(|| OutingError::Kept("the node has no number".to_owned()))?;
+        Self::kept(log, cutoff, (place.site_version, node))
+    }
+
     fn encode(&self) -> Result<String, OutingError> {
         let damaged = |reason: &str| OutingError::Kept(reason.to_owned());
         let first = self.rows.first().ok_or_else(|| damaged("no rows"))?;

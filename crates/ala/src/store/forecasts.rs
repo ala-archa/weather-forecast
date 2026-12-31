@@ -176,6 +176,34 @@ impl ForecastLog {
         Ok(found.collect::<Result<_, _>>()?)
     }
 
+    /// Places that have a forecast of this cutoff, whichever they are.
+    pub fn places(
+        &self,
+        cutoff: UtcHour,
+        variant: &str,
+    ) -> Result<Vec<ForecastKey>, ForecastError> {
+        let mut statement = self.database.prepare(
+            "SELECT site, site_version FROM forecasts WHERE cutoff_s = ?1 AND variant = ?2
+             ORDER BY site, site_version",
+        )?;
+        let found = statement.query_map(params![cutoff.start().unix(), variant], |row| {
+            Ok((row.get(0)?, row.get::<_, String>(1)?))
+        })?;
+        found
+            .map(|row| {
+                let (site, version) = row?;
+                Ok(ForecastKey {
+                    cutoff,
+                    site,
+                    site_version: version
+                        .parse()
+                        .map_err(|_| ForecastError::DatabaseValue(version.clone()))?,
+                    variant: variant.to_owned(),
+                })
+            })
+            .collect()
+    }
+
     pub fn read(&self, key: &ForecastKey) -> Result<Option<Frozen>, ForecastError> {
         let id = find(&self.database, key)?;
         id.map(|id| read(&self.database, id)).transpose()

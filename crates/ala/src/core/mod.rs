@@ -29,6 +29,7 @@ mod morning;
 mod place;
 mod profile;
 mod rain;
+mod rain_training;
 mod scenarios;
 mod score;
 mod shift;
@@ -83,6 +84,7 @@ pub use self::morning::{Afternoon, is_in_time};
 pub use self::place::{Control, Outline, PlaceFacts, Slope, Variant, drop_m, light, upwind_ice};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
 pub use self::rain::{RainFit, RegionChances, mark_weight};
+pub use self::rain_training::{RainDay, RainTrainingError, TrainedRain, train_rain};
 pub use self::scenarios::{
     EnsembleRun, EnsembleVoice, Ensembles, HourScenarios, Member, PointScenarios, Scenarios,
     Thresholds,
