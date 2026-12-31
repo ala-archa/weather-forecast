@@ -9,6 +9,7 @@
 mod cold;
 mod corrections;
 mod output;
+mod stations;
 #[cfg(test)]
 mod tests;
 mod vertical;

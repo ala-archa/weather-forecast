@@ -1,6 +1,6 @@
 //! Errors that the same series of forecasts had before, for the learned corrections.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use serde::{Deserialize, Serialize};
@@ -109,12 +109,17 @@ impl History {
     }
 }
 
+/// Nodes of a model by their geometry and index.
+pub type Nodes = BTreeSet<(String, u32)>;
+
 /// Inputs of a forecast without what every run has of its own.
 pub struct Inputs {
     /// Of the forecast itself, it has all sources together.
     runs: Vec<Sha256Digest>,
     /// Of a candidate, by the source.
     sources: Vec<Vec<Sha256Digest>>,
+    /// Around the place, in the same order.
+    nodes: Vec<Vec<Nodes>>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +133,17 @@ struct Details {
 #[derive(Deserialize)]
 struct Source {
     runs: Vec<Run>,
+}
+
+impl Source {
+    fn nodes(&self) -> Vec<Nodes> {
+        let of = |run: &Run| {
+            let nodes = run.nodes.as_array().into_iter().flatten();
+            let indexes = nodes.filter_map(|one| u32::try_from(one["index"].as_u64()?).ok());
+            indexes.map(|one| (run.geometry.clone(), one)).collect()
+        };
+        self.runs.iter().map(of).collect()
+    }
 }
 
 /// The geometry has the heights of the ground and what the supplier has done to them.
@@ -171,7 +187,19 @@ impl Inputs {
         Ok(Self {
             runs: digests(&details.runs)?,
             sources: sources.collect::<Result<_, _>>()?,
+            nodes: details.sources.iter().map(Source::nodes).collect(),
         })
+    }
+
+    /// Nodes that the hour of a candidate comes from, by the source.
+    pub fn nodes(&self, hour: &FrozenHour) -> Result<Vec<Nodes>, Box<dyn Error>> {
+        let hour: Hour = serde_json::from_str(&hour.details)?;
+        let parts = hour.parts.unwrap_or_else(|| vec![hour.single]);
+        let of = |(runs, part): (&Vec<Nodes>, Part)| {
+            let nodes = part.run.and_then(|run| runs.get(run));
+            nodes.cloned().unwrap_or_default()
+        };
+        Ok(self.nodes.iter().zip(parts).map(of).collect())
     }
 
     pub fn series(&self, hour: &FrozenHour) -> Result<Series, Box<dyn Error>> {

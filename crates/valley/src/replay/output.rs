@@ -15,7 +15,8 @@ use ala::domain::{Sha256Digest, UtcHour};
 use ala::store::IN_TIME_S;
 
 use super::{
-    Availability, Findings, Pair, Reproduced, Span, Work, cold, corrections, timely, vertical,
+    Availability, Findings, Pair, Reproduced, Span, Work, cold, corrections, stations, timely,
+    vertical,
 };
 use crate::hut;
 
@@ -64,6 +65,9 @@ pub fn write(
         save("vertical.csv", &vertical)?;
         let corrections = corrections::table(run_id, availability.name(), found);
         save("corrections.csv", &corrections)?;
+        for (name, table) in stations::tables((run_id, availability.name()), config, span)? {
+            save(name, &table)?;
+        }
     }
     let spells = cold::spells(found);
     save("spells.csv", &cold::spells_table(run_id, &spells))?;

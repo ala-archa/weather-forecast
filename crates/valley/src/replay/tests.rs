@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Level, Origin, Quality, SourceUnit,
-    SurfaceNode, Timing,
+    StationSample, StationSeries, SurfaceNode, Timing,
 };
-use ala::ingest::Excerpt;
-use ala::store::{Admission, Ledger};
+use ala::ingest::{Excerpt, isoc};
+use ala::store::{Admission, Ledger, StationAnswer, Stations};
 use ala::wire::{Name, Page, Sample};
 
 use super::*;
@@ -31,6 +31,7 @@ struct Valley {
     store: SnapshotStore,
     catalog: Catalog,
     archive: Archive,
+    stations: Stations,
     log: ForecastLog,
     samples: u64,
     root: Root,
@@ -45,6 +46,7 @@ impl Valley {
             store: SnapshotStore::open(&root.0, mode).unwrap(),
             catalog: Catalog::open(&root.0, mode).unwrap(),
             archive: Archive::open(&root.0, config.node.stream.clone()).unwrap(),
+            stations: Stations::open(&root.0, mode).unwrap(),
             log: ForecastLog::open(&root.0).unwrap(),
             samples: 0,
             config,
@@ -81,6 +83,7 @@ impl Valley {
     fn close(&self, number: i64) {
         self.catalog.close(hour(number)).unwrap();
         self.archive.close(hour(number)).unwrap();
+        self.stations.close(hour(number)).unwrap();
     }
 
     fn snapshot(&self, number: i64) -> Sha256Digest {
@@ -1327,4 +1330,218 @@ fn corrections_of_a_series_are_compared_with_each_other() {
     // Without a corrected hour nothing is left of the short one.
     let cells = [("sample", "applied"), ("method", "short")];
     assert!(report.rows("corrections.csv", &cells, &columns).is_empty());
+}
+
+const MIX: &str = "trio/nearest/k65";
+/// Hours of the hut that nobody has ever measured, and those that came only later.
+const SILENT: std::ops::RangeInclusive<i64> = -50..=-45;
+const LATE: std::ops::RangeInclusive<i64> = -40..=-31;
+
+/// Numbers without any order from -1 to 1.
+fn noise(number: i64, salt: i64) -> f64 {
+    let mixed = (number * 7919 + salt * 104_729).rem_euclid(1009);
+    mixed as f64 / 504.0 - 1.0
+}
+
+/// Forecasts of 0 degrees for all stations. What Adygene has now the hut has 4 hours later.
+fn with_stations(name: &str) -> Valley {
+    let mut valley = Valley::new(name);
+    let hut = ControlPoint::hut(valley.config.project.station.location(), 3370.0);
+    let points = ala::ingest::control_points(hut);
+    let snapshot = Sha256Digest::of(b"snapshot");
+    for number in -600..=0 {
+        for (place, point) in (0..).zip(&points[..4]) {
+            // Only Golubin and the hut share a node of the first source.
+            let run = |source: u32| {
+                let index = if source == 0 && place < 2 {
+                    0
+                } else {
+                    10 * source + place
+                };
+                serde_json::json!({"runs": [{
+                    "source": "one", "access": "native_grib", "grid": "test",
+                    "geometry": format!("geometry {source}"), "fit": "nearest",
+                    "nodes": [{"index": index}],
+                }]})
+            };
+            let details = serde_json::json!({"sources": [run(0), run(1), run(2)]}).to_string();
+            let frozen = |lead: i64| FrozenHour {
+                start: hour(number + lead).start(),
+                temperature: Ok(0.0),
+                details: r#"{"parts":[{"run":0},{"run":0},{"run":0}]}"#.to_owned(),
+            };
+            let hours = [1, 3, 6, 12, 24].map(frozen);
+            let key = ala::store::ForecastKey {
+                cutoff: hour(number),
+                site: point.id.clone(),
+                site_version: point.version(),
+                variant: MIX.to_owned(),
+            };
+            let at = minute(number, 3);
+            let kept = valley
+                .log
+                .freeze(&key, snapshot, (&details, &hours), || Some(at));
+            assert_eq!(kept.unwrap(), Admission::New(1));
+        }
+        for site in [isoc::ADYGENE, isoc::BIG_ALA_ARCHA] {
+            let salt = i64::from(site == isoc::ADYGENE);
+            let times: &[i64] = if salt == 1 { &[0] } else { &[-16, 14] };
+            let samples = times
+                .iter()
+                .map(|minutes| (*minutes, 5.0 * noise(number, salt)));
+            measure_at(&mut valley, site, number, samples.collect());
+        }
+        if !SILENT.contains(&number) && !LATE.contains(&number) {
+            let celsius = 5.0 * noise(number - 4, 1);
+            valley.measure(minute(number, 0), celsius, Quality::Ok, minute(number, 20));
+        }
+        if number + 1 == *LATE.end() + 1 {
+            for late in LATE {
+                let celsius = 5.0 * noise(late - 4, 1);
+                valley.measure(minute(late, 0), celsius, Quality::Ok, minute(number + 1, 0));
+            }
+        }
+    }
+    valley.close(1);
+    valley
+}
+
+fn measure_at(valley: &mut Valley, site: isoc::Site, number: i64, samples: Vec<(i64, f64)>) {
+    let stream = isoc::STREAMS
+        .iter()
+        .find(|one| one.site == site && one.quantity == isoc::Quantity::Temperature);
+    let stream = stream.unwrap();
+    let series = StationSeries {
+        source: isoc::ISOC.parse().unwrap(),
+        station: site.name.to_owned(),
+        channel: stream.channel.to_owned(),
+        host: stream.host.to_owned(),
+        device: String::new(),
+        field: stream.field.to_owned(),
+        unit: stream.quantity.sent_unit().to_owned(),
+    };
+    let sample = |(minutes, celsius): (i64, f64)| StationSample {
+        observed_at: minute(number, minutes),
+        since: None,
+        is_rounded: false,
+        value: Some(celsius),
+        text: None,
+        message: None,
+        qc: Quality::Ok,
+    };
+    let window = (minute(number, -20).second(), minute(number, 18).second());
+    let ready = minute(number, 19);
+    let answer = StationAnswer {
+        source: series.source.clone(),
+        channel: series.channel.clone(),
+        fields: [series.field.clone()].into(),
+        window,
+        settled_until: window.1,
+        series: [(series, samples.into_iter().map(sample).collect())].into(),
+        sha256: Sha256Digest::of(b"answer"),
+        received_at: ready,
+    };
+    let taken = valley
+        .stations
+        .accept(Origin::Live, &answer, &Default::default(), || Some(ready));
+    taken.unwrap();
+}
+
+#[test]
+fn t15_stations_are_compared_out_of_the_journal() {
+    let valley = with_stations("stations");
+    let report = valley.replay("operational", [-576, 0, 1], "report");
+
+    let cells = [
+        ("composition", MIX),
+        ("lead", "3"),
+        ("station_a", "hut"),
+        ("values", "plain"),
+    ];
+    let columns = ["station_b", "label_b", "sources", "shared_nodes", "n"];
+    let found = report.rows("stations.csv", &cells, &columns);
+    // Neither the silent hours nor the station that was never heard are filled in.
+    let hours = (598 - 6).to_string();
+    let row = |station, label, shared| [station, label, "3", shared, hours.as_str()];
+    assert_eq!(
+        found,
+        [
+            row("isoc/Big Ala-Archa", "nearest", "0"),
+            row("isoc/Big Ala-Archa", "nearest_common", "0"),
+            row("isoc/Big Ala-Archa", "between_common", "0"),
+            row("isoc/Adygene", "nearest", "0"),
+        ]
+    );
+
+    let trial = |station: &str, lead: &str, work: &str, method: &str, columns: &[&str]| {
+        let cells = [
+            ("composition", MIX),
+            ("station", station),
+            ("lead", lead),
+            ("work", work),
+            ("method", method),
+        ];
+        report.rows("neighbours.csv", &cells, columns)
+    };
+    let columns = [
+        "sample",
+        "n_planned",
+        "n_paired",
+        "decision",
+        "taught_until",
+        "judged_from",
+    ];
+    let found = trial("isoc/Adygene", "3", "usual", "both", &columns);
+    let (until, from) = (hour(-230).to_string(), hour(-134).to_string());
+    let row = |sample, planned, paired| [sample, planned, paired, "insufficient", &until, &from];
+    assert_eq!(found[0][0], "both_known");
+    assert_eq!(found[1][0], "common");
+    assert_eq!(found[1][3..], row("", "", "")[3..]);
+    let factor = |name: &str| {
+        let found = trial("isoc/Adygene", "3", "usual", "both", &[name]);
+        found[0][0].parse::<f64>().unwrap()
+    };
+    assert!((factor("factor_both_station") - 1.0).abs() < 0.1);
+    assert!(factor("factor_both_hut").abs() < 0.1);
+    assert!(factor("mae") < 0.5 && factor("mae_control") > 1.0);
+    // A station without measurements gives nothing at all.
+    let found = trial(
+        "isoc/Golubin",
+        "3",
+        "usual",
+        "both",
+        &["n_taught", "factor_remote", "n_paired"],
+    );
+    assert_eq!(found[0], ["0", "", "0"]);
+
+    // The outage hides 48 hours, and in its first one the hour before is still fresh.
+    let of = |work: &str| {
+        let found = trial(
+            "isoc/Adygene",
+            "1",
+            work,
+            "remote",
+            &["sample", "n_planned"],
+        );
+        found[0].clone()
+    };
+    assert_eq!(of("hidden_48h"), ["hut_unknown", "48"]);
+    let columns = [
+        "work",
+        "first_outage",
+        "n_outages",
+        "n_cutoffs",
+        "n_known",
+        "n_late",
+        "n_never",
+    ];
+    let found = report.rows("station_outages.csv", &[("station", "hut")], &columns);
+    let start = hour(-110).to_string();
+    let expected = [
+        vec!["usual", "", "0", "135", "120", "9", "6"],
+        vec!["hidden_6h", &start, "2", "12", "0", "12", "0"],
+        vec!["hidden_48h", &start, "1", "49", "0", "49", "0"],
+        vec!["hidden_168h", "", "0", "0", "0", "0", "0"],
+    ];
+    assert_eq!(found, expected);
 }

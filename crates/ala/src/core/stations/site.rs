@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::relation::Hourly;
 use crate::core::learned::{Learned, PastPair, learned};
 use crate::domain::{Sha256Digest, UtcHour, UtcInstant};
 
@@ -47,6 +48,9 @@ pub struct Fresh {
     pub instrument: u32,
 }
 
+/// Instrument and series of the forecasts that errors come from.
+pub type Kind = (u32, Sha256Digest);
+
 /// Forecasts of one composition for one station, and its measurements.
 #[derive(Debug, Clone, Default)]
 pub struct Site {
@@ -85,6 +89,22 @@ impl Site {
         hours
             .filter_map(|&hour| Some((hour, self.known(hour, at)?.value)))
             .collect()
+    }
+
+    /// Errors of one lead, the forecast minus the measurement, and the measurements of the
+    /// same hours. Those of other instruments and series stay apart.
+    pub fn errors(&self, lead: u32, at: UtcHour) -> BTreeMap<Kind, (Hourly, Hourly)> {
+        let mut found = BTreeMap::<Kind, (Hourly, Hourly)>::new();
+        for (&(of, valid), told) in &self.told {
+            let Some(measured) = self.known(valid, at).filter(|_| of == lead) else {
+                continue;
+            };
+            let kind = (measured.instrument, told.series);
+            let (errors, temperatures) = found.entry(kind).or_default();
+            errors.insert(valid, told.value - measured.value);
+            temperatures.insert(valid, measured.value);
+        }
+        found
     }
 
     /// The fresh error at a cutoff out of what was known at `at`, which is earlier when

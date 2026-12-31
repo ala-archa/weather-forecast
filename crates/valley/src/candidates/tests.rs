@@ -29,6 +29,8 @@ struct Stand {
     config: Loaded<ValleySettings>,
     catalog: Catalog,
     store: SnapshotStore,
+    /// Nodes of the models by the latitude and the longitude.
+    places: Vec<(f64, f64)>,
 }
 
 impl Drop for Stand {
@@ -50,25 +52,29 @@ impl Stand {
             catalog: Catalog::open(&root, config.node.mode).unwrap(),
             store: SnapshotStore::open(&root, config.node.mode).unwrap(),
             config,
+            places: vec![(42.5, 74.5), (42.5, 74.75), (42.75, 74.5), (42.75, 74.75)],
         }
     }
 
-    /// The run of midnight with the same temperature at all nodes around the hut, whose
-    /// ground is as high as that of the hut.
+    /// The run of midnight with the same temperature at all nodes, whose ground is as high
+    /// as that of the hut.
     fn put(&mut self, source: &str, variable: &str, leads: &[(i64, f64)], ready: &str) {
-        let places = [(42.5, 74.5), (42.5, 74.75), (42.75, 74.5), (42.75, 74.75)];
         let node = |(index, (lat, lon)): (u32, (f64, f64))| SurfaceNode {
             index,
             lat,
             lon,
             surface_m: Some(3370.0),
         };
-        let nodes = (0..).zip(places).map(node).collect();
+        let nodes = (0..).zip(self.places.clone()).map(node).collect();
         let geometry = Geometry::new(nodes, HeightCorrection::None).unwrap();
         self.catalog.put_geometry(&geometry).unwrap();
         let ready = at(ready);
         let record = |&(lead, celsius): &(i64, f64)| {
-            let excerpt = Excerpt::new(0.0, vec![Some((celsius + 273.15) as f32); 4]).unwrap();
+            let excerpt = Excerpt::new(
+                0.0,
+                vec![Some((celsius + 273.15) as f32); self.places.len()],
+            )
+            .unwrap();
             let contents = excerpt.encode().unwrap();
             FieldRecord {
                 key: FieldKey {
@@ -138,7 +144,7 @@ fn close(found: &Result<f64, String>, expected: f64) {
 fn learned_model_is_kept_in_all_ways() {
     let mut stand = Stand::new("aifs");
     stand.put("aifs025", "2t", &[(6, -2.0), (12, 4.0)], READY);
-    assert_eq!(stand.freeze("06:01:00").new, variants().len());
+    assert_eq!(stand.freeze("06:01:00").new, planned());
     let kept = stand.read("aifs025/native/k65");
     assert_eq!((kept.frozen_at, kept.hours.len()), (at("06:01:00"), 84));
     close(&kept.hours[3].temperature, 1.0);
@@ -176,6 +182,11 @@ fn learned_model_is_kept_in_all_ways() {
     assert_eq!(stand.read("aifs025/native/k65"), kept);
 }
 
+/// Forecasts of a cutoff for all stations.
+fn planned() -> usize {
+    variants().len() + NEIGHBOURS.len() * neighbour_variants().len()
+}
+
 const LEADS: [i64; 2] = [6, 12];
 
 /// The sources of T10, each with one temperature at both leads.
@@ -190,7 +201,10 @@ fn five() -> [(&'static str, &'static str, f64); 5] {
 }
 
 fn stand_without(name: &str, absent: &str) -> Stand {
-    let mut stand = Stand::new(name);
+    filled(Stand::new(name), absent)
+}
+
+fn filled(mut stand: Stand, absent: &str) -> Stand {
     for (source, variable, celsius) in five() {
         if source != absent {
             stand.put(source, variable, &LEADS.map(|lead| (lead, celsius)), READY);
@@ -218,11 +232,12 @@ fn t10_mix_without_one_member_disappears_alone() {
     let whole = stand_without("whole", "");
     let baseline = whole.baseline("06:00:10");
     close(&baseline.hours[0].temperature, -3.0);
-    let count = variants().len();
+    assert_eq!((variants().len(), neighbour_variants().len()), (71, 14));
+    let count = planned();
     assert_eq!(
         (count, whole.freeze("06:08:00")),
         (
-            71,
+            71 + 3 * 14,
             Count {
                 new: count,
                 late: 0
@@ -272,7 +287,7 @@ fn t02_late_calculation_sees_only_its_cutoff_and_keeps_its_own_time() {
         "06:00:00.001",
     );
     late.put("ifs_o1280", "temperature_2m", &[(7, 20.0)], "06:00:00.001");
-    let count = variants().len();
+    let count = planned();
     assert_eq!(
         late.freeze("09:00:00"),
         Count {
@@ -296,7 +311,12 @@ fn failure_of_a_source_is_kept_as_its_gap() {
     let stand = Stand::new("failure");
     let (read, failure) = (SourceRuns::default(), "the catalog is damaged".to_owned());
     let worker = stand.worker();
-    let single = worker.single(cutoff(6), Grid::Native, &read, Some(&failure));
+    let single = worker.single(
+        (cutoff(6), &worker.station),
+        Grid::Native,
+        &read,
+        Some(&failure),
+    );
     let (ways, common) = single.unwrap();
     let mut hours = ways.iter().flatten();
     assert!(hours.all(|hour| hour.temperature == Err(failure.clone())));
@@ -305,4 +325,76 @@ fn failure_of_a_source_is_kept_as_its_gap() {
     stand.close();
     let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
     assert!(worker.freeze(closed, || None).is_err());
+}
+
+impl Stand {
+    fn read_at(&self, site: Site, variant: &str) -> Frozen {
+        let station = neighbour(&self.config.project.station, site);
+        let key = hut::key(&station, cutoff(6), variant.to_owned());
+        let log = ForecastLog::open(&self.config.node.root).unwrap();
+        log.read(&key).unwrap().unwrap()
+    }
+}
+
+/// T15: the models have 3370 m everywhere, so the stations differ only by their heights.
+#[test]
+fn t15_every_station_has_a_column_at_its_own_height() {
+    let mut stand = Stand::new("stations");
+    let south = [(42.25, 74.25), (42.25, 74.5), (42.25, 74.75)];
+    let west = [(42.5, 74.25), (42.75, 74.25)];
+    stand.places.extend(south.into_iter().chain(west));
+    let stand = filled(stand, "");
+    stand.freeze("06:01:00");
+    for site in NEIGHBOURS {
+        let lower = 0.0065 * (3370.0 - site.height_m);
+        for grid in ["nearest", "native"] {
+            for (source, at_hut) in [("trio", -3.0), ("trio-ai", -2.0), ("ifs025", 9.0)] {
+                let kept = stand.read_at(site, &format!("{source}/{grid}/k65"));
+                close(&kept.hours[0].temperature, at_hut + lower);
+                assert_eq!(kept.frozen_at, at("06:01:00"));
+                let details: Value = serde_json::from_str(&kept.details).unwrap();
+                assert_eq!(details["height_m"], site.height_m);
+                assert_eq!(details["lat"], site.latitude);
+            }
+        }
+    }
+    // The hut keeps its own.
+    close(&stand.first("trio/native/k65"), -3.0);
+}
+
+/// The nearest node of a cut-out that ends before the station says nothing about it.
+#[test]
+fn t15_station_outside_the_nodes_has_no_column() {
+    let stand = stand_without("outside", "");
+    stand.freeze("06:01:00");
+    for site in NEIGHBOURS {
+        for grid in ["nearest", "native"] {
+            let kept = stand.read_at(site, &format!("gfs025/{grid}/k65"));
+            let reason = "the place is too far from the nodes";
+            assert_eq!(kept.hours[0].temperature, Err(reason.to_owned()));
+            let mix = stand.read_at(site, &format!("trio/{grid}/k65"));
+            assert!(mix.hours[0].temperature.is_err());
+        }
+    }
+}
+
+#[test]
+fn t15_interrupted_stations_are_finished_later() {
+    let stand = stand_without("interrupted", "");
+    stand.close();
+    let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
+    let left = std::cell::Cell::new(variants().len());
+    let failing = || {
+        left.set(left.get().checked_sub(1)?);
+        Some(at("06:01:00"))
+    };
+    assert!(stand.worker().freeze(closed, failing).is_err());
+    let count = planned() - variants().len();
+    assert_eq!(
+        stand.freeze("06:02:00"),
+        Count {
+            new: count,
+            late: 0
+        }
+    );
 }

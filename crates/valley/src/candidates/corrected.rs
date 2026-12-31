@@ -186,7 +186,7 @@ fn read<N>(
     variant: &str,
     cutoff: UtcHour,
 ) -> Result<Option<Frozen>, Box<dyn Error>> {
-    let key = hut::key(&journal.worker.station, cutoff, variant.to_owned());
+    let key = hut::key(journal.station, cutoff, variant.to_owned());
     Ok(journal.log.read(&key)?)
 }
 

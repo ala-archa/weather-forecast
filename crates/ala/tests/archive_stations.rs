@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use ala::core::stations::{
-    Decision, Judged, LEADS, Measured, Place, Site, Split, Told, Version, Withheld, judge, regional,
+    Decision, Hourly, Judged, LEADS, Measured, OUTAGES_H, Outages, Own, Place, Question, Site,
+    Split, Told, Version, Ways, Withheld, daily_change, judge, learn, own, regional, relation,
+    ways, without_cycle,
 };
 use ala::domain::{Sha256Digest, UtcHour, UtcInstant, UtcSecond};
 use ala::geo::LonLat;
@@ -186,4 +188,203 @@ fn t15_regional_errors_at_withheld_stations() {
     ) {
         assert_eq!((of.factor, of.duels.len()), (None, 0));
     }
+}
+
+/// Errors of a station by its instrument.
+fn errors(site: &Site, as_of: UtcHour) -> Vec<Hourly> {
+    let found = site.errors(1, as_of).into_values();
+    found.map(|(errors, _)| errors).collect()
+}
+
+#[test]
+fn t15_errors_of_the_stations_are_related() {
+    let archive = Archive::read();
+    let [hut, golubin, big, adygene] = archive.sites.each_ref().map(|site| {
+        let of = errors(site, archive.as_of);
+        let whole: Hourly = of
+            .iter()
+            .flatten()
+            .map(|(hour, one)| (*hour, *one))
+            .collect();
+        (of, whole)
+    });
+    let r = |one: &Hourly, other: &Hourly| {
+        let found = relation(one, other);
+        (found.hours, found.r.unwrap())
+    };
+    let near = |(hours, r): (usize, f64), expected: (usize, f64)| {
+        assert_eq!(hours, expected.0);
+        assert!((r - expected.1).abs() < 1e-6, "{r} is not {}", expected.1);
+    };
+    near(r(&hut.1, &golubin.1), (1278, 0.179527));
+    near(r(&hut.1, &golubin.0[0]), (953, 0.001220));
+    near(r(&hut.1, &golubin.0[1]), (325, 0.398327));
+    let of_hut = [&golubin, &big, &adygene].map(|one| r(&hut.1, &one.1).1);
+    let of_others = [(&golubin, &big), (&golubin, &adygene), (&big, &adygene)];
+    let of_others = of_others.map(|(one, other)| r(&one.1, &other.1).1);
+    let round = |one: f64| (one * 1000.0).round() / 1000.0;
+    assert_eq!(of_hut.map(round), [0.180, 0.242, 0.172]);
+    assert_eq!(of_others.map(round), [0.751, 0.860, 0.659]);
+
+    // Neither the common seasons nor the slow weather are the reason of the relation.
+    let changed = |change: fn(&Hourly) -> Hourly| {
+        let hut = change(&hut.1);
+        [&golubin, &big, &adygene].map(|one| {
+            let found = relation(&hut, &change(&one.1));
+            (
+                found.hours,
+                round(found.r.unwrap()),
+                found.interval.unwrap(),
+            )
+        })
+    };
+    let of = |found: [(usize, f64, (f64, f64)); 3]| found.map(|(hours, r, _)| (hours, r));
+    let daily = [(1161, 0.356), (1161, 0.388), (1161, 0.365)];
+    assert_eq!(of(changed(daily_change)), daily);
+    let cycle = [(1278, 0.295), (1278, 0.342), (1278, 0.323)];
+    assert_eq!(of(changed(without_cycle)), cycle);
+    // Without any change two of the three may as well be zero.
+    let low = changed(Hourly::clone).map(|(.., (low, _))| low > 0.0);
+    assert_eq!(low, [false, true, false]);
+}
+
+/// The nearest measurement is 14 minutes away from the hour there.
+#[test]
+fn t15_matching_of_big_ala_archa_does_not_make_the_relation() {
+    let archive = Archive::read();
+    let hut = errors(&archive.sites[0], archive.as_of).remove(0);
+    let mut nearest = errors(&archive.sites[2], archive.as_of).remove(0);
+    let mut between = Hourly::new();
+    for row in table("adapters/big_hourly.csv") {
+        let hour = hour(&row[0]);
+        if let (Some(error), Ok(line)) = (nearest.get(&hour), row[7].parse::<f64>()) {
+            between.insert(hour, error + row[1].parse::<f64>().unwrap() - line);
+        }
+    }
+    nearest.retain(|hour, _| between.contains_key(hour));
+    let of = |errors: &Hourly| {
+        let found = relation(&hut, errors);
+        let sum: f64 = errors.values().map(|one| one.abs()).sum();
+        let mae = sum / errors.len() as f64;
+        (
+            found.hours,
+            [found.r.unwrap(), mae].map(|one| (one * 1000.0).round()),
+        )
+    };
+    assert_eq!(of(&nearest), (1263, [244.0, 2381.0]));
+    assert_eq!(of(&between), (1263, [248.0, 2351.0]));
+}
+
+/// Trial of one neighbour with the usual work and with the hut cut off for so long.
+fn tried(
+    archive: &Archive,
+    near: usize,
+    lead: u32,
+    outage: Option<u32>,
+) -> (Option<u32>, Vec<Ways>) {
+    let split = Archive::split();
+    let (hut, near) = (&archive.sites[0], &archive.sites[near]);
+    let cutoffs = archive.cutoffs();
+    let usual: Vec<Own> = own(hut, lead, &cutoffs, &Outages::default());
+    let factors = learn(hut, near, &usual, split);
+    let outages = outage.map(|hours| Outages::planned(hours, split.from, archive.as_of));
+    let rows = outages
+        .as_ref()
+        .map_or(usual, |outages| own(hut, lead, &cutoffs, outages));
+    let mut found = ways((hut, near), &rows, &factors, split, archive.as_of);
+    if let Some(outages) = outages {
+        found.retain(|one| outages.is_cut_off(one.own.cutoff));
+    }
+    (factors.instrument, found)
+}
+
+/// In thousandths of a degree, with the cold hours that were missed.
+fn numbers(judged: &Judged) -> ([f64; 2], (usize, usize)) {
+    let (method, control) = judged.mae.unwrap();
+    let mae = [method, control].map(|one| (one * 1000.0).round());
+    (mae, judged.missed)
+}
+
+#[test]
+fn t15_neighbour_beside_the_hut_wins_nothing() {
+    let archive = Archive::read();
+    let measured = archive.sites[0].measured(archive.as_of);
+    let from = Archive::split().from;
+    let of = |near: usize, question: Question| {
+        LEADS.map(|lead| {
+            let (instrument, ways) = tried(&archive, near, lead, None);
+            // Golubin has taught only with the instrument that was replaced since.
+            assert_eq!(instrument, Some(1));
+            judge(from, &question.duels(&ways), &measured)
+        })
+    };
+    use Decision::{Insufficient, Worse};
+    let decisions = |near: usize| of(near, Question::BothOverLocal).map(|one| one.decision);
+    assert_eq!(decisions(1), [Worse, Worse, Worse, Worse, Insufficient]);
+    assert_eq!(decisions(2), [Insufficient; 5]);
+    let adygene = [
+        Insufficient,
+        Worse,
+        Insufficient,
+        Insufficient,
+        Insufficient,
+    ];
+    assert_eq!(decisions(3), adygene);
+
+    let golubin = of(1, Question::BothOverLocal);
+    assert_eq!(golubin.map(|one| (one.dates, one.blocks))[0], (10, 2));
+    let big = of(2, Question::BothOverLocal);
+    let expected = [
+        ([1722.0, 1610.0], (2, 2)),
+        ([1740.0, 1717.0], (3, 3)),
+        ([1707.0, 1765.0], (2, 2)),
+        ([1716.0, 1808.0], (3, 4)),
+        ([2016.0, 1725.0], (3, 2)),
+    ];
+    assert_eq!(big.each_ref().map(numbers), expected);
+    // The gain in the middle is paid for with the cold hours.
+    let adygene = of(3, Question::BothOverLocal);
+    let expected = [
+        ([1750.0, 1610.0], (2, 2)),
+        ([1751.0, 1717.0], (3, 3)),
+        ([1584.0, 1765.0], (3, 2)),
+        ([1547.0, 1808.0], (19, 4)),
+        ([1904.0, 1725.0], (2, 2)),
+    ];
+    assert_eq!(adygene.each_ref().map(numbers), expected);
+    // The hut itself has not proved anything either.
+    let local = of(2, Question::LocalOverControl);
+    assert!(local.iter().all(|one| one.decision == Insufficient));
+    assert!(local.iter().all(|one| one.interval.unwrap().1 > 0.0));
+}
+
+#[test]
+fn t15_neighbour_instead_of_the_hut_is_not_proved() {
+    let archive = Archive::read();
+    let measured = archive.sites[0].measured(archive.as_of);
+    let from = Archive::split().from;
+    let of = |near: usize, outage: u32| {
+        LEADS.map(|lead| {
+            let (_, ways) = tried(&archive, near, lead, Some(outage));
+            assert!(ways.iter().all(|one| one.own.cutoff > from));
+            judge(from, &Question::RemoteOverControl.duels(&ways), &measured)
+        })
+    };
+    for near in 1..4 {
+        for outage in OUTAGES_H {
+            for judged in of(near, outage) {
+                assert_ne!(judged.decision, Decision::Passed);
+                assert!(judged.dates < 30 && judged.spells < 30);
+            }
+        }
+    }
+    // Two days without the hut and Adygene instead of it.
+    let expected = [
+        ([1534.0, 1738.0], (0, 0)),
+        ([1519.0, 1739.0], (0, 0)),
+        ([1481.0, 1777.0], (2, 0)),
+        ([1516.0, 1877.0], (5, 0)),
+        ([2150.0, 2293.0], (0, 0)),
+    ];
+    assert_eq!(of(3, 48).each_ref().map(numbers), expected);
 }

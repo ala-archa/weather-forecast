@@ -13,7 +13,7 @@ use ala::domain::{
 use ala::ingest::LabelError;
 use ala::ingest::isoc::{
     ADYGENE, GOLUBIN, ISOC, NoLabel, Quantity, STREAMS, StationLabel, Stream, StreamPeriod,
-    density, station_label, without_repeats,
+    between, density, station_label, without_repeats,
 };
 use ala::store::{KnownSample, KnownSeries};
 
@@ -255,6 +255,74 @@ fn labels_of_big_ala_archa_repeat_the_archive() {
     assert_eq!(offsets.len(), 2347);
     let median = offsets[offsets.len() / 2] as f64 / SECOND as f64;
     assert!((median - 828.3).abs() < 0.05, "{median}");
+}
+
+/// T15: the other way to match the same measurements, only for a comparison.
+#[test]
+fn line_between_the_measurements_of_big_ala_archa_repeats_the_archive() {
+    let rows = adapters("big_hourly.csv");
+    let stream = temperature_of("Big Ala-Archa")[0];
+    let cutoff = "2027-01-02T00:00:00Z".parse().unwrap();
+    let mut differences = Vec::new();
+    let mut unsound = 0;
+    for row in &rows {
+        let hour: UtcHour = row["time_utc"].parse().unwrap();
+        let start = UtcInstant::from(hour.start());
+        let side = |offset: &str, value: &str| {
+            let value = row[value].parse().ok()?;
+            let time = start.unix_nanos().unwrap() + nanos(&row[offset]);
+            Some(known(UtcInstant::from_unix_nanos(time).unwrap(), value))
+        };
+        let sides = [
+            side("offset_before_s", "before_c"),
+            side("offset_after_s", "after_c"),
+        ];
+        let known = KnownSeries::from([(series(stream), sides.into_iter().flatten().collect())]);
+        let found = between(hour, cutoff, "Big Ala-Archa", &known, STREAMS).unwrap();
+        let Ok(expected) = row["interp_c"].parse::<f64>() else {
+            assert_eq!(found, None, "{hour}");
+            continue;
+        };
+        let Some(found) = found else {
+            unsound += 1;
+            continue;
+        };
+        assert!((found.value - expected).abs() < 6e-6, "{hour}");
+        differences.push((expected - row["temp_c"].parse::<f64>().unwrap()).abs());
+    }
+    assert_eq!((differences.len(), unsound), (2323, 0));
+    differences.sort_unstable_by(f64::total_cmp);
+    let mean = differences.iter().sum::<f64>() / differences.len() as f64;
+    assert!((mean - 0.23).abs() < 0.005, "{mean}");
+    assert!((differences[2323 * 9 / 10] - 0.54).abs() < 0.01);
+}
+
+#[test]
+fn line_needs_two_sound_measurements_on_both_sides() {
+    let of = |samples: &[(&str, f64)]| {
+        let known = adygene(samples);
+        between(hour(10), hour(12), ADYGENE.name, &known, STREAMS)
+            .unwrap()
+            .map(|one| one.value)
+    };
+    assert_eq!(of(&[("09:50:00", 1.0), ("10:10:00", 3.0)]), Some(2.0));
+    assert_eq!(of(&[("09:50:00", 1.0), ("10:25:00", 8.0)]), Some(3.0));
+    assert_eq!(of(&[("09:50:00", 1.0), ("10:25:01", 8.0)]), None);
+    // The one of the hour itself is on neither side.
+    assert_eq!(of(&[("09:50:00", 1.0), ("10:00:00", 3.0)]), None);
+    let around = [("09:50:00", 1.0), ("10:00:00", 9.0), ("10:10:00", 3.0)];
+    assert_eq!(of(&around), Some(2.0));
+    // A sound one further away does not stand for the bad one.
+    let mut known = adygene(&[("09:40:00", 1.0), ("09:50:00", 1.0), ("10:10:00", 3.0)]);
+    let find = |known: &KnownSeries, cutoff: u32| {
+        between(hour(10), hour(cutoff), ADYGENE.name, known, STREAMS)
+    };
+    assert!(find(&known, 12).unwrap().is_some());
+    assert!(matches!(find(&known, 10), Err(LabelError::WindowOpen(_))));
+    known.values_mut().next().unwrap()[1].sample.qc = Quality::Invalid;
+    assert_eq!(find(&known, 12).unwrap(), None);
+    known.values_mut().next().unwrap()[1].ready_at = at("12:00:01");
+    assert!(matches!(find(&known, 12), Err(LabelError::AfterCutoff)));
 }
 
 /// Exact, a float would lose the last digits.

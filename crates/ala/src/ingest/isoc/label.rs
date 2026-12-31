@@ -2,16 +2,20 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::time::Duration;
 
 use super::series::without_repeats;
 use super::streams::{Quantity, Stream};
-use crate::domain::{Gap, Quality, Reading, Suspicion, UtcHour, UtcInstant, UtcSecond};
+use crate::domain::{Gap, Quality, Reading, Suspicion, TimeError, UtcHour, UtcInstant, UtcSecond};
 use crate::ingest::checks::{LOOKBACK, check_jumps};
 use crate::ingest::label::{LabelError, MAX_OFFSET, around, label_window};
 use crate::store::{KnownSample, KnownSeries};
 
 /// Changes together with the rules and the approved series.
 const QC_VERSION: &str = "isoc-t1";
+
+/// Between two measurements that a line may be drawn through.
+const LONGEST_STEP: Duration = Duration::from_secs(35 * 60);
 
 /// Why an hour has no label at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +111,79 @@ pub fn station_label(
         return Ok(Err(NoLabel::NoSample));
     };
     Ok(Ok(judge(hour, *stream, nearest, &samples, closes)?))
+}
+
+/// Temperature of an hour on the line between the measurements around it. It only shows
+/// how much a result depends on the matching and never stands for the label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Between {
+    pub value: f64,
+    pub before_at: UtcInstant,
+    pub after_at: UtcInstant,
+    pub stream: Stream,
+    pub ready_at: UtcInstant,
+}
+
+/// Time of the measurements that `between` needs.
+pub fn between_window(hour: UtcHour) -> Result<(UtcInstant, UtcInstant), TimeError> {
+    around(hour.start().into(), LONGEST_STEP.saturating_add(LOOKBACK))
+}
+
+/// Takes the nearest measurement strictly before the hour and the nearest one strictly
+/// after it, both of the same series and both sound. Nothing bad is replaced by the next
+/// one. Needs what was known at the cutoff within `between_window`.
+pub fn between(
+    hour: UtcHour,
+    cutoff: UtcHour,
+    station: &str,
+    known: &KnownSeries,
+    streams: &[Stream],
+) -> Result<Option<Between>, LabelError> {
+    let time = UtcInstant::from(hour.start());
+    let (from, closes) = around(time, LONGEST_STEP)?;
+    let cutoff = cutoff.start().into();
+    if closes > cutoff {
+        return Err(LabelError::WindowOpen(hour));
+    }
+    if known.values().flatten().any(|one| one.ready_at > cutoff) {
+        return Err(LabelError::AfterCutoff);
+    }
+    let (opens, ends) = around(time, MAX_OFFSET)?;
+    let window = (opens.second(), ends.second().checked_add(1)?);
+    let Ok(stream) = approved(streams, station, Quantity::Temperature, window) else {
+        return Ok(None);
+    };
+    let samples: Vec<KnownSample> = known
+        .iter()
+        .filter(|(series, _)| stream.is(series))
+        .flat_map(|(_, samples)| samples)
+        .filter(|one| stream.period.contains(one.sample.observed_at.second()))
+        .cloned()
+        .collect();
+    let single = without_repeats(&samples);
+    let at = |one: &&&KnownSample| one.sample.observed_at;
+    let before = single.iter().filter(|one| at(one) < time).max_by_key(at);
+    let after = single.iter().filter(|one| at(one) > time).min_by_key(at);
+    let (Some(before), Some(after)) = (before, after) else {
+        return Ok(None);
+    };
+    let (before_at, after_at) = (before.sample.observed_at, after.sample.observed_at);
+    let step = after_at.nanos_since(before_at);
+    if before_at < from || step > i128::try_from(LONGEST_STEP.as_nanos()).unwrap_or(0) {
+        return Ok(None);
+    }
+    let before = judge(hour, *stream, before, &samples, closes)?;
+    let after = judge(hour, *stream, after, &samples, closes)?;
+    let (Reading::Valid(was), Reading::Valid(is)) = (before.temperature, after.temperature) else {
+        return Ok(None);
+    };
+    Ok(Some(Between {
+        value: was + (is - was) * (time.nanos_since(before_at) as f64 / step as f64),
+        before_at,
+        after_at,
+        stream: *stream,
+        ready_at: before.ready_at.max(after.ready_at),
+    }))
 }
 
 /// The only series of a quantity that a station has within a window.

@@ -1,11 +1,12 @@
-//! Candidates of the temperature at the hut. They are kept beside the forecast in the same
-//! journal, nothing that is published depends on them.
+//! Candidates of the temperature at the hut and the uncorrected ones of the stations
+//! around it. They are kept beside the forecast in the same journal, nothing that is
+//! published depends on them.
 //!
 //! They are calculated on their own thread after the forecast: an error here, or a long
 //! queue, must hold back neither the server nor the forecast itself.
 
 mod corrected;
-mod history;
+pub mod history;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use serde::Serialize;
 use ala::config::{Loaded, Station, ValleySettings};
 use ala::core::{Grid, Mix, Shift, Told, Untold, told};
 use ala::domain::{Mode, Sha256Digest, StreamId, UtcHour, UtcInstant, UtcSecond};
+use ala::ingest::isoc::{ADYGENE, BIG_ALA_ARCHA, GOLUBIN, ISOC, Site};
 use ala::ingest::{RunOrigin, SourceRuns, Thermometer, read_source, thermometers};
 use ala::node::{SharedClock, log};
 use ala::store::{Admission, Catalog, ForecastLog, FrozenHour, SnapshotStore, is_in_time};
@@ -28,6 +30,9 @@ use crate::hut::{self, RunDetails};
 const PROTOCOL: &str = "T1.2";
 /// The common way, only its temperatures are mixed.
 const COMMON: Shift = Shift::K65;
+
+/// Stations of the neighbourhood that get columns of their own.
+pub const NEIGHBOURS: [Site; 3] = [GOLUBIN, BIG_ALA_ARCHA, ADYGENE];
 
 /// Closed hour with the digest of its snapshot.
 pub type Closed = (UtcHour, Sha256Digest);
@@ -172,34 +177,65 @@ impl Worker {
         closed: Closed,
         now: impl Fn() -> Option<UtcInstant>,
     ) -> Result<Count, Box<dyn Error>> {
-        let cutoff = closed.0;
         let mut journal = Journal {
             log: ForecastLog::open(&self.root)?,
             worker: self,
+            station: &self.station,
             closed,
             now,
             count: Count::default(),
         };
-        if journal.is_complete()? {
+        let neighbours = NEIGHBOURS.map(|site| neighbour(&self.station, site));
+        let mut is_complete = journal.is_complete(&variants())?;
+        for station in &neighbours {
+            journal.station = station;
+            is_complete &= journal.is_complete(&neighbour_variants())?;
+        }
+        if is_complete {
             return Ok(Count::default());
         }
         let store = SnapshotStore::open(&self.root, self.mode)?;
         let catalog = Catalog::open(&self.root, self.mode)?;
+        let models = (&store, &catalog);
+        // The hut comes first, the time that is left belongs to the others.
+        journal.station = &self.station;
+        self.keep_uncorrected(&mut journal, models, &Shift::ALL)?;
+        corrected::keep(&mut journal)?;
+        for station in &neighbours {
+            journal.station = station;
+            self.keep_uncorrected(&mut journal, models, &[COMMON])?;
+        }
+        Ok(journal.count)
+    }
+
+    /// Everything that is made of the models alone for one station.
+    fn keep_uncorrected<N: Fn() -> Option<UtcInstant>>(
+        &self,
+        journal: &mut Journal<'_, N>,
+        (store, catalog): (&SnapshotStore, &Catalog),
+        wanted: &[Shift],
+    ) -> Result<(), Box<dyn Error>> {
+        let (cutoff, station) = (journal.closed.0, journal.station);
+        let is_neighbour = station.id != self.station.id;
         let mut singles = Vec::new();
         for source in thermometers() {
-            let place = self.station.location();
+            let place = station.location();
             let age = self.max_init_age_h;
-            let read = read_source(&catalog, &store, &source, age, cutoff, place);
+            let read = read_source(catalog, store, &source, age, cutoff, place);
             // The others do not need it, and the gap is kept with its reason.
-            let (read, failure) = match read {
+            let (mut read, failure) = match read {
                 Ok(read) => (read, None),
                 Err(error) => (SourceRuns::default(), Some(error.to_string())),
             };
+            if is_neighbour {
+                leave_covered(&mut read);
+            }
             for grid in Grid::ALL {
                 let details = source_details(&source, grid, &read, failure.as_ref());
-                let (hours, common) = self.single(cutoff, grid, &read, failure.as_ref())?;
+                let (hours, common) =
+                    self.single((cutoff, station), grid, &read, failure.as_ref())?;
                 for (way, hours) in Shift::ALL.into_iter().zip(&hours) {
-                    if is_possible(&source, way) {
+                    if wanted.contains(&way) && is_possible(&source, way) {
                         journal.keep(variant(source.source, grid, way), &[&details], hours)?;
                     }
                 }
@@ -227,14 +263,13 @@ impl Worker {
                 journal.keep(variant(mix.id(), grid, COMMON), &sources, &hours)?;
             }
         }
-        corrected::keep(&mut journal)?;
-        Ok(journal.count)
+        Ok(())
     }
 
     /// All hours of one source, for every way and once more for the common one.
     fn single(
         &self,
-        cutoff: UtcHour,
+        (cutoff, station): (UtcHour, &Station),
         grid: Grid,
         read: &SourceRuns,
         failure: Option<&String>,
@@ -242,7 +277,7 @@ impl Worker {
         let mut hours = Shift::ALL.map(|_| Vec::new());
         let mut common = Vec::new();
         for hour in cutoff.range(self.hours)? {
-            let at = (hour.start(), self.station.elevation_m);
+            let at = (hour.start(), station.elevation_m);
             let ways = Shift::ALL.into_iter().zip(&mut hours);
             for ((way, hours), found) in ways.zip(told(&read.runs, grid, at)) {
                 let details = hour_details(&found, &read.origins)?;
@@ -301,6 +336,35 @@ fn variant(name: &str, grid: Grid, way: Shift) -> String {
     format!("{name}/{}/{}", grid.id(), way.id())
 }
 
+/// Another place with the settings of the hut.
+fn neighbour(hut: &Station, site: Site) -> Station {
+    Station {
+        id: format!("{ISOC}/{}", site.name),
+        lat: site.latitude,
+        lon: site.longitude,
+        elevation_m: site.height_m,
+        ..hut.clone()
+    }
+}
+
+/// Takes the nodes away that do not stand around the place: the nearest one of a cut-out
+/// that ends before it says nothing about it.
+fn leave_covered(read: &mut SourceRuns) {
+    for run in &mut read.runs {
+        if run.footprint(Grid::Native).is_none() {
+            run.footprints = [None, None];
+        }
+    }
+}
+
+/// Uncorrected forecasts of the other stations: all sources and mixes in the common way.
+pub fn neighbour_variants() -> Vec<String> {
+    let sources = || thermometers().map(|source| source.source);
+    let names = || sources().chain(Mix::ALL.map(Mix::id));
+    let of_grid = |grid| names().map(move |name| variant(name, grid, COMMON));
+    Grid::ALL.into_iter().flat_map(of_grid).collect()
+}
+
 fn variants() -> Vec<String> {
     let mut all = Vec::new();
     for grid in Grid::ALL {
@@ -318,15 +382,17 @@ fn variants() -> Vec<String> {
 struct Journal<'a, N> {
     log: ForecastLog,
     worker: &'a Worker,
+    /// The one whose forecasts are kept now.
+    station: &'a Station,
     closed: Closed,
     now: N,
     count: Count,
 }
 
 impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
-    fn is_complete(&self) -> Result<bool, Box<dyn Error>> {
-        for variant in variants() {
-            let key = hut::key(&self.worker.station, self.closed.0, variant);
+    fn is_complete(&self, variants: &[String]) -> Result<bool, Box<dyn Error>> {
+        for variant in variants {
+            let key = hut::key(self.station, self.closed.0, variant.clone());
             if !self.log.has(&key)? {
                 return Ok(false);
             }
@@ -346,9 +412,9 @@ impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
             protocol: PROTOCOL,
             experiment: &worker.experiment,
             mode: worker.mode.to_string(),
-            lat: worker.station.lat,
-            lon: worker.station.lon,
-            height_m: worker.station.elevation_m,
+            lat: self.station.lat,
+            lon: self.station.lon,
+            height_m: self.station.elevation_m,
             max_init_age_h: worker.max_init_age_h,
             sources,
         })?;
@@ -361,8 +427,8 @@ impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
         details: &str,
         hours: &[FrozenHour],
     ) -> Result<(), Box<dyn Error>> {
-        let (worker, (cutoff, snapshot)) = (self.worker, self.closed);
-        let key = hut::key(&worker.station, cutoff, variant);
+        let (cutoff, snapshot) = self.closed;
+        let key = hut::key(self.station, cutoff, variant);
         let mut frozen_at = None;
         let now = || {
             frozen_at = (self.now)();
@@ -382,7 +448,10 @@ impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
             // The first one stays, the others are still needed.
             Admission::Conflict => log(
                 "valley",
-                format_args!("another {} for {cutoff} is already here", key.variant),
+                format_args!(
+                    "another {} of {} for {cutoff} is already here",
+                    key.variant, key.site
+                ),
             ),
         }
         Ok(())
