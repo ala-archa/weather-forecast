@@ -26,7 +26,6 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 ReadWritePaths=/srv/ala
-ReadOnlyPaths=/srv/ala-geodata
 MemoryMax=42G
 
 [Install]

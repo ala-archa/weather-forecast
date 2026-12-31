@@ -18,7 +18,10 @@ cmp "$out"/arm/*.tar.gz "$out"/again/*.tar.gz
 tar -tzvf "$(ls "$out"/arm/*.tar.gz)"
 program=$(ls "$out"/arm/*/bin/edge)
 # No interpreter means that no library of the system is needed.
-! readelf -l "$program" | grep -q INTERP
+if readelf -l "$program" | grep INTERP; then
+    echo "the program of the hut needs libraries of the system" >&2
+    exit 1
+fi
 qemu-aarch64 "$program" --version
 qemu-aarch64 "$program" check-config "$out"/arm/*/config/project.yaml "$out"/arm/*/config/edge.yaml
 sh tools/package.sh valley x86_64-unknown-linux-gnu check "$out/valley"
@@ -30,5 +33,6 @@ for sources in first second; do
     sh tools/package.sh edge x86_64-unknown-linux-gnu "$sources" "$out/$sources"
     cp "$out/$sources"/*.tar.gz "$out/two/"
 done
-unshare -rnm python3 -B tools/release_check.py "$out/two" \
-    doc/ala-archa-rust-spec-v1.0/lab/make-test-pki.sh
+# The services end together with a check that fails. The shell takes in those that have ended.
+unshare -rnmpf --kill-child sh -c 'python3 -B tools/release_check.py "$@"; exit $?' check \
+    "$out/two" doc/ala-archa-rust-spec-v1.0/lab/make-test-pki.sh

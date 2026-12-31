@@ -16,7 +16,8 @@ SPARE_KIB=${ALA_SPARE_KIB:-524288}
 
 fail() { echo "install: $*" >&2; exit 1; }
 target() { readlink "$opt/$1" 2>/dev/null | sed 's,^versions/,,'; }
-point() { ln -s "versions/$2" "$opt/.$1.new" && mv -T "$opt/.$1.new" "$opt/$1"; }
+# A link that a power loss has left half way is written over.
+point() { ln -sfn "versions/$2" "$opt/.$1.new" && mv -T "$opt/.$1.new" "$opt/$1"; }
 role() { sed -n 's/^role //p' "$1/BUILD"; }
 units() { for unit in "$1"/units/*.service; do basename "$unit"; done; }
 
@@ -46,11 +47,22 @@ add() {
     echo "$name is added, check its config and call: use $name"
 }
 
+# The value may have quotes and a comment behind it.
+state_root() {
+    sed -n 's/^root: *//p' "$1" \
+        | sed -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/[[:space:]]*$//' \
+            -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+
 # Databases with their journals, while nobody writes to them. The shell does not stop at an
 # error in here because the answer is asked for, so every step has to tell of its own.
 keep_state() {
-    root=$(sed -n 's/^root: *//p' "$1/config/$(role "$1").yaml")
-    [ -d "$root" ] || return 0
+    root=$(state_root "$1/config/$(role "$1").yaml")
+    # Without it the switch would go on with no copy at all.
+    case $root in /*) [ -d "$root" ] ;; *) false ;; esac || {
+        echo "install: the root '$root' in the settings of $(basename "$1") is not a directory" >&2
+        return 1
+    }
     copy="$opt/state-before-switch"
     rm -rf "$opt/.state"
     mkdir -m 700 "$opt/.state" || return 1
@@ -73,10 +85,27 @@ copy_state() {
     chmod 700 "$opt/.state" && sync
 }
 
+# Every file is replaced as a whole: neither a full disk nor a power loss leaves a part of it.
+# The same file stays, so the version before needs no space to come back.
+place_units() {
+    for unit in $(units "$opt/current"); do
+        cmp -s "$opt/current/units/$unit" "$units_dir/$unit" && continue
+        cp "$opt/current/units/$unit" "$units_dir/.$unit.new" && sync \
+            && mv -T "$units_dir/.$unit.new" "$units_dir/$unit" \
+            || { rm -f "$units_dir/.$unit.new"; return 1; }
+    done
+    sync
+}
+
 start() {
-    cp "$opt/current/units/"*.service "$units_dir/"
+    place_units || return 1
     systemctl daemon-reload
-    for unit in $(units "$opt/current"); do systemctl enable --quiet "$unit"; systemctl restart "$unit"; done
+    for unit in $(units "$opt/current"); do
+        # A service that was stopped between two attempts to start keeps their number.
+        systemctl reset-failed "$unit" 2>/dev/null || true
+        systemctl enable --quiet "$unit"
+        systemctl restart "$unit"
+    done
     # Restart=always would hide a program that stops at once.
     sleep "${ALA_SETTLE_S:-15}"
     for unit in $(units "$opt/current"); do
@@ -89,25 +118,36 @@ switch() {
     [ -d "$opt/versions/$new" ] || fail "there is no $new"
     [ "$new" != "$old" ] || fail "$new is used already"
     check "$opt/versions/$new"
+    # The connection to the hut may break at any time, that must not leave it stopped.
+    trap '' HUP INT TERM
     if [ -n "$old" ]; then
+        # Whatever fails until the new version is in its place, the old one is started again.
+        trap 'start || echo "install: $old does not start, see the journal" >&2' EXIT
         for unit in $(units "$opt/versions/$old"); do systemctl stop "$unit"; done
-        if ! keep_state "$opt/versions/$old"; then
-            start || true
-            fail 'the state could not be copied, nothing is changed. Is there enough space?'
-        fi
+        keep_state "$opt/versions/$old" \
+            || fail 'the state could not be copied, nothing is changed. Is there enough space?'
         point previous "$old"
     fi
     point current "$new"
+    trap - EXIT
     sync
     if start; then echo "$new works"; return; fi
     [ -n "$old" ] || fail "$new does not work, see the journal"
+    trap 'start || true' EXIT
     for unit in $(units "$opt/versions/$new"); do systemctl stop "$unit"; done
     point previous "$new"
     point current "$old"
+    trap - EXIT
     start || fail "neither $new nor $old works, see the journal"
     fail "$new does not work, $old is back"
 }
 
+# Two at once would stop and copy under each other's hands.
+case "${1:-}" in add|use|back)
+    mkdir -p "$opt"
+    exec 9>"$opt/.lock"
+    flock -n 9 || fail 'another one is at work' ;;
+esac
 case "${1:-} $#" in
     'add 2') add "$2" ;;
     'use 2') switch "$2" ;;
