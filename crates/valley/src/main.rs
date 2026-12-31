@@ -2,7 +2,14 @@
 
 mod courier;
 mod demo_inputs;
+// Only tests download until the first source is connected.
+#[cfg_attr(not(test), expect(dead_code))]
+mod download;
 mod geodata;
+// Only tests read model files until there is a loader.
+#[cfg_attr(not(test), expect(dead_code))]
+mod nwp;
+mod pace;
 
 use std::convert::Infallible;
 use std::error::Error;

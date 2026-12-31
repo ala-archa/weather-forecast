@@ -1,4 +1,4 @@
-//! Request body that does not take more of the link than allowed.
+//! Bodies that do not take more of the link than allowed.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -36,6 +36,11 @@ impl Pace {
             pace: self.clone(),
             wait: None,
         }
+    }
+
+    /// Waits until a received part fits into the speed.
+    pub async fn pass(&self, bytes: usize) {
+        sleep_until(self.take(bytes)).await;
     }
 
     /// Takes the link for a part and tells when it may go. Unused time is not saved up.

@@ -4,7 +4,6 @@
 //! the last release is of interest: what was missed during an outage is never sent.
 
 mod client;
-mod pace;
 
 use std::error::Error;
 use std::hash::{BuildHasher, Hasher, RandomState};

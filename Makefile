@@ -10,8 +10,8 @@ check:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
-	@# GDAL belongs to the server alone, the edge node has to build without it.
-	tree=$$(cargo tree --locked -p edge --target all --prefix none) && ! echo "$$tree" | grep '^gdal'
+	@# GDAL and GRIB belong to the server alone, the edge node has to build without them.
+	tree=$$(cargo tree --locked -p edge --target all --prefix none) && ! echo "$$tree" | grep -E '^(gdal|grib)'
 
 # Runs in a network namespace with nothing but loopback, so any network access fails.
 check-offline:

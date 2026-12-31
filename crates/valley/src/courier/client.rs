@@ -29,7 +29,7 @@ use ala::store::Cursor;
 use ala::tls::{Identity, Role};
 use ala::wire::{Ack, BlockId, Manifest, Missing, Page, SyncStatus};
 
-use super::pace::{Pace, PacedBody};
+use crate::pace::{Pace, PacedBody};
 
 /// A full page of observations with the longest names is the largest one.
 const ANSWER_MAX_BYTES: usize = 256 * 1024;

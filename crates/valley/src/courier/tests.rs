@@ -8,8 +8,8 @@ use std::fs;
 use ala::store::ReleaseStore;
 use ala::wire::Expected;
 
-use super::pace::Pace;
 use super::*;
+use crate::pace::Pace;
 
 const RELEASE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
