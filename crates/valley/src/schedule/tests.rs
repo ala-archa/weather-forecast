@@ -379,6 +379,51 @@ fn ensemble_waits_for_its_control() {
     assert!(step(&mut lane).is_none());
 }
 
+/// The server was started when the provider had a later deterministic run already.
+#[test]
+fn ensemble_without_the_same_run_of_its_control_waits_for_the_next_one() {
+    let (ifs025, ens) = (product("ifs025").unwrap(), product("ifs_ens025").unwrap());
+    let stand = Stand::empty("schedule-ens-late", ifs025);
+    let publish = |product, hour, lead_h, all: &[_]| {
+        ifs::publish_of(product, &stand, hour, lead_h, all);
+    };
+    for lead_h in [0, 3] {
+        publish(ens, 0, lead_h, &ifs_ens::messages(1..=50, lead_h));
+        publish(ifs025, 6, lead_h, &ifs::messages(lead_h));
+    }
+    let valley = Valley::new(&stand.dir, LARGE, &["ifs025", "ifs_ens025"]);
+    let route = [valley.route(&stand.host, 100_000)];
+    let watches = [ifs025, ens].map(|one| valley.source(one, &route, 3));
+    let mut lane = valley.lane(watches.into());
+    let refused = |lane: &mut models::Lane| {
+        let (source, outcome) = step(lane).unwrap();
+        assert!(source == "ifs_ens025" && !outcome.is_complete);
+        let problem = outcome.problem.unwrap();
+        assert!(problem.contains("ifs025 of the same run"), "{problem}");
+        let asked = asked(&stand);
+        assert!(!asked.iter().any(|path| path.contains("enfo")), "{asked:?}");
+    };
+    valley.at(12 * 60 + 1);
+    assert_eq!(step(&mut lane).unwrap().0, "ifs025");
+    assert_eq!(valley.complete("ifs025"), Some(RUN + 6 * HOUR));
+    refused(&mut lane);
+    // Just before the next run, so its pause is the longest one.
+    valley.at(18 * 60 - 1);
+    refused(&mut lane);
+
+    for lead_h in [0, 3] {
+        publish(ens, 12, lead_h, &ifs_ens::messages(1..=50, lead_h));
+        publish(ifs025, 12, lead_h, &ifs::messages(lead_h));
+    }
+    valley.at(12 * 60 + 425);
+    for expected in ["ifs025", "ifs_ens025"] {
+        let (source, outcome) = step(&mut lane).unwrap();
+        assert_eq!(source, expected);
+        assert!(outcome.is_complete, "{outcome:?}");
+        assert_eq!(valley.complete(expected), Some(RUN + 12 * HOUR));
+    }
+}
+
 /// A slow ensemble must not take the time of the deterministic run.
 #[test]
 fn slow_ensemble_gives_way_and_goes_on_later() {

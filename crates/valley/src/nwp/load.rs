@@ -374,6 +374,12 @@ impl Loader {
     pub async fn plan(&self, start: UtcSecond) -> Result<Option<Plan>, FieldError> {
         self.check_start(start)?;
         let product = self.product;
+        // A later run of the control does not help, and nothing is to be asked for then.
+        if let Some(control) = product.control
+            && self.surface_of(&self.known(control, start)?).is_none()
+        {
+            return Err(no_control(control).into());
+        }
         let known = self.known(product, start)?;
         let known: HashSet<_> = known
             .iter()
@@ -563,23 +569,15 @@ impl Loader {
             Some(control) => self.known(control, start)?,
             None => Vec::new(),
         };
-        let mut owners = if self.product.control.is_some() {
-            control.iter()
+        let surface = self.surface_of(if self.product.control.is_some() {
+            &control
         } else {
-            known.iter()
-        };
-        let surface = owners.find(|record| {
-            // The levels of pressure have fields of the same name.
-            let wanted = &self.product.surface;
-            record.key.variable == wanted.name && record.key.level == wanted.level()
+            &known
         });
         let geometry = match (surface, self.product.control) {
             (Some(record), _) => lock(&self.keeper).catalog.geometry(record.geometry)?,
             (None, None) => self.surface(start).await?,
-            (None, Some(control)) => {
-                let reason = format!("{} of the same run has to be loaded first", control.source);
-                return Err(LoadError::NoSurface(reason));
-            }
+            (None, Some(control)) => return Err(no_control(control)),
         };
         let keys = |records: Vec<FieldRecord>| records.into_iter().map(|one| one.key).collect();
         Ok(Run {
@@ -604,6 +602,14 @@ impl Loader {
             // damaged values the provider may have others.
             .filter(|record| record.parser == product.parser && record.rejection.is_none())
             .collect())
+    }
+
+    fn surface_of<'a>(&self, records: &'a [FieldRecord]) -> Option<&'a FieldRecord> {
+        let wanted = &self.product.surface;
+        // The levels of pressure have fields of the same name.
+        records
+            .iter()
+            .find(|record| record.key.variable == wanted.name && record.key.level == wanted.level())
     }
 
     async fn surface(self: &Arc<Self>, start: UtcSecond) -> Result<Geometry, LoadError> {
@@ -1083,4 +1089,9 @@ fn cut(
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic of a thread ends the load, the data of the others stay whole.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn no_control(control: &Product) -> LoadError {
+    let reason = format!("{} of the same run has to be loaded first", control.source);
+    LoadError::NoSurface(reason)
 }
