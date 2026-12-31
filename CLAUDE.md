@@ -73,7 +73,7 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gf
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc|wis2 [<from> <to>]
 # Загрузить снимки снега Sentinel-2, снятые с указанного момента. Сервер должен быть остановлен, около 0,1 МБ на снимок
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml sentinel2 2026-12-20T00:00:00Z
-# Облачность и снег VIIRS (NOAA-20 и NOAA-21) с указанного момента, для диагностики. Сервер должен быть остановлен, около 0,2 ГБ на пролёт, 4–5 пролётов в сутки у каждого
+# Облачность и снег VIIRS (NOAA-20 и NOAA-21) с указанного момента, для диагностики. Сервер должен быть остановлен, около 0,2 ГБ на пролёт, 3–4 пролёта в сутки у каждого
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml viirs 2026-12-30T00:00:00Z
 # Рассчитать выпуск на всю сетку по загруженным полям в новый каталог, сервер должен быть остановлен. Ничего не публикует
 cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data 2026-12-31T06:00:00Z <новый каталог>
