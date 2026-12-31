@@ -138,6 +138,10 @@ fn the_nearest_pair_is_measured_from_the_thermometer() {
     let levels = [(3400.0, 0.0), (4000.0, -3.0), (4600.0, -9.0)];
     let found = carried(Shift::Free, &levels).unwrap();
     assert_eq!(found.gradient, Some(-5.0));
+    // The upper pair is the nearest one only at the height of the place itself.
+    let levels = [(3100.0, 0.0), (3300.0, -1.0), (3500.0, -2.6)];
+    let found = carried(Shift::Free, &levels).unwrap();
+    assert!(is_near(found.gradient.unwrap(), -8.0), "{found:?}");
     // Sums of the distances are equal, then the lower pair wins.
     let levels = [(3172.0, 0.0), (3372.0, -1.0), (3572.0, -3.0)];
     let found = carried(Shift::Free, &levels).unwrap();
