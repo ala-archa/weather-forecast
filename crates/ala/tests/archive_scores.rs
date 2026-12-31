@@ -3,9 +3,13 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::fs;
 
-use ala::core::{Case, Lead, ModelAir, SampleKind, Shift, score, shifted};
+use ala::core::{
+    COLD_C, Case, ColdCase, Lead, ModelAir, SampleKind, Shift, Spell, cold_risk, cold_spells,
+    score, shifted,
+};
 use ala::domain::{UtcHour, UtcSecond};
 
 const DIR: &str = concat!(
@@ -181,4 +185,81 @@ fn best_gradient_of_a_model_hides_its_bias() {
             assert!((common.bias - bias).abs() < 5e-3, "{model} {common:?}");
         }
     }
+}
+
+fn hour_of(cell: &str) -> UtcHour {
+    let unix = cell.parse::<i64>().unwrap() * 3600;
+    UtcHour::try_from(UtcSecond::from_unix(unix).unwrap()).unwrap()
+}
+
+/// T14: one copy of the measurements, no matter which models are there.
+#[test]
+fn t14_spells_of_the_archive_are_the_published_ones() {
+    let rows = table("days.csv");
+    let measured = rows.iter().filter(|row| row[1] == "1");
+    let measured = measured.filter_map(|row| Some((hour_of(&row[0]), row[2].parse().ok()?)));
+    let all: BTreeMap<UtcHour, f64> = measured.collect();
+    let edges: [UtcHour; 2] =
+        ["2026-01-01T00:00:00Z", "2026-12-29T23:00:00Z"].map(|one| one.parse().unwrap());
+    let of_2026 = all.range(edges[0]..=edges[1]);
+    let of_2026 = of_2026.map(|(hour, value)| (*hour, *value)).collect();
+    for (measured, expected) in [
+        (&all, [(4950, 144), (1027, 70), (241, 25)]),
+        (&of_2026, [(2858, 84), (678, 47), (201, 20)]),
+    ] {
+        let found = COLD_C.map(|limit| {
+            let spells = cold_spells(measured, limit);
+            let hours: i64 = spells.iter().map(Spell::hours).sum();
+            (hours, spells.iter().filter(|one| one.is_complete).count())
+        });
+        assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn t14_missed_and_made_up_hours_are_the_published_ones() {
+    let heights: Vec<f64> = table("grid.csv")
+        .iter()
+        .map(|row| row[3].parse().unwrap())
+        .collect();
+    let rows = table("days.csv");
+    let mut checked = 0;
+    for row in table("cold.csv") {
+        // GFS, ICON, IFS 0.25, IFS 9 km, AIFS.
+        let columns: &[usize] = match (row[2].as_str(), row[3].as_str()) {
+            ("Trio", "static") => &[0, 1, 3],
+            ("TrioAI", "static") => &[0, 1, 4],
+            ("AIFS", "static") => &[4],
+            _ => continue,
+        };
+        if row[0] != "2026" {
+            continue;
+        }
+        let limit: f64 = row[4].parse().unwrap();
+        let of_day = rows.iter().filter(|one| one[1] == row[1]);
+        let cases: Vec<ColdCase> = of_day
+            .map(|one| {
+                let models = one[3..].iter().zip(&heights);
+                let models: Vec<Option<f64>> = models
+                    .map(|(cell, height)| {
+                        let celsius: Option<f64> = cell.parse().ok();
+                        celsius.map(|celsius| celsius - LAPSE_C_M * (HUT_M - height))
+                    })
+                    .collect();
+                let target = hour_of(&one[0]);
+                let is_asked = target >= "2026-01-01T00:00:00Z".parse().unwrap()
+                    && models.iter().all(Option::is_some);
+                ColdCase {
+                    target,
+                    forecast: mean(&models, columns).filter(|_| is_asked),
+                    truth: one[2].parse().ok(),
+                }
+            })
+            .collect();
+        let risk = cold_risk(&cases, &[], limit);
+        let found = [risk.pairs, risk.cold, risk.missed, risk.made_up];
+        assert_eq!(found.map(|one| one.to_string()), row[5..9], "{row:?}");
+        checked += 1;
+    }
+    assert_eq!(checked, 27);
 }

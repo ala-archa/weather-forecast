@@ -6,6 +6,7 @@
 //! the inputs still give the same. Forecasts with assumed arrivals of the models are
 //! calculated here, never kept in the journal and never put together with the real ones.
 
+mod cold;
 mod output;
 #[cfg(test)]
 mod tests;

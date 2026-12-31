@@ -10,18 +10,18 @@ use std::path::Path;
 use serde_json::json;
 
 use ala::config::{Loaded, ValleySettings};
-use ala::core::{Case, Errors, Lead, Period, SampleKind, score};
+use ala::core::{COLD_C, Case, Errors, Lead, Period, SampleKind, score};
 use ala::domain::{Sha256Digest, UtcHour};
 use ala::store::IN_TIME_S;
 
-use super::{Availability, Findings, Pair, Reproduced, Span, Work, timely, vertical};
+use super::{Availability, Findings, Pair, Reproduced, Span, Work, cold, timely, vertical};
 use crate::hut;
 
 /// An exact lead, or the first and the last one of a group.
 pub type Leads = (&'static str, u32, u32);
 
 /// Values of the control by the cutoff and the frame.
-type Controls = BTreeMap<(UtcHour, u32), Option<f64>>;
+pub type Controls = BTreeMap<(UtcHour, u32), Option<f64>>;
 
 /// All usable measurements, and only those of the narrow mask.
 const MASKS: [&str; 2] = ["main", "strict"];
@@ -58,6 +58,10 @@ pub fn write(
         let vertical = vertical::table(run_id, availability.name(), found)?;
         save("vertical.csv", &vertical)?;
     }
+    let spells = cold::spells(found);
+    save("spells.csv", &cold::spells_table(run_id, &spells))?;
+    let risks = cold::risks_table((run_id, availability.name()), found, &spells);
+    save("cold.csv", &risks)?;
     save(
         "manifest.json",
         &(serde_json::to_string_pretty(&manifest)? + "\n"),
@@ -102,6 +106,8 @@ fn manifest(
         "eval_as_of": span.as_of,
         "timezone": "Asia/Bishkek",
         "methods": found.methods,
+        "cold_c": COLD_C,
+        "event_leads_h": cold::EVENT_LEADS,
         "decision": "none, this report has no criteria",
     })
 }
@@ -208,7 +214,7 @@ fn pairs(found: &Findings) -> String {
     text
 }
 
-fn controls(found: &Findings) -> Controls {
+pub fn controls(found: &Findings) -> Controls {
     let is_control = |pair: &&Pair| Some(&pair.method) == found.methods.first();
     let pairs = found.pairs.iter().filter(is_control);
     pairs

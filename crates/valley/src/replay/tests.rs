@@ -936,3 +936,84 @@ fn ways_are_compared_only_where_both_are_there() {
     };
     assert_eq!(score("7"), ["7"]);
 }
+
+/// The cold hours 8 and 9 are told at the lead of 2 by the forecasts of 6 and 7, at the
+/// lead of 1 the forecast of 8 has not come.
+#[test]
+fn spells_are_measured_once_and_told_by_every_lead() {
+    let mut valley = Valley::new("cold");
+    valley.icon(0, -10.0, minute(5, 0));
+    for number in [6, 7] {
+        valley.close(number);
+        valley.freeze(number, minute(number, 3));
+        valley.freeze_as(number, "warm", 40.0, minute(number, 3));
+        valley.freeze_as(number, "cold", -40.0, minute(number, 3));
+    }
+    valley.freeze_as(7, "half", 40.0, minute(7, 3));
+    for (number, celsius) in [(7, -5.0), (8, -10.0), (9, -11.0), (10, -5.0)] {
+        valley.measure(minute(number, 1), celsius, Quality::Ok, minute(number, 2));
+    }
+    valley.close(11);
+    let report = valley.replay("operational", [6, 7, 11], "report");
+    let columns = ["first", "last", "n_hours", "state"];
+    let spells = |limit| report.rows("spells.csv", &[("threshold_c", limit)], &columns);
+    let (first, last) = (hour(8).to_string(), hour(9).to_string());
+    assert_eq!(spells("-10"), [[&*first, &last, "2", "complete"]]);
+    // The measurements begin and end below zero.
+    let (first, last) = (hour(7).to_string(), hour(10).to_string());
+    assert_eq!(spells("0"), [[&*first, &last, "4", "incomplete"]]);
+    assert!(spells("-15").is_empty());
+
+    let row = |method: &str, sample: &str, lead: &str, columns: &[&str]| {
+        let cells = [
+            ("method", method),
+            ("sample", sample),
+            ("lead", lead),
+            ("threshold_c", "-10"),
+        ];
+        let rows = report.rows("cold.csv", &cells, columns);
+        assert_eq!(rows.len(), 1);
+        rows.concat()
+    };
+    let hours = ["n_pairs", "n_cold", "n_missed", "missed_share", "n_false"];
+    let whole = [
+        "n_spells",
+        "spells_unknown",
+        "spells_missed",
+        "starts_missed",
+    ];
+    let delays = ["start_delay_mean_h", "start_delay_max_h"];
+    assert_eq!(
+        row("warm", "service", "2", &hours),
+        ["2", "2", "2", "1.000000", "0"]
+    );
+    assert_eq!(row("warm", "service", "2", &whole), ["1", "0", "1", "1"]);
+    assert_eq!(row("warm", "service", "2", &delays), ["", ""]);
+    assert_eq!(
+        row("cold", "service", "2", &hours),
+        ["2", "2", "0", "0.000000", "0"]
+    );
+    assert_eq!(row("cold", "service", "2", &whole), ["1", "0", "0", "0"]);
+    assert_eq!(row("cold", "service", "2", &delays), ["0.000", "0"]);
+    // The hour 7 is warm, and the hour 9 has no forecast of this lead.
+    assert_eq!(
+        row("cold", "service", "1", &hours),
+        ["2", "1", "0", "0.000000", "1"]
+    );
+    assert_eq!(row("cold", "service", "1", &whole), ["0", "1", "0", "0"]);
+    let share = ["false_share", "n_told_cold", "event_lead"];
+    assert_eq!(
+        row("cold", "service", "1", &share),
+        ["0.500000", "2", "false"]
+    );
+    assert_eq!(row("warm", "service", "3", &share), ["", "0", "true"]);
+
+    // Without its forecast of 6 a method loses the spell, the service takes the control.
+    assert_eq!(row("half", "paired", "2", &whole), ["0", "1", "0", "0"]);
+    assert_eq!(row("half", "paired", "2", &["n_cold_unknown"]), ["1"]);
+    let control = ["n_missed", "n_missed_control"];
+    assert_eq!(row("half", "service", "2", &control), ["1", "0"]);
+    assert_eq!(row("half", "service", "2", &whole), ["1", "0", "0", "0"]);
+    let limits = report.manifest()["cold_c"].clone();
+    assert_eq!(limits, serde_json::json!([0.0, -10.0, -15.0]));
+}
