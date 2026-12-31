@@ -12,9 +12,9 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use thiserror::Error;
 
-use self::trust::Trust;
+pub use self::trust::Trust;
 use super::files::{free_bytes, sync_dir};
-use crate::domain::{Quality, UtcInstant, UtcSecond};
+use crate::domain::{Quality, Suspicion, UtcInstant, UtcSecond};
 use crate::wire::{Name, PAGE_SAMPLES, Page, Sample};
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ mod trust;
 
 const DIRECTORY: &str = "journal";
 const DATABASE: &str = "journal.db";
-const DATABASE_VERSION: i64 = 3;
+const DATABASE_VERSION: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECONDS_PER_DAY: i64 = 24 * 3600;
 /// The last events are kept whatever the clock and the disk are like, less than a
@@ -108,6 +108,20 @@ const SCHEMA_WINDOWS: &str = "
         from_s INTEGER PRIMARY KEY,
         to_s INTEGER NOT NULL CHECK (to_s > from_s)
     ) STRICT;
+";
+
+/// Version 4: reasons to suspect measurements. A reason may be found after the event was
+/// recorded, and events never change.
+const SCHEMA_FINDINGS: &str = "
+    CREATE TABLE findings (
+        source TEXT NOT NULL,
+        key TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        found_at TEXT,
+        period INTEGER NOT NULL,
+        PRIMARY KEY (source, key, observed_at, reason)
+    ) STRICT, WITHOUT ROWID;
 ";
 
 #[derive(Debug, Error)]
@@ -265,6 +279,16 @@ pub struct Observation {
     pub measured: Measured,
 }
 
+/// Reason to suspect a measurement. It stays on this node. An event that is recorded
+/// later than the reason is `suspect`, an earlier one does not change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub source: Name,
+    pub key: Name,
+    pub observed_at: UtcInstant,
+    pub reason: Suspicion,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     New(u64),
@@ -348,6 +372,7 @@ impl Journal {
     pub fn record(
         &mut self,
         observations: &[Observation],
+        findings: &[Finding],
         read_at: &ReadAt,
         asked: Option<Asked>,
     ) -> Result<Vec<Recorded>, JournalError> {
@@ -355,25 +380,43 @@ impl Journal {
             path: self.dir.clone(),
             source,
         })?;
-        self.record_with(observations, read_at, asked, free < self.min_free_bytes)
+        self.record_with(
+            observations,
+            findings,
+            read_at,
+            asked,
+            free < self.min_free_bytes,
+        )
     }
 
     fn record_with(
         &mut self,
         observations: &[Observation],
+        findings: &[Finding],
         read_at: &ReadAt,
         asked: Option<Asked>,
         is_disk_full: bool,
     ) -> Result<Vec<Recorded>, JournalError> {
+        let continued = self.continued(read_at);
         let transaction = self.database.transaction()?;
-        let continued = match &self.period {
-            Some((id, boot, clock)) if *boot == read_at.boot && *clock == read_at.clock => {
-                Some(*id)
-            }
-            _ => None,
-        };
         let period = record_period(&transaction, continued, read_at)?;
         let trust = Trust::new(&select_periods(&transaction, PERIODS_FOR_TRUST)?);
+        let is_trusted = read_at.clock == ClockState::Trusted;
+        let found_at = read_at.shown.filter(|_| is_trusted);
+        let found_at = found_at.map(|time| time.to_string());
+        for finding in findings {
+            transaction.execute(
+                "INSERT INTO findings VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+                params![
+                    finding.source.to_string(),
+                    finding.key.to_string(),
+                    finding.observed_at.to_string(),
+                    finding.reason.to_string(),
+                    found_at,
+                    period,
+                ],
+            )?;
+        }
         let (before, _) = numbers(&transaction)?;
         let mut last = before;
         let mut recorded = Vec::with_capacity(observations.len());
@@ -481,8 +524,34 @@ impl Journal {
             )",
             params![since, now.second().unix(), removable],
         )?;
+        transaction.execute(
+            "DELETE FROM findings WHERE observed_at < ?1 AND NOT EXISTS (
+                SELECT 1 FROM events WHERE events.source = findings.source
+                    AND events.key = findings.key
+                    AND events.observed_at = findings.observed_at
+            )",
+            [second(since)?.to_string()],
+        )?;
         transaction.commit()?;
         Ok(removed)
+    }
+
+    /// Tells which times are reliable as of a reading, before it is recorded.
+    pub fn trust(&mut self, read_at: &ReadAt) -> Result<Trust, JournalError> {
+        let continued = self.continued(read_at);
+        // Never committed, the reading is recorded together with its events.
+        let transaction = self.database.transaction()?;
+        record_period(&transaction, continued, read_at)?;
+        Ok(Trust::new(&select_periods(
+            &transaction,
+            PERIODS_FOR_TRUST,
+        )?))
+    }
+
+    /// The period that a reading belongs to, if it goes on.
+    fn continued(&self, read_at: &ReadAt) -> Option<i64> {
+        let (id, boot, clock) = self.period.as_ref()?;
+        (*boot == read_at.boot && *clock == read_at.clock).then_some(*id)
     }
 
     /// The beginning of the latest skipped time, not longer than the given one.
@@ -503,6 +572,31 @@ impl Journal {
                 })
             })
             .transpose()
+    }
+
+    /// Reasons to suspect the measurements of a series and the times when they were first
+    /// found. The time is absent when the clock could not be trusted.
+    pub fn findings(
+        &self,
+        source: &Name,
+        key: &Name,
+    ) -> Result<Vec<(Finding, Option<UtcInstant>)>, JournalError> {
+        let mut query = self.database.prepare(
+            "SELECT observed_at, reason, found_at FROM findings WHERE source = ?1 AND key = ?2",
+        )?;
+        let mut rows = query.query([source.to_string(), key.to_string()])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let finding = Finding {
+                source: source.clone(),
+                key: key.clone(),
+                observed_at: parsed(&row.get::<_, String>(0)?)?,
+                reason: parsed(&row.get::<_, String>(1)?)?,
+            };
+            let found_at: Option<String> = row.get(2)?;
+            found.push((finding, found_at.as_deref().map(parsed).transpose()?));
+        }
+        Ok(found)
     }
 
     /// All periods in the order of time. An interruption lies between two of them.
@@ -578,7 +672,10 @@ fn open_database(path: &Path) -> Result<Connection, JournalError> {
         if version < 2 {
             transaction.execute_batch(SCHEMA_PERIODS)?;
         }
-        transaction.execute_batch(SCHEMA_WINDOWS)?;
+        if version < 3 {
+            transaction.execute_batch(SCHEMA_WINDOWS)?;
+        }
+        transaction.execute_batch(SCHEMA_FINDINGS)?;
         transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
         transaction.commit()?;
     }
@@ -763,6 +860,18 @@ fn record_one(
         observation.unit.to_string(),
     );
     let observed_at = observation.observed_at.map(|time| time.to_string());
+    if qc == Quality::Ok {
+        // The reason may come from a question that was answered before this one.
+        let is_suspected = transaction
+            .prepare(
+                "SELECT 1 FROM findings WHERE source = ?1 AND key = ?2 AND observed_at = ?3
+                 LIMIT 1",
+            )?
+            .exists(params![source, key, observed_at])?;
+        if is_suspected {
+            qc = Quality::Suspect;
+        }
+    }
     let table = match (observation.observed_at, read_at.shown) {
         (Some(_), Some(_)) => "events",
         _ => "local_only",

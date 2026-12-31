@@ -11,7 +11,7 @@ const MAX_DRIFT_NS: u128 = 2_000_000_000;
 /// A measurement is judged by the clock at its own time. The clock during the reading
 /// may be good again.
 #[derive(Debug, Default)]
-pub(super) struct Trust {
+pub struct Trust {
     good: Vec<(UtcInstant, UtcInstant)>,
     bad: Vec<(UtcInstant, UtcInstant)>,
 }
@@ -49,7 +49,7 @@ impl Trust {
     }
 
     /// Whether only a good clock could have shown this time.
-    pub(super) fn covers(&self, time: UtcInstant) -> bool {
+    pub fn covers(&self, time: UtcInstant) -> bool {
         let is_in = |spans: &[(UtcInstant, UtcInstant)]| {
             spans.iter().any(|(from, to)| (*from..=*to).contains(&time))
         };

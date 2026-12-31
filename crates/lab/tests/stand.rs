@@ -1550,16 +1550,28 @@ fn station_is_recorded_once_and_its_history_is_asked_later() {
     let (mmhg, pascals) = (times("bsbmp_pressure_mmhg"), times("bsbmp_pressure_pascal"));
     assert!(!mmhg.is_empty() && mmhg.iter().all(|time| !pascals.contains(time)));
     assert!(of("webcam_weather_fog").is_empty());
-    // It has been 100 % all the time, also before the first window. Nobody knows the
-    // clock before the first reading.
-    let qc: std::collections::BTreeSet<_> = of("bsbmp_humidity_percent")
-        .iter()
-        .map(|one| one.qc.to_string())
-        .collect();
-    assert_eq!(
-        qc,
-        ["clock_unknown".to_owned(), "suspect".to_owned()].into()
+    // It has been 100 % all the time. Nobody knows the clock before the first reading.
+    // The first quarters were recorded before the hour was over, their reasons came later.
+    let humidity = of("bsbmp_humidity_percent");
+    let with = |qc: &str| {
+        humidity
+            .iter()
+            .filter(|one| one.qc.to_string() == qc)
+            .count()
+    };
+    assert!(with("clock_unknown") > 0 && with("suspect") > 40);
+    let (source, key) = (
+        "hut".parse().unwrap(),
+        "bsbmp_humidity_percent".parse().unwrap(),
     );
+    let findings = journal.findings(&source, &key).unwrap();
+    for one in &humidity {
+        let is_found = findings
+            .iter()
+            .any(|(finding, _)| finding.observed_at == one.observed_at);
+        let is_timed = one.qc.to_string() != "clock_unknown";
+        assert_eq!(is_found, is_timed, "{}", one.observed_at);
+    }
 }
 
 #[test]

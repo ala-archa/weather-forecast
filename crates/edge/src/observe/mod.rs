@@ -16,11 +16,11 @@ use ala::config::{EdgeSettings, Loaded};
 use ala::domain::UtcInstant;
 use ala::node::{SharedClock, log};
 use ala::store::{
-    Asked, ClockState, Journal, JournalError, Observation, ReadAt, Recorded, ReleaseReader, Window,
+    Asked, ClockState, Journal, JournalError, ReadAt, Recorded, ReleaseReader, Window,
 };
 use ala::wire::Name;
 
-use self::hut::AnswerError;
+use self::hut::{AnswerError, Series, Station};
 use self::prometheus::{FetchError, Prometheus};
 
 /// Releases leave much more free, so they cannot push observations out.
@@ -47,7 +47,8 @@ enum StationError {
 enum Reading {
     /// The station was not asked, the reading shows only that the node works.
     Nothing,
-    Answered(Asked, Vec<Observation>),
+    /// Without samples when the question was given up.
+    Answered(Asked, Option<Series>),
     Failed,
 }
 
@@ -171,7 +172,7 @@ impl Observer {
             return Reading::Nothing;
         };
         match self.ask(window, true) {
-            Ok(observations) => {
+            Ok(series) => {
                 if self.station_problem.take().is_some() {
                     log("station", "answers again");
                 }
@@ -179,7 +180,7 @@ impl Observer {
                     window,
                     history_s: HISTORY_S,
                 };
-                Reading::Answered(asked, observations)
+                Reading::Answered(asked, Some(series))
             }
             Err(error) => {
                 let problem = error.to_string();
@@ -194,8 +195,8 @@ impl Observer {
 
     /// One bad window must not stop the questions about others.
     fn ask_past(&mut self, window: Window) -> Reading {
-        let observations = match self.ask(window, false) {
-            Ok(observations) => observations,
+        let series = match self.ask(window, false) {
+            Ok(series) => Some(series),
             Err(error) => {
                 self.history_failures += 1;
                 if self.history_failures < HISTORY_ATTEMPTS {
@@ -206,11 +207,11 @@ impl Observer {
                     "station",
                     format_args!("nothing is known from {from} to {to}: {error}"),
                 );
-                Vec::new()
+                None
             }
         };
         self.history_failures = 0;
-        Reading::Answered(Asked::Past(window), observations)
+        Reading::Answered(Asked::Past(window), series)
     }
 
     /// Records a reading, at least that the node works. Tells the state of the clock.
@@ -220,14 +221,21 @@ impl Observer {
         let Some(journal) = &mut self.journal else {
             return Ok(read_at.clock);
         };
-        let (asked, observations) = match reading {
-            Reading::Nothing | Reading::Failed => (None, Vec::new()),
-            Reading::Answered(asked, observations) => (Some(asked), observations),
+        let (asked, series) = match reading {
+            Reading::Nothing | Reading::Failed => (None, None),
+            Reading::Answered(asked, series) => (Some(asked), series),
+        };
+        let station = match series {
+            Some(series) => {
+                let trust = journal.trust(&read_at)?;
+                hut::judge(series, |time| trust.covers(time))
+            }
+            None => Station::default(),
         };
         // Times that a wrong clock has asked for mean nothing.
         let asked = asked.filter(|_| read_at.clock == ClockState::Trusted);
         let before = journal.period();
-        let recorded = journal.record(&observations, &read_at, asked)?;
+        let recorded = journal.record(&station.observations, &station.findings, &read_at, asked)?;
         if !self.has_measured && recorded.iter().any(|one| matches!(one, Recorded::New(_))) {
             log("station", "the first measurements are recorded");
             self.has_measured = true;
@@ -242,10 +250,10 @@ impl Observer {
         Ok(read_at.clock)
     }
 
-    fn ask(&self, window: Window, is_working: bool) -> Result<Vec<Observation>, StationError> {
+    fn ask(&self, window: Window, is_working: bool) -> Result<Series, StationError> {
         let question = hut::question(self.instance.as_deref(), self.job.as_deref(), window);
         let answer = self.prometheus.ask(&question, window.to)?;
-        Ok(hut::observations(&answer, window, is_working)?)
+        Ok(hut::series(&answer, window, is_working)?)
     }
 
     fn clean(&mut self) {

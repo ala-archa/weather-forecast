@@ -6,18 +6,20 @@ use std::time::Duration;
 use serde::Deserialize;
 use thiserror::Error;
 
-use ala::domain::{Pressure, PressureUnit, Quality, UtcInstant, UtcSecond};
-use ala::store::{Measured, Observation, Window};
+use ala::domain::{Pressure, PressureUnit, Quality, Suspicion, UtcInstant, UtcSecond};
+use ala::ingest::{LOOKBACK, Suspicions, check_stuck, check_temperature};
+use ala::store::{Finding, Measured, Observation, Window};
 use ala::wire::Name;
 
 pub const SOURCE: &str = "hut";
+const TEMPERATURE: &str = "bsbmp_temp_celsius";
 const HUMIDITY: &str = "bsbmp_humidity_percent";
 const PASCAL: &str = "bsbmp_pressure_pascal";
 const MMHG: &str = "bsbmp_pressure_mmhg";
 /// Name, unit and possible values. The altitude is derived from the pressure, and what
 /// the camera analysis finds has no place among measurements: they are not asked for.
 const SERIES: [(&str, &str, f64, f64); 6] = [
-    ("bsbmp_temp_celsius", "degC", -70.0, 55.0),
+    (TEMPERATURE, "degC", -70.0, 55.0),
     (PASCAL, "Pa", 45_000.0, 110_000.0),
     // The same limits in the other unit.
     (MMHG, "mmHg", 337.53, 825.07),
@@ -28,12 +30,6 @@ const SERIES: [(&str, &str, f64, f64); 6] = [
 /// Both pressures come from one device, the second one may differ only by rounding.
 const PRESSURE_TOLERANCE_HPA: f64 = 1.0;
 
-/// A humidity that does not change for so long is stuck, usually at 100 %.
-const STUCK_AFTER_NS: i128 = 3600 * 1_000_000_000;
-/// A longer pause ends the row of equal values.
-const STUCK_MAX_PAUSE: Duration = Duration::from_secs(150);
-/// Values before a window that are enough to find a stuck humidity.
-const LOOKBACK_S: i64 = 3600 + 150;
 /// Two times of one reading differ by less.
 const SAME_READING: Duration = Duration::from_secs(1);
 
@@ -52,7 +48,8 @@ pub enum AnswerError {
 /// Asks for all real samples of a window that ends at the time of the request, and for
 /// those before it that help to judge them.
 pub fn question(instance: Option<&str>, job: Option<&str>, window: Window) -> String {
-    let seconds = window.to.unix() - window.from.unix() + LOOKBACK_S;
+    let lookback = i64::try_from(LOOKBACK.as_secs()).unwrap_or(0);
+    let seconds = window.to.unix() - window.from.unix() + lookback;
     let names: Vec<_> = SERIES.iter().map(|(name, ..)| *name).collect();
     let mut labels = format!("__name__=~\"{}\"", names.join("|"));
     for (label, value) in [("instance", instance), ("job", job)] {
@@ -74,28 +71,41 @@ struct Answer {
 struct Data {
     #[serde(rename = "resultType")]
     kind: String,
-    result: Vec<Series>,
+    result: Vec<Row>,
 }
 
 #[derive(Deserialize)]
-struct Series {
+struct Row {
     metric: BTreeMap<String, String>,
     values: Vec<(f64, String)>,
 }
 
-/// Takes the measurements of the window out of an answer. Without any it is an error
-/// only if the station has to be working in that time.
-pub fn observations(
-    answer: &[u8],
+/// What an answer tells about the station.
+#[derive(Debug, Default, PartialEq)]
+pub struct Station {
+    pub observations: Vec<Observation>,
+    /// Also about samples before the window, which may be recorded as good already.
+    pub findings: Vec<Finding>,
+}
+
+type Samples = BTreeMap<&'static str, Vec<(UtcInstant, Measured)>>;
+
+/// Samples of an answer that are judged only by themselves so far.
+#[derive(Debug)]
+pub struct Series {
     window: Window,
-    is_working: bool,
-) -> Result<Vec<Observation>, AnswerError> {
+    samples: Samples,
+}
+
+/// Takes the samples out of an answer. Without any in the window it is an error only if
+/// the station has to be working in that time.
+pub fn series(answer: &[u8], window: Window, is_working: bool) -> Result<Series, AnswerError> {
     let answer: Answer = serde_json::from_slice(answer)?;
     let data = answer.data.filter(|data| data.kind == "matrix");
     let (Some(data), "success") = (data, answer.status.as_str()) else {
         return Err(AnswerError::Refused);
     };
-    let mut found: BTreeMap<&str, Vec<(UtcInstant, Measured)>> = BTreeMap::new();
+    let mut found = Samples::new();
     for series in &data.result {
         let name = series.metric.get("__name__").map_or("", String::as_str);
         let Some(&(name, _, low, high)) = SERIES.iter().find(|(known, ..)| *known == name) else {
@@ -103,7 +113,7 @@ pub fn observations(
         };
         let values = series.values.iter().filter_map(|(time, value)| {
             let time = moment(*time)?;
-            (time <= window.to.into()).then(|| (time, judge(value, low, high)))
+            (time <= window.to.into()).then(|| (time, judge_one(value, low, high)))
         });
         let values: Vec<_> = values.collect();
         let known = found.entry(name).or_default();
@@ -114,25 +124,67 @@ pub fn observations(
         known.extend(values);
         known.sort_by_key(|(time, _)| *time);
     }
-    use_one_pressure(&mut found);
-    if let Some(humidity) = found.get_mut(HUMIDITY) {
-        mark_stuck(humidity);
+    let is_in_window = |(time, _): &(UtcInstant, Measured)| *time > window.from.into();
+    if is_working && !found.values().flatten().any(is_in_window) {
+        return Err(AnswerError::Nothing);
+    }
+    Ok(Series {
+        window,
+        samples: found,
+    })
+}
+
+/// Judges the samples together. Those with an unreliable time tell nothing about others.
+pub fn judge(series: Series, is_reliable: impl Fn(UtcInstant) -> bool) -> Station {
+    let Series {
+        window,
+        samples: mut found,
+    } = series;
+    let mut suspicions = BTreeMap::from([(PASCAL, use_one_pressure(&mut found))]);
+    for (name, check) in [
+        (TEMPERATURE, check_temperature as fn(&_) -> _),
+        (HUMIDITY, check_stuck),
+    ] {
+        let samples = found.get(name).map_or(&[][..], Vec::as_slice);
+        let good = samples
+            .iter()
+            .filter(|(time, one)| one.quality() == Quality::Ok && is_reliable(*time));
+        let good: Vec<_> = good
+            .filter_map(|(time, one)| Some((*time, one.value()?)))
+            .collect();
+        suspicions.insert(name, check(&good));
+    }
+    for (name, times) in &suspicions {
+        for (time, one) in found.get_mut(name).into_iter().flatten() {
+            if times.contains_key(time) && one.quality() == Quality::Ok {
+                *one = measured(one.value(), Quality::Suspect);
+            }
+        }
     }
     for samples in found.values_mut() {
         samples.retain(|(time, _)| *time > window.from.into());
     }
-    if is_working && found.values().all(Vec::is_empty) {
-        return Err(AnswerError::Nothing);
+    let mut station = Station::default();
+    for (name, unit, ..) in SERIES {
+        for (time, measured) in found.remove(name).unwrap_or_default() {
+            let one = observation(name, unit, time, measured);
+            station.observations.extend(one);
+        }
+        for (time, reasons) in suspicions.remove(name).unwrap_or_default() {
+            let one = |reason| finding(name, time, reason);
+            station.findings.extend(reasons.into_iter().filter_map(one));
+        }
     }
-    Ok(SERIES
-        .iter()
-        .flat_map(|&(name, unit, ..)| {
-            let samples = found.remove(name).unwrap_or_default();
-            samples
-                .into_iter()
-                .filter_map(move |(time, measured)| observation(name, unit, time, measured))
-        })
-        .collect())
+    station
+}
+
+fn finding(key: &str, observed_at: UtcInstant, reason: Suspicion) -> Option<Finding> {
+    Some(Finding {
+        source: SOURCE.parse().ok()?,
+        key: key.parse().ok()?,
+        observed_at,
+        reason,
+    })
 }
 
 fn observation(key: &str, unit: &str, time: UtcInstant, measured: Measured) -> Option<Observation> {
@@ -158,7 +210,7 @@ fn moment(time: f64) -> Option<UtcInstant> {
     UtcInstant::from_unix(milliseconds / 1000, nanos).ok()
 }
 
-fn judge(value: &str, low: f64, high: f64) -> Measured {
+fn judge_one(value: &str, low: f64, high: f64) -> Measured {
     let value = value.parse().ok().filter(|value: &f64| value.is_finite());
     let quality = match value {
         Some(value) if (low..=high).contains(&value) => Quality::Ok,
@@ -174,17 +226,18 @@ fn measured(value: Option<f64>, quality: Quality) -> Measured {
 
 /// Pascals and millimetres are two views of one measurement. The second one only checks
 /// the first, and replaces it when that is absent.
-fn use_one_pressure(found: &mut BTreeMap<&str, Vec<(UtcInstant, Measured)>>) {
+fn use_one_pressure(found: &mut Samples) -> Suspicions {
+    let mut suspicions = Suspicions::new();
     let hpa = |one: &Measured, unit| {
         let value = one.value().filter(|_| one.quality() == Quality::Ok)?;
         Pressure::new(value, unit).ok().map(|value| value.hpa())
     };
-    let mut pascals = found.remove(PASCAL).unwrap_or_default();
+    let pascals = found.remove(PASCAL).unwrap_or_default();
     if let Some(others) = found.get_mut(MMHG) {
         others.retain(|(time, other)| {
             let limit = i128::try_from(SAME_READING.as_nanos()).unwrap_or(i128::MAX);
             let is_same = |main: &UtcInstant| main.nanos_since(*time).abs() < limit;
-            let Some((_, main)) = pascals.iter_mut().find(|(main, _)| is_same(main)) else {
+            let Some((time, main)) = pascals.iter().find(|(main, _)| is_same(main)) else {
                 return true;
             };
             let Some(value) = hpa(main, PressureUnit::Pa) else {
@@ -192,12 +245,14 @@ fn use_one_pressure(found: &mut BTreeMap<&str, Vec<(UtcInstant, Measured)>>) {
             };
             let other = hpa(other, PressureUnit::MmHg);
             if other.is_some_and(|other| (value - other).abs() > PRESSURE_TOLERANCE_HPA) {
-                *main = measured(main.value(), Quality::Suspect);
+                let reasons = suspicions.entry(*time).or_default();
+                reasons.insert(Suspicion::Disagreement);
             }
             false
         });
     }
     found.insert(PASCAL, pascals);
+    suspicions
 }
 
 /// Whether both rows of samples have values for the same time.
@@ -209,30 +264,6 @@ fn is_overlapping(one: &[(UtcInstant, Measured)], other: &[(UtcInstant, Measured
     span(one)
         .zip(span(other))
         .is_some_and(|((start, end), (from, to))| start <= to && from <= end)
-}
-
-/// Marks values that have not changed for a long time. Takes them in the order of time.
-fn mark_stuck(samples: &mut [(UtcInstant, Measured)]) {
-    // Beginning of the row of equal values, its last member and the value.
-    let mut row: Option<(UtcInstant, UtcInstant, f64)> = None;
-    for (time, one) in samples {
-        row = one.value().map(|value| match row {
-            Some((start, last, same))
-                if same == value && is_within(last, *time, STUCK_MAX_PAUSE) =>
-            {
-                (start, *time, same)
-            }
-            _ => (*time, *time, value),
-        });
-        let is_stuck = row.is_some_and(|(start, ..)| time.nanos_since(start) >= STUCK_AFTER_NS);
-        if is_stuck && one.quality() == Quality::Ok {
-            *one = measured(one.value(), Quality::Suspect);
-        }
-    }
-}
-
-fn is_within(from: UtcInstant, to: UtcInstant, limit: Duration) -> bool {
-    to.nanos_since(from) <= i128::try_from(limit.as_nanos()).unwrap_or(i128::MAX)
 }
 
 /// The window of the given length that ends at a time.

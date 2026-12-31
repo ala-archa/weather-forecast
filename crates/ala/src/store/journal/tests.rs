@@ -83,7 +83,7 @@ impl Journal {
     fn put_on(&mut self, observations: &[Observation], is_disk_full: bool) -> Vec<Recorded> {
         let last = observations.last().unwrap().observed_at.unwrap_or(at(0));
         let read_at = read_at(last.shifted(1).unwrap());
-        self.record_with(observations, &read_at, None, is_disk_full)
+        self.record_with(observations, &[], &read_at, None, is_disk_full)
             .unwrap()
     }
 }
@@ -141,7 +141,7 @@ fn repeated_reading_adds_nothing() {
     let root = Root::new("repeat");
     let mut journal = root.open();
     // The clock is good since then.
-    journal.record(&[], &read_at(at(0)), None).unwrap();
+    journal.record(&[], &[], &read_at(at(0)), None).unwrap();
     // The window of 15 minutes moves by one minute, as when a sensor is polled.
     for minute in 0..30 {
         let window = minutes(minute..minute + 15);
@@ -157,7 +157,7 @@ fn repeated_reading_adds_nothing() {
         ..read_at(at(7200))
     };
     let later = [temperature(at(60), 1.0)];
-    let recorded = journal.record(&later, &changed, None).unwrap();
+    let recorded = journal.record(&later, &[], &changed, None).unwrap();
     assert_eq!(recorded, [Recorded::Repeated]);
 
     let samples = read_all(&mut journal);
@@ -204,9 +204,9 @@ fn observation_without_a_time_gets_no_number() {
         shown: None,
         ..read_at(at(0))
     };
-    let recorded = journal.record(&unknown, &unreadable, None).unwrap();
+    let recorded = journal.record(&unknown, &[], &unreadable, None).unwrap();
     assert_eq!(recorded, [Recorded::LocalOnly]);
-    let recorded = journal.record(&unknown, &unreadable, None).unwrap();
+    let recorded = journal.record(&unknown, &[], &unreadable, None).unwrap();
     assert_eq!(recorded, [Recorded::Repeated]);
     // Equal values without a time may be different measurements.
     unknown[0].observed_at = None;
@@ -421,7 +421,7 @@ fn free_space_of_the_disk_is_checked() {
     let root = Root::new("space");
     let (mut journal, _) = Journal::open(&root.0, u64::MAX).unwrap();
     let events = minutes(0..ALWAYS_KEPT + 1);
-    journal.record(&events, &read_at(at(0)), None).unwrap();
+    journal.record(&events, &[], &read_at(at(0)), None).unwrap();
     assert_eq!(journal.losses().unwrap().len(), 1);
 }
 
@@ -579,7 +579,7 @@ fn failed_write_leaves_no_trace() {
         clock: ClockState::Changed,
         ..read_at(at(0))
     };
-    let refused = journal.record(&minutes(3..3000), &changed, None);
+    let refused = journal.record(&minutes(3..3000), &[], &changed, None);
     assert_eq!(journal.period(), period);
     assert!(
         matches!(refused, Err(JournalError::Database(_))),
@@ -626,7 +626,7 @@ fn restart_of_the_machine_differs_from_a_new_journal() {
     let measured = |shown: i64| [temperature(at(shown), shown as f64)];
     let record = |journal: &mut Journal, count: usize, read_at: ReadAt, shown: i64| {
         let recorded = journal
-            .record(&measured(shown)[..count], &read_at, None)
+            .record(&measured(shown)[..count], &[], &read_at, None)
             .unwrap();
         assert_eq!(recorded.len(), count);
     };
@@ -721,7 +721,7 @@ fn wrong_clock_does_not_hide_other_faults() {
         measured: Measured::new(value, qc).unwrap(),
         ..temperature(at(0), 0.0)
     });
-    journal.record(&observations, &changed, None).unwrap();
+    journal.record(&observations, &[], &changed, None).unwrap();
     let written: Vec<_> = read_all(&mut journal).iter().map(|one| one.qc).collect();
     assert_eq!(written, faults.map(|(.., expected)| expected));
 }
@@ -747,6 +747,8 @@ fn journal_without_periods_is_continued() {
         [Recorded::Repeated, Recorded::New(2)]
     );
     assert_eq!(journal.periods().unwrap()[0].events, Some((2, 2)));
+    let (source, key) = (name("hut"), name("bsbmp_temp_celsius"));
+    assert!(journal.findings(&source, &key).unwrap().is_empty());
 }
 
 #[test]
@@ -765,7 +767,7 @@ fn measurement_is_judged_by_the_clock_of_its_own_time() {
             .iter()
             .map(|&time| temperature(at(time), since_boot as f64))
             .collect();
-        journal.record(&observations, &read_at, None).unwrap();
+        journal.record(&observations, &[], &read_at, None).unwrap();
         let mut samples = read_all(&mut journal);
         let new = samples.split_off(samples.len() - measured.len());
         let is_good = |sample: &Sample| match sample.qc {
@@ -833,14 +835,14 @@ fn clock_is_followed_through_a_restart_of_the_program() {
             since_boot: Duration::from_secs(100),
             ..read_at(at(0))
         };
-        journal.record(&[], &first, None).unwrap();
+        journal.record(&[], &[], &first, None).unwrap();
         drop(journal);
         let mut journal = root.open();
         let second = ReadAt {
             since_boot: Duration::from_secs(760),
             ..read_at(at(shown))
         };
-        journal.record(&minutes(5..6), &second, None).unwrap();
+        journal.record(&minutes(5..6), &[], &second, None).unwrap();
         let qc = read_all(&mut journal)[0].qc;
         assert_eq!(qc == Quality::Ok, is_covered, "{shown}: {qc}");
     }
@@ -857,9 +859,9 @@ fn event_belongs_to_the_period_of_its_reading() {
         ..read_at(at(0))
     };
     journal
-        .record(&minutes(0..1), &read_at(at(0)), None)
+        .record(&minutes(0..1), &[], &read_at(at(0)), None)
         .unwrap();
-    journal.record(&minutes(1..2), &second, None).unwrap();
+    journal.record(&minutes(1..2), &[], &second, None).unwrap();
     for (table, expected) in [("events", (1, 60_000)), ("local_only", (2, 61_500))] {
         let query = format!("SELECT period, since_boot_ms FROM {table}");
         let found: (i64, i64) = journal
@@ -874,7 +876,7 @@ fn event_belongs_to_the_period_of_its_reading() {
 fn number_of_periods_is_limited() {
     let root = Root::new("many-periods");
     let mut journal = root.open();
-    journal.record(&[], &read_at(at(0)), None).unwrap();
+    journal.record(&[], &[], &read_at(at(0)), None).unwrap();
     journal
         .database
         .execute("UPDATE periods SET id = ?1", [PERIODS_KEPT])
@@ -888,7 +890,7 @@ fn number_of_periods_is_limited() {
         .unwrap();
     drop(journal);
     let mut journal = root.open();
-    journal.record(&[], &read_at(at(0)), None).unwrap();
+    journal.record(&[], &[], &read_at(at(0)), None).unwrap();
     let ids: i64 = journal
         .database
         .query_row("SELECT min(id) FROM periods", [], |row| row.get(0))
@@ -906,7 +908,9 @@ fn skipped_time_is_asked_from_the_latest_hole() {
         to: at(to).second(),
     };
     let mut ask = |asked: Asked| {
-        journal.record(&[], &read_at(at(0)), Some(asked)).unwrap();
+        journal
+            .record(&[], &[], &read_at(at(0)), Some(asked))
+            .unwrap();
         journal.skipped(900).unwrap()
     };
     let now = |time: i64| Asked::Present {
@@ -950,7 +954,7 @@ fn clock_that_was_ahead_hides_no_hole() {
             history_s: HISTORY,
         };
         journal
-            .record(&[], &read_at(at(time)), Some(asked))
+            .record(&[], &[], &read_at(at(time)), Some(asked))
             .unwrap();
         let hole = journal.skipped(u32::MAX).unwrap()?;
         let since = |time: UtcSecond| time.unix() - at(0).second().unix();
@@ -972,8 +976,120 @@ fn clock_that_was_ahead_hides_no_hole() {
             history_s: HISTORY,
         };
         journal
-            .record(&[], &read_at(at(time)), Some(asked))
+            .record(&[], &[], &read_at(at(time)), Some(asked))
             .unwrap();
         assert_eq!(journal.skipped(900).unwrap(), None);
+    }
+}
+
+#[test]
+fn reason_found_later_does_not_change_the_event() {
+    use Suspicion::{Collision, Jump};
+    let root = Root::new("findings");
+    let mut journal = root.open();
+    let first = minutes(0..1);
+    journal.record(&first, &[], &read_at(at(0)), None).unwrap();
+    let (epoch, page) = (journal.epoch().clone(), journal.page(None, 0).unwrap());
+
+    let finding = |observed_at, reason| Finding {
+        source: name("hut"),
+        key: name("bsbmp_temp_celsius"),
+        observed_at,
+        reason,
+    };
+    let time = first[0].observed_at.unwrap();
+    for (seconds, reasons) in [(60, &[Collision][..]), (120, &[Collision, Jump])] {
+        let findings: Vec<_> = reasons.iter().map(|one| finding(time, *one)).collect();
+        let recorded = journal.record(&first, &findings, &read_at(at(seconds)), None);
+        assert_eq!(recorded.unwrap(), [Recorded::Repeated]);
+    }
+    drop(journal);
+
+    let mut journal = root.open();
+    // The page has the same number, value and quality, the reasons are only here.
+    assert_eq!(*journal.epoch(), epoch);
+    assert_eq!(journal.page(None, 0).unwrap(), page);
+    let (source, key) = (name("hut"), name("bsbmp_temp_celsius"));
+    let expected = [
+        (finding(time, Collision), Some(at(60))),
+        (finding(time, Jump), Some(at(120))),
+    ];
+    assert_eq!(journal.findings(&source, &key).unwrap(), expected);
+    journal.clean(at(0), 1).unwrap();
+    assert_eq!(journal.findings(&source, &key).unwrap(), expected);
+    // The reasons live as long as the event.
+    journal.clean(at(2 * SECONDS_PER_DAY), 1).unwrap();
+    assert_eq!(journal.findings(&source, &key).unwrap(), expected);
+    let last = journal.page(None, 0).unwrap().next_after;
+    journal.confirm(&epoch, last).unwrap();
+    journal.clean_with(at(2 * SECONDS_PER_DAY), 1, 0).unwrap();
+    assert!(journal.findings(&source, &key).unwrap().is_empty());
+}
+
+#[test]
+fn known_reason_applies_to_a_later_event() {
+    let root = Root::new("known-reason");
+    let mut journal = root.open();
+    let observations = minutes(0..2);
+    let finding = Finding {
+        source: name("hut"),
+        key: name("bsbmp_temp_celsius"),
+        observed_at: observations[1].observed_at.unwrap(),
+        reason: Suspicion::Jump,
+    };
+    let findings = [finding.clone()];
+    // A clock that is not trusted cannot tell when the reason was found.
+    let mut behind = read_at(at(60));
+    behind.clock = ClockState::Behind;
+    journal.record(&[], &findings, &behind, None).unwrap();
+    let (source, key) = (&finding.source, &finding.key);
+    let kept = [(finding.clone(), None)];
+    assert_eq!(journal.findings(source, key).unwrap(), kept);
+
+    let root = Root::new("known-reason-good");
+    let mut journal = root.open();
+    journal
+        .record(&[], &findings, &read_at(at(0)), None)
+        .unwrap();
+    journal.put(&observations);
+    let qualities = journal.page(None, 0).unwrap().samples;
+    let qualities: Vec<_> = qualities.iter().map(|one| one.qc).collect();
+    assert_eq!(qualities, [Quality::Ok, Quality::Suspect]);
+}
+
+#[test]
+fn trust_is_told_without_recording_the_reading() {
+    let root = Root::new("trust-before");
+    let mut journal = root.open();
+    journal.record(&[], &[], &read_at(at(0)), None).unwrap();
+    let periods = journal.periods().unwrap();
+    let trust = journal.trust(&read_at(at(60))).unwrap();
+    assert!(trust.covers(at(0)) && trust.covers(at(60)));
+    assert!(!trust.covers(at(61)) && !trust.covers(at(-1)));
+    assert_eq!(journal.periods().unwrap(), periods);
+}
+
+#[test]
+fn journals_of_all_versions_are_continued() {
+    let schemas = [SCHEMA, SCHEMA_PERIODS, SCHEMA_WINDOWS, SCHEMA_FINDINGS];
+    assert_eq!(schemas.len() as i64, DATABASE_VERSION);
+    for version in 1..=schemas.len() {
+        let root = Root::new(&format!("upgrade-{version}"));
+        fs::create_dir(root.0.join(DIRECTORY)).unwrap();
+        let old = Connection::open(root.0.join(DIRECTORY).join(DATABASE)).unwrap();
+        for schema in &schemas[..version] {
+            old.execute_batch(schema).unwrap();
+        }
+        old.execute("INSERT INTO journal VALUES (1, 'old', 0, 0)", [])
+            .unwrap();
+        old.pragma_update(None, "user_version", version as i64)
+            .unwrap();
+        drop(old);
+        let mut journal = root.open();
+        assert_eq!(*journal.epoch(), name("old"), "{version}");
+        assert_eq!(journal.put(&minutes(0..1)), [Recorded::New(1)]);
+        assert_eq!(journal.skipped(900).unwrap(), None);
+        let (source, key) = (name("hut"), name("bsbmp_temp_celsius"));
+        assert!(journal.findings(&source, &key).unwrap().is_empty());
     }
 }
