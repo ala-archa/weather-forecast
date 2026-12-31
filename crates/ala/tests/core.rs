@@ -799,6 +799,35 @@ fn phase_on_a_slope_changes_at_the_snow_line() {
 // Wind.
 
 #[test]
+fn wind_turns_through_north_and_calm_as_a_vector() {
+    let at = |below: WindVector, above: WindVector| {
+        let bottom = Surface {
+            wind: Some(below),
+            ..surface(0.0)
+        };
+        let top = windy(3410.0, above.u(), above.v());
+        let column = Column::new(&bottom, &[top]).unwrap();
+        column.local(3200.0, None).wind.unwrap().value
+    };
+    // From 350 and 10 degrees: the middle is the north, not the south.
+    let north = at(vector(1.0, -5.0), vector(-1.0, -5.0));
+    assert_eq!(north.direction().unwrap().degrees(), 0.0);
+    assert_eq!(north.speed().ms(), 5.0);
+    // Opposite winds of 6 m/s leave a calm without a direction.
+    let calm = at(vector(0.0, 6.0), vector(0.0, -6.0));
+    assert_eq!((calm.speed().ms(), calm.direction()), (0.0, None));
+    // The gust and the chill know a calm from an absent wind.
+    let gust = Gust {
+        speed: ms(7.0),
+        kind: GustKind::Proxy,
+    };
+    let moved = gust.moved(ms(6.0), calm.speed()).unwrap();
+    assert_eq!(moved.speed.ms(), 1.0);
+    assert_eq!(published_gust(calm.speed(), &[moved]), Some(moved));
+    assert_eq!(chill(-10.0, calm.speed()), None);
+}
+
+#[test]
 fn gust_keeps_its_excess_over_the_wind() {
     let gust = Gust {
         speed: ms(12.0),
