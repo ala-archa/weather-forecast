@@ -26,7 +26,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Порчи кода для отрицательного контроля передаются тому же скрипту аргументом, формат описан в `tools/breakages.py`. Непойманная порча даёт ошибку.
 - Синхронизируется только то, что видит git. Файлы из `target/` и `var/` на сервер не попадают.
 - Правки во время прогона безопасны: следующая команда `rb` в той же копии ждёт, пока он закончится. Но файл, изменённый до конца прошлой сборки, cargo может счесть собранным: перед следующим запуском сделать ему `touch`. Отдельный git worktree получает на сервере свою копию и кеш сборки.
-- Полные прогоны и порчи запускать через очередь: `sh tools/turn.sh shared rb sh tools/check-all.sh …`, она общая для всех worktree и пускает по две задачи сразу. Замеры скорости — `sh tools/turn.sh alone …`, рядом с ними ничего не идёт. Clippy и отдельные тесты — без очереди. Если тесты начнут падать по таймауту, вернуться к одной задаче. Остановленный прогон доживает на сервере и портит следующий, поэтому начатый не обрывать.
+- Полные прогоны и порчи запускать через очередь: `sh tools/turn.sh shared rb sh tools/check-all.sh …`, она общая для всех worktree и пускает по две задачи сразу. Замеры скорости — `sh tools/turn.sh alone …`, рядом с ними ничего не идёт. Clippy и отдельные тесты — `sh tools/turn.sh short rb …`, они ждут только замеров. Если тесты начнут падать по таймауту, вернуться к одной задаче. Остановленный прогон доживает на сервере и портит следующий, поэтому начатый не обрывать.
 - Новый worktree сервер заполняет копией сборки больше часа, поэтому для следующей задачи брать освободившийся, а не создавать новый.
 - Порча с итогом `RAN OUT OF TIME` не засчитана: повторить её отдельно, когда сервер свободен.
 - Образ описан в `tools/rb.Dockerfile`. Новая системная программа или библиотека добавляется туда.
@@ -83,6 +83,12 @@ cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml
 cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
 # Обучить поправку температуры по журналу и сохранить её в реестр: состав прогноза, первая отсечка, конец обучения. На прогноз не влияет. Сервер остановить
 cargo run --release -p valley -- train config/project.yaml config/valley.yaml <состав> <from> <until>
+# Калибровка осадков для выходов: записать испытание до его начала, а после конца посчитать. В работу ничего не включает. Сервер остановить
+cargo run --release -p valley -- rain-trial config/project.yaml config/valley.yaml config/window-eval.yaml register <имя> <D> <часов> <первый вечер> <последний> <первый вечер проверки> <последний> <новый файл>
+cargo run --release -p valley -- rain-trial config/project.yaml config/valley.yaml config/window-eval.yaml run <файл> <новый каталог>
+# Архив узла для установки (edge — aarch64-unknown-linux-gnu, valley — x86_64-unknown-linux-gnu), инструкция в deploy/README.md. Вторая команда проверяет сборку, установку, откат и смену CA
+rb sh tools/package.sh edge aarch64-unknown-linux-gnu "$(git describe --always --dirty)" <новый каталог>
+sh tools/turn.sh shared rb sh tools/release-check.sh target/checks/<новый каталог>
 # Показать выбранную модель, вернуть предыдущую, выбрать по SHA-256 или сравнить с её простым контролем на данных после обучения
 cargo run --release -p valley -- model config/project.yaml config/valley.yaml show|back|choose <sha256>|judge <sha256> <until>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
