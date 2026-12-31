@@ -202,6 +202,7 @@ pub struct Ask {
 pub struct Answer {
     pub body: Bytes,
     /// Size of the whole object, when the server tells it.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub object_bytes: Option<u64>,
     /// Strong ETag, the same bytes always have the same one.
     pub version: Option<String>,
@@ -248,6 +249,20 @@ impl Downloader {
             .with_no_client_auth();
         let transport = Transport::Tls(TlsConnector::from(Arc::new(tls)));
         Ok(Self::over(transport, traffic, all_bps, nwp_bps, now))
+    }
+
+    /// For the emulators of the tests, without encryption and with short pauses.
+    #[cfg(test)]
+    pub fn plain(
+        traffic: Traffic,
+        bps: u32,
+        now: impl Fn() -> Option<UtcInstant> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            pauses: [Duration::from_millis(20); 3],
+            timeout: Duration::from_millis(500),
+            ..Self::over(Transport::Plain, traffic, bps, bps, now)
+        }
     }
 
     fn over(

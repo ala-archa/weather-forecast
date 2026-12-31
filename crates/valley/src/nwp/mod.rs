@@ -1,13 +1,17 @@
 //! Files of numerical models: where a field lies in them and what it holds.
 //!
-//! Works on bytes that are already here, the sizes of an index and of a message are limited by
+//! Decoding works on bytes that are already here, the sizes of an index and of a message are limited by
 //! whoever receives them.
 
+mod gfs;
 mod grib;
 mod index;
+mod load;
 
+pub use self::gfs::{HOST, LAST_LEAD_H, SOURCE};
 #[cfg(test)]
 pub use self::grib::read_message;
+pub use self::load::{Loader, Now, Report};
 
 #[cfg(test)]
 mod tests;

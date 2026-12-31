@@ -221,6 +221,25 @@ impl Catalog {
         if closed < Some(limit) {
             return Err(CatalogError::CutoffOpen(cutoff));
         }
+        self.last_revisions(source, (first_run, last_run), limit)
+    }
+
+    /// Fields of a run that are here by now, in their last revisions. Only for a loader
+    /// that has to know what is left to load: the next moment the answer is another one.
+    pub fn loaded(
+        &self,
+        source: &SourceId,
+        run: UtcSecond,
+    ) -> Result<Vec<Available>, CatalogError> {
+        self.last_revisions(source, (run, run), i64::MAX)
+    }
+
+    fn last_revisions(
+        &self,
+        source: &SourceId,
+        (first_run, last_run): (UtcSecond, UtcSecond),
+        limit: i64,
+    ) -> Result<Vec<Available>, CatalogError> {
         let mut query = self.database.prepare(
             "SELECT * FROM fields
              WHERE source = ?1 AND run_s BETWEEN ?2 AND ?3 AND available_s <= ?4

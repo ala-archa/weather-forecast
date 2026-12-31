@@ -1,0 +1,123 @@
+//! Loads one run of a model by hand, while the server is stopped.
+
+use std::error::Error;
+use std::ffi::OsStr;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use tokio::runtime;
+use url::Url;
+
+use ala::config::{ConfigError, Loaded, ValleySettings};
+use ala::domain::{Origin, UtcSecond};
+use ala::node::{Node, SharedClock};
+use ala::store::{Catalog, Limits, SnapshotStore, Traffic};
+use ala::wire::Moment;
+
+use crate::download::Downloader;
+use crate::nwp::{HOST, LAST_LEAD_H, Loader, Now, Report, SOURCE};
+
+/// Kept for indexes and repeated requests, less when the whole budget is small.
+const SERVICE_BYTES: u64 = 2_500_000_000;
+const BITS_PER_MBIT: u32 = 1_000_000;
+/// A broken file repeats the same words for all its fields.
+const SHOWN_FAILURES: usize = 20;
+
+pub fn fetch(
+    config: Result<Loaded<ValleySettings>, ConfigError>,
+    source: &OsStr,
+    run: &OsStr,
+) -> ExitCode {
+    let loaded = config
+        .map_err(Into::into)
+        .and_then(|config| load(&config, source, run));
+    match loaded {
+        Ok(report) => {
+            tell(&report);
+            if report.is_complete() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("valley: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn load(
+    config: &Loaded<ValleySettings>,
+    source: &OsStr,
+    run: &OsStr,
+) -> Result<Report, Box<dyn Error>> {
+    if source != SOURCE {
+        return Err(format!("only the source {SOURCE} is known yet").into());
+    }
+    let run: UtcSecond = run
+        .to_str()
+        .ok_or("the start of the run is not a time")?
+        .parse()?;
+    let mode = config.node.mode;
+    if !mode.accepts(Origin::Live) {
+        return Err(format!("{mode} mode does not accept real data").into());
+    }
+    let mut node = Node::start("valley", config)?;
+    let clock = SharedClock::open(config)?;
+    let now: Now = Arc::new(move || match clock.moment() {
+        Ok(Moment::Trusted(now)) => Some(now),
+        _ => None,
+    });
+    let network = &config.node.network;
+    let limits = Limits {
+        all: network.quota_bytes_24h,
+        nwp: network.nwp_bytes_24h,
+        service: SERVICE_BYTES.min(network.nwp_bytes_24h / 4),
+    };
+    let root = &config.node.root;
+    let traffic = Traffic::open(root, limits, node.now()?)?;
+    let shared = Arc::clone(&now);
+    let downloader = Downloader::new(
+        traffic,
+        network.all_mbit_s.saturating_mul(BITS_PER_MBIT),
+        network.nwp_mbit_s.saturating_mul(BITS_PER_MBIT),
+        move || shared(),
+    )?;
+    let loader = Arc::new(Loader::new(
+        downloader,
+        Url::parse(HOST)?,
+        LAST_LEAD_H,
+        SOURCE.parse()?,
+        SnapshotStore::open(root, mode)?,
+        Catalog::open(root, mode)?,
+        now,
+    ));
+    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
+    let report = runtime.block_on(loader.load(run))?;
+    match loader.spent() {
+        Ok(spent) => println!("{spent} bytes of the models in the last 24 hours"),
+        Err(error) => eprintln!("valley: traffic is not known: {error}"),
+    }
+    Ok(report)
+}
+
+fn tell(report: &Report) {
+    println!(
+        "{} new fields, {} known before, {} received ones rejected",
+        report.new, report.known, report.rejected
+    );
+    for one in report.failures.iter().take(SHOWN_FAILURES) {
+        eprintln!("+{} h {}: {}", one.lead_h, one.field, one.reason);
+    }
+    let hidden = report.failures.len().saturating_sub(SHOWN_FAILURES);
+    if hidden > 0 {
+        eprintln!("and {hidden} more failures");
+    }
+    if let Some(lead_h) = report.unpublished_from {
+        eprintln!("nothing is published from +{lead_h} h on yet");
+    }
+    if let Some(error) = &report.stopped {
+        eprintln!("stopped: {error}");
+    }
+}

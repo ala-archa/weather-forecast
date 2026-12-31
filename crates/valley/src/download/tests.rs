@@ -43,10 +43,7 @@ fn now() -> Option<UtcInstant> {
 
 fn downloader(dir: &Dir) -> Downloader {
     let traffic = Traffic::open(&dir.0, LIMITS, now().unwrap()).unwrap();
-    let mut downloader = Downloader::over(Transport::Plain, traffic, FAST, FAST, now);
-    downloader.pauses = [Duration::from_millis(20); 3];
-    downloader.timeout = Duration::from_millis(500);
-    downloader
+    Downloader::plain(traffic, FAST, now)
 }
 
 fn provider() -> Provider {

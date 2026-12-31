@@ -1,13 +1,18 @@
 //! Indexes that NOAA and ECMWF publish next to their files.
 
+// Only tests read them until there is a source of this kind.
+#[cfg_attr(not(test), expect(dead_code))]
+mod ecmwf;
+
 use std::fmt::Debug;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, de};
 use thiserror::Error;
 
 use ala::domain::UtcSecond;
 
+#[cfg(test)]
+pub use self::ecmwf::EcmwfKey;
 use super::Statistic;
 
 #[derive(Debug, Error)]
@@ -20,7 +25,7 @@ pub enum IndexError {
     Line { line: usize, reason: String },
     #[error("no field {0}")]
     Missing(String),
-    #[error("more than one field {0}")]
+    #[error("different fields {0}")]
     Ambiguous(String),
 }
 
@@ -49,13 +54,19 @@ pub struct Index<K> {
 }
 
 impl<K: PartialEq + Debug> Index<K> {
-    /// Finds the only field with exactly this key.
+    /// Finds the field with exactly this key.
+    ///
+    /// NOAA writes the sum from the start of a run twice while its six hours last. Both
+    /// messages are the same, so repeats of one length are not a contradiction.
     pub fn find(&self, key: &K) -> Result<ByteRange, IndexError> {
         let mut found = self.records.iter().filter(|(one, _)| one == key);
-        match (found.next(), found.next()) {
-            (Some((_, range)), None) => Ok(*range),
-            (None, _) => Err(IndexError::Missing(format!("{key:?}"))),
-            (Some(_), Some(_)) => Err(IndexError::Ambiguous(format!("{key:?}"))),
+        let Some((_, range)) = found.next() else {
+            return Err(IndexError::Missing(format!("{key:?}")));
+        };
+        if found.all(|(_, other)| other.length == range.length) {
+            Ok(*range)
+        } else {
+            Err(IndexError::Ambiguous(format!("{key:?}")))
         }
     }
 }
@@ -81,8 +92,9 @@ pub struct NoaaKey {
 }
 
 impl Index<NoaaKey> {
-    /// Reads a whole `.idx`. A field that is described in an unknown way cannot be found.
-    pub fn noaa(bytes: &[u8], file_bytes: u64) -> Result<Self, IndexError> {
+    /// Reads a whole `.idx`. A field that is described in an unknown way cannot be found,
+    /// just as those of the last message while the size of the file is not known.
+    pub fn noaa(bytes: &[u8], file_bytes: Option<u64>) -> Result<Self, IndexError> {
         let mut messages: Vec<(u64, Vec<NoaaKey>)> = Vec::new();
         for (line, text) in lines(bytes)? {
             let fail = |reason: &str| IndexError::Line {
@@ -129,13 +141,18 @@ impl Index<NoaaKey> {
         let mut records = Vec::new();
         let ends: Vec<u64> = messages.iter().skip(1).map(|(offset, _)| *offset).collect();
         for (position, (offset, keys)) in messages.into_iter().enumerate() {
-            let end = ends.get(position).copied().unwrap_or(file_bytes);
-            let range = ByteRange::new(offset, end.saturating_sub(offset), file_bytes).map_err(
-                |reason| IndexError::Line {
-                    line: position + 1,
-                    reason,
-                },
-            )?;
+            let Some(end) = ends.get(position).copied().or(file_bytes) else {
+                break;
+            };
+            let range = ByteRange::new(
+                offset,
+                end.saturating_sub(offset),
+                file_bytes.unwrap_or(end),
+            )
+            .map_err(|reason| IndexError::Line {
+                line: position + 1,
+                reason,
+            })?;
             records.extend(keys.into_iter().map(|key| (key, range)));
         }
         Ok(Self { records })
@@ -180,96 +197,6 @@ fn noaa_member(text: &str) -> Option<Option<u8>> {
         "" => Some(None),
         "ENS=low-res ctl" => Some(Some(0)),
         _ => decimal(text.strip_prefix("ENS=+")?).map(Some),
-    }
-}
-
-/// Names are those of the index.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EcmwfKey {
-    pub run: UtcSecond,
-    pub step_h: u32,
-    /// `od` for IFS, `ai` for AIFS.
-    pub class: String,
-    pub stream: String,
-    /// `fc`, `cf` or `pf`.
-    pub kind: String,
-    pub parameter: String,
-    /// `sfc` for the surface, `pl` for a level of pressure in hPa.
-    pub level_type: String,
-    pub level: Option<u32>,
-    pub member: Option<u8>,
-}
-
-/// Numbers of the index are written as text, but that is not promised.
-#[derive(Deserialize)]
-struct EcmwfLine {
-    date: Text,
-    time: Text,
-    step: Text,
-    class: String,
-    stream: String,
-    #[serde(rename = "type")]
-    kind: String,
-    param: String,
-    levtype: String,
-    levelist: Option<Text>,
-    number: Option<Text>,
-    #[serde(rename = "_offset")]
-    offset: u64,
-    #[serde(rename = "_length")]
-    length: u64,
-}
-
-struct Text(String);
-
-impl<'de> Deserialize<'de> for Text {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match serde_json::Value::deserialize(deserializer)? {
-            serde_json::Value::String(text) => Ok(Self(text)),
-            serde_json::Value::Number(number) => Ok(Self(number.to_string())),
-            _ => Err(de::Error::custom("neither text nor a number")),
-        }
-    }
-}
-
-impl Index<EcmwfKey> {
-    /// Reads a whole `.index`.
-    pub fn ecmwf(bytes: &[u8], file_bytes: u64) -> Result<Self, IndexError> {
-        let mut records = Vec::new();
-        for (line, text) in lines(bytes)? {
-            let record = ecmwf_record(text, file_bytes)
-                .map_err(|reason| IndexError::Line { line, reason })?;
-            records.push(record);
-        }
-        Ok(Self { records })
-    }
-}
-
-fn ecmwf_record(text: &str, file_bytes: u64) -> Result<(EcmwfKey, ByteRange), String> {
-    let line: EcmwfLine = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    // 0000, 600 and 1200 are hours with minutes.
-    let hour = line.time.0.strip_suffix("00").unwrap_or(&line.time.0);
-    let run = start(&line.date.0, &format!("{hour:0>2}")).ok_or("the run is not a time")?;
-    let key = EcmwfKey {
-        run,
-        step_h: decimal(&line.step.0).ok_or("the step is not in hours")?,
-        class: line.class,
-        stream: line.stream,
-        kind: line.kind,
-        parameter: line.param,
-        level_type: line.levtype,
-        level: whole(line.levelist).ok_or("the level is not a number")?,
-        member: whole(line.number).ok_or("the member is not a number")?,
-    };
-    let range = ByteRange::new(line.offset, line.length, file_bytes)?;
-    Ok((key, range))
-}
-
-/// The outer option is empty when there is a text that is not a number.
-fn whole<T: FromStr>(text: Option<Text>) -> Option<Option<T>> {
-    match text {
-        Some(text) => decimal(&text.0).map(Some),
-        None => Some(None),
     }
 }
 

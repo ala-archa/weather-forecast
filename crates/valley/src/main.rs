@@ -2,12 +2,9 @@
 
 mod courier;
 mod demo_inputs;
-// Only tests download until the first source is connected.
-#[cfg_attr(not(test), expect(dead_code))]
 mod download;
+mod fetch;
 mod geodata;
-// Only tests read model files until there is a loader.
-#[cfg_attr(not(test), expect(dead_code))]
 mod nwp;
 mod pace;
 
@@ -22,7 +19,7 @@ use ala::config::{
     ConfigError, EvalMode, Loaded, ValleySettings, load_temp_eval, load_valley, load_valley_in_lab,
 };
 use ala::node::{Node, log};
-use ala::store::{Archive, Installed, Ledger, ReleaseStore, SnapshotStore};
+use ala::store::{Archive, Catalog, Installed, Ledger, ReleaseStore, SnapshotStore};
 use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
@@ -67,6 +64,11 @@ fn main() -> ExitCode {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             import(config, Path::new(release))
         }
+        [command, project, node, source, run] if command == "fetch" => fetch::fetch(
+            load_valley(Path::new(project), Path::new(node)),
+            source,
+            run,
+        ),
         [command, ..] if command == "run" || command == "import" => {
             eprintln!(
                 "valley: only the test stand is supported yet, use {} --lab",
@@ -78,6 +80,7 @@ fn main() -> ExitCode {
             eprintln!("Usage: valley --version");
             eprintln!("       valley check-config <project.yaml> <valley.yaml>");
             eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
+            eprintln!("       valley fetch <project.yaml> <valley.yaml> gfs025 <start of the run>");
             eprintln!(
                 "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
                  [--temp-eval <temp-eval.yaml>]"
@@ -165,8 +168,10 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
     }
     let open_archive = || Archive::open(&config.node.root, config.node.stream.clone());
     let archive = open_archive()?;
+    let catalog = Catalog::open(&config.node.root, config.node.mode)?;
     if let Some(cutoff) = store.last_cutoff()? {
         archive.close(cutoff)?;
+        catalog.close(cutoff)?;
     }
     courier::start(config, config.node.root.join(OUTBOX), open_archive()?)?;
     let mut inputs = config
@@ -177,6 +182,7 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
         if let Some(cutoff) = ledger.advance(now) {
             // Before the snapshot, so that nothing can come into a closed hour.
             archive.close(cutoff)?;
+            catalog.close(cutoff)?;
             let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
             store.save(&snapshot)?;
             let count = snapshot.inputs.len();

@@ -36,6 +36,7 @@ pub enum Statistic {
     Sum,
     Mean,
     Max,
+    Min,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +46,8 @@ pub enum Level {
     /// Metres above ground.
     AboveGroundM(u16),
     PressureHpa(u16),
+    /// The whole column as one layer.
+    Atmosphere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -55,16 +58,28 @@ pub struct SourceUnitError(String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceUnit {
     Kelvin,
+    Pascal,
+    Metre,
     MetrePerSecond,
+    KilogramPerKilogram,
     KilogramPerSquareMetre,
+    JoulePerKilogram,
+    WattPerSquareMetre,
+    Percent,
 }
 
 impl SourceUnit {
     fn code(self) -> &'static str {
         match self {
             Self::Kelvin => "K",
+            Self::Pascal => "Pa",
+            Self::Metre => "m",
             Self::MetrePerSecond => "m s**-1",
+            Self::KilogramPerKilogram => "kg kg**-1",
             Self::KilogramPerSquareMetre => "kg m**-2",
+            Self::JoulePerKilogram => "J kg**-1",
+            Self::WattPerSquareMetre => "W m**-2",
+            Self::Percent => "%",
         }
     }
 }
@@ -81,8 +96,14 @@ impl FromStr for SourceUnit {
     fn from_str(text: &str) -> Result<Self, SourceUnitError> {
         [
             Self::Kelvin,
+            Self::Pascal,
+            Self::Metre,
             Self::MetrePerSecond,
+            Self::KilogramPerKilogram,
             Self::KilogramPerSquareMetre,
+            Self::JoulePerKilogram,
+            Self::WattPerSquareMetre,
+            Self::Percent,
         ]
         .into_iter()
         .find(|unit| unit.code() == text)

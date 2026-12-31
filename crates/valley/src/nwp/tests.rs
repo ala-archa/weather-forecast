@@ -5,10 +5,11 @@ use std::fs;
 
 use serde::Deserialize;
 
-use ala::domain::{Sha256Digest, UtcSecond};
+use ala::domain::{Sha256Digest, SourceUnit, UtcSecond};
+use ala::geo::LonLat;
 
 use super::Statistic;
-use super::grib::{Field, GribError, Level, Parameter, Unit, read_message};
+use super::grib::{Area, Field, GribError, Level, Parameter, read_message};
 use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
 
 const FIXTURES: &str = concat!(
@@ -118,7 +119,7 @@ fn find(one: &Expected) -> ByteRange {
     let name = one.file.strip_suffix(".grib2").unwrap();
     let keys = &one.grib;
     if name.starts_with('g') {
-        let index = Index::noaa(&fixture(&format!("{name}.idx")), FILE_BYTES).unwrap();
+        let index = Index::noaa(&fixture(&format!("{name}.idx")), Some(FILE_BYTES)).unwrap();
         let window = period(Statistic::Sum, keys.start_step, keys.end_step);
         index.find(&NoaaKey {
             member: keys.perturbation_number,
@@ -166,8 +167,8 @@ fn real_messages_match_eccodes() {
         };
         assert_eq!(field.statistic, statistic, "{name}");
         let (parameter, unit, unit_name) = match keys.short_name.as_str() {
-            "tp" => ((0, 1, 8), Unit::KilogramPerSquareMetre, "kg m**-2"),
-            "t" => ((0, 0, 0), Unit::Kelvin, "K"),
+            "tp" => ((0, 1, 8), SourceUnit::KilogramPerSquareMetre, "kg m**-2"),
+            "t" => ((0, 0, 0), SourceUnit::Kelvin, "K"),
             other => panic!("{other}"),
         };
         let (discipline, category, number) = parameter;
@@ -234,7 +235,7 @@ fn longitudes_cross_the_antimeridian_and_greenwich() {
 
 #[test]
 fn needed_fields_of_gfs_are_in_its_index() {
-    let index = Index::noaa(&fixture("gfs072.idx"), FILE_BYTES).unwrap();
+    let index = Index::noaa(&fixture("gfs072.idx"), Some(FILE_BYTES)).unwrap();
     let now = period(Statistic::Instant, 72, 72);
     let window = |statistic| period(statistic, 66, 72);
     let mut ranges = Vec::new();
@@ -330,7 +331,7 @@ fn length_of_noaa_messages_comes_from_the_next_offset() {
                 2.2:100:d=2026122900:VGRD:2 mb:72 hour fcst:\n\
                 3:250:d=2026122900:XX:2 mb:something new:\n\
                 4:260:d=2026122900:TMP:3 mb:anl:ENS=+30\n";
-    let index = Index::noaa(text.as_bytes(), 300).unwrap();
+    let index = Index::noaa(text.as_bytes(), Some(300)).unwrap();
     let place = |parameter| {
         let range = index.find(&noaa_key(parameter, "2 mb", now)).unwrap();
         (range.offset, range.length)
@@ -347,13 +348,13 @@ fn length_of_noaa_messages_comes_from_the_next_offset() {
     assert_eq!((range.offset, range.length), (260, 40));
 
     // The file has to be longer than the offset of its last message.
-    assert!(Index::noaa(text.as_bytes(), 260).is_err());
+    assert!(Index::noaa(text.as_bytes(), Some(260)).is_err());
 }
 
 #[test]
 fn damaged_noaa_indexes_are_refused() {
     let good = "1:0:d=2026122900:TMP:2 mb:72 hour fcst:\n";
-    assert!(Index::noaa(good.as_bytes(), 10).is_ok());
+    assert!(Index::noaa(good.as_bytes(), Some(10)).is_ok());
     for second in [
         "",
         "2:5:d=2026122900:TMP:3 mb:72 hour fcst",
@@ -374,13 +375,58 @@ fn damaged_noaa_indexes_are_refused() {
         } else {
             format!("{good}{second}")
         };
-        assert!(Index::noaa(text.as_bytes(), 10).is_err(), "{second:?}");
+        assert!(
+            Index::noaa(text.as_bytes(), Some(10)).is_err(),
+            "{second:?}"
+        );
     }
-    assert!(Index::noaa(b"\xff\n", 10).is_err());
-    let twice = format!("{good}2:5:d=2026122900:TMP:2 mb:72 hour fcst:\n");
-    let index = Index::noaa(twice.as_bytes(), 10).unwrap();
+    assert!(Index::noaa(b"\xff\n", Some(10)).is_err());
+}
+
+#[test]
+fn repeated_fields_of_one_length_are_the_same() {
+    let twice = "1:0:d=2026122900:TMP:2 mb:72 hour fcst:\n\
+                 2:5:d=2026122900:TMP:2 mb:72 hour fcst:\n";
     let key = noaa_key("TMP", "2 mb", period(Statistic::Instant, 72, 72));
-    assert!(matches!(index.find(&key), Err(IndexError::Ambiguous(_))));
+    let find = |file_bytes| {
+        Index::noaa(twice.as_bytes(), file_bytes)
+            .unwrap()
+            .find(&key)
+    };
+    assert_eq!(find(Some(10)).unwrap().offset, 0);
+    assert!(matches!(find(Some(11)), Err(IndexError::Ambiguous(_))));
+}
+
+#[test]
+fn last_message_needs_the_size_of_the_file() {
+    let text = "1:0:d=2026122900:TMP:2 mb:72 hour fcst:\n\
+                2:5:d=2026122900:TMP:3 mb:72 hour fcst:\n";
+    let index = Index::noaa(text.as_bytes(), None).unwrap();
+    let key = |level| noaa_key("TMP", level, period(Statistic::Instant, 72, 72));
+    assert_eq!(index.find(&key("2 mb")).unwrap().length, 5);
+    assert!(matches!(
+        index.find(&key("3 mb")),
+        Err(IndexError::Missing(_))
+    ));
+}
+
+#[test]
+fn area_has_one_row_of_neighbours() {
+    let area = |lat, lon| Area { lat, lon };
+    // A quarter of a degree, the first longitude is 0 or 180.
+    for name in ["gfs072.grib2", "ifs072.grib2"] {
+        let grid = only_field(&fixture(name)).grid;
+        let nodes = grid.around(area((41, 44), (73, 76))).unwrap();
+        assert_eq!(nodes.len(), 15 * 15, "{name}");
+        assert!(nodes.is_sorted_by(|a, b| a.0 < b.0), "{name}");
+        let place = |one: &(u32, LonLat)| (one.1.lat, one.1.lon);
+        assert_eq!(place(&nodes[0]), (44.25, 72.75), "{name}");
+        assert_eq!(place(&nodes[224]), (40.75, 76.25), "{name}");
+        for (index, place) in nodes {
+            assert_eq!(grid.location(index as usize), Some(place), "{name}");
+        }
+        assert!(grid.around(area((41, 90), (73, 76))).is_none(), "{name}");
+    }
 }
 
 const ECMWF_LINE: &str = r#"{"date": "20261229", "time": "0600", "class": "od", "type": "pf", "stream": "enfo", "step": "72", "levelist": "600", "levtype": "pl", "number": "42", "param": "t", "_offset": 5, "_length": 10}"#;
@@ -515,7 +561,7 @@ fn one_message_with_two_fields() {
     let fields = message.read().unwrap();
     let numbers: Vec<_> = fields.iter().map(|field| field.parameter.number).collect();
     assert_eq!(numbers, [2, 3]);
-    assert_eq!(fields[0].unit, Unit::MetrePerSecond);
+    assert_eq!(fields[0].unit, SourceUnit::MetrePerSecond);
     assert_eq!(fields[0].value(0), Some(1.5 + 7.0 * 2.0));
     assert_eq!(fields[1].value(0), Some(1.5 + 9.0 * 2.0));
     assert_eq!(fields[0].grid, fields[1].grid);

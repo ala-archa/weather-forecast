@@ -14,7 +14,7 @@ use grib::def::grib2::{
 use grib::{Grib2SubmessageDecoder, MissingValue, TryFromSlice};
 use thiserror::Error;
 
-use ala::domain::{TimeError, UtcSecond};
+use ala::domain::{SourceUnit, TimeError, UtcSecond};
 use ala::geo::LonLat;
 
 use super::Statistic;
@@ -26,6 +26,7 @@ const MAX_VALUES: usize = 8 << 20;
 /// Coordinates are whole millionths of a degree.
 const DEGREE: i64 = 1_000_000;
 const CIRCLE: i64 = 360 * DEGREE;
+pub const NCEP: u16 = 7;
 
 #[derive(Debug, Error)]
 pub enum GribError {
@@ -56,38 +57,27 @@ pub struct Parameter {
     pub number: u8,
 }
 
-/// Unit of the values as they were sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unit {
-    Kelvin,
-    Pascal,
-    Metre,
-    MetrePerSecond,
-    KilogramPerKilogram,
-    KilogramPerSquareMetre,
-    JoulePerKilogram,
-    Percent,
-}
-
 impl Parameter {
-    /// Units of the parameters that are the same for all centres.
-    fn unit(self) -> Option<Unit> {
+    /// Units of the parameters that our sources send.
+    fn unit(self, centre: u16) -> Option<SourceUnit> {
         let unit = match (self.discipline, self.category, self.number) {
             // Temperature and dew point.
-            (0, 0, 0 | 6) => Unit::Kelvin,
+            (0, 0, 0 | 6) => SourceUnit::Kelvin,
             // Specific humidity.
-            (0, 1, 0) => Unit::KilogramPerKilogram,
+            (0, 1, 0) => SourceUnit::KilogramPerKilogram,
             // Precipitation.
-            (0, 1, 8) => Unit::KilogramPerSquareMetre,
+            (0, 1, 8) => SourceUnit::KilogramPerSquareMetre,
             // Wind to the east, to the north and gust.
-            (0, 2, 2 | 3 | 22) => Unit::MetrePerSecond,
-            (0, 3, 0) => Unit::Pascal,
+            (0, 2, 2 | 3 | 22) => SourceUnit::MetrePerSecond,
+            (0, 3, 0) => SourceUnit::Pascal,
             // Geopotential height and visibility.
-            (0, 3, 5) | (0, 19, 0) => Unit::Metre,
+            (0, 3, 5) | (0, 19, 0) => SourceUnit::Metre,
             // Clouds.
-            (0, 6, 1) => Unit::Percent,
+            (0, 6, 1) => SourceUnit::Percent,
             // CAPE.
-            (0, 7, 6) => Unit::JoulePerKilogram,
+            (0, 7, 6) => SourceUnit::JoulePerKilogram,
+            // Its own number for the sunlight that comes down.
+            (0, 4, 192) if centre == NCEP => SourceUnit::WattPerSquareMetre,
             _ => return None,
         };
         Some(unit)
@@ -103,6 +93,30 @@ pub enum Level {
     Pressure(f64),
     /// Code of WMO table 4.5.
     Other(u8),
+}
+
+/// Part of the Earth in whole degrees, the borders included. It does not cross the
+/// meridian of 180 degrees.
+#[derive(Debug, Clone, Copy)]
+pub struct Area {
+    pub lat: (i32, i32),
+    pub lon: (i32, i32),
+}
+
+/// Rows or columns between two borders and the nearest one behind each of them.
+fn band(
+    count: u32,
+    step: i64,
+    (low, high): (i32, i32),
+    place: impl Fn(u32) -> i64,
+) -> Option<Vec<u32>> {
+    let (low, high) = (i64::from(low) * DEGREE, i64::from(high) * DEGREE);
+    let found: Vec<u32> = (0..count)
+        .filter(|one| (low - step..=high + step).contains(&place(*one)))
+        .collect();
+    let is_whole =
+        found.iter().any(|one| place(*one) < low) && found.iter().any(|one| place(*one) > high);
+    is_whole.then_some(found)
 }
 
 /// Regular grid, rows go from north to south and columns from west to east.
@@ -128,13 +142,34 @@ impl LatLonGrid {
         if row >= self.rows {
             return None;
         }
-        let lat = self.north - i64::from(row) * self.row_step;
-        let lon = self.west + i64::from(col) * self.col_step;
-        let lon = (lon + CIRCLE / 2).rem_euclid(CIRCLE) - CIRCLE / 2;
         Some(LonLat {
-            lon: lon as f64 / DEGREE as f64,
-            lat: lat as f64 / DEGREE as f64,
+            lon: self.lon(col) as f64 / DEGREE as f64,
+            lat: self.lat(row) as f64 / DEGREE as f64,
         })
+    }
+
+    fn lat(&self, row: u32) -> i64 {
+        self.north - i64::from(row) * self.row_step
+    }
+
+    fn lon(&self, col: u32) -> i64 {
+        let lon = self.west + i64::from(col) * self.col_step;
+        (lon + CIRCLE / 2).rem_euclid(CIRCLE) - CIRCLE / 2
+    }
+
+    /// Nodes of an area, its borders included, and one more row of neighbours on every
+    /// side. Nothing when the grid does not have all of them.
+    pub fn around(&self, area: Area) -> Option<Vec<(u32, LonLat)>> {
+        let rows = band(self.rows, self.row_step, area.lat, |row| self.lat(row))?;
+        let cols = band(self.cols, self.col_step, area.lon, |col| self.lon(col))?;
+        let mut nodes = Vec::new();
+        for row in &rows {
+            for col in &cols {
+                let index = row * self.cols + col;
+                nodes.push((index, self.location(usize::try_from(index).ok()?)?));
+            }
+        }
+        Some(nodes)
     }
 
     fn read(section: &Section3) -> Result<Self, GribError> {
@@ -200,7 +235,8 @@ pub struct Field {
     /// The control is 0, a deterministic model has none.
     pub member: Option<u8>,
     pub parameter: Parameter,
-    pub unit: Unit,
+    /// Of the values as they were sent.
+    pub unit: SourceUnit,
     pub level: Level,
     /// Other side of a layer.
     pub level_to: Option<Level>,
@@ -271,8 +307,11 @@ fn take_section<'a>(rest: &mut &'a [u8]) -> Result<(u8, &'a [u8]), GribError> {
         return Err(damaged);
     };
     let length = u32::from_be_bytes([*a, *b, *c, *d]);
-    // Every section has something after its header.
-    let length = usize::try_from(length).ok().filter(|length| *length > 5);
+    // Only the values may be empty, when all of them are the same.
+    let least = if *number == 7 { 5 } else { 6 };
+    let length = usize::try_from(length)
+        .ok()
+        .filter(|length| *length >= least);
     let Some((section, after)) = length.and_then(|length| rest.split_at_checked(length)) else {
         return Err(damaged);
     };
@@ -330,7 +369,7 @@ fn read_field(
         member: product.member,
         parameter,
         unit: parameter
-            .unit()
+            .unit(identification.centre_id.0)
             .ok_or(GribError::UnknownParameter(parameter))?,
         level,
         level_to: read_level(&product.levels.second_surface)?,

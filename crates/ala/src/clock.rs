@@ -1,6 +1,7 @@
 //! Sources of time and detection of clock changes.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -38,7 +39,7 @@ pub struct ClockReading {
     pub since_boot: Duration,
 }
 
-pub trait Clock: Send + Sync {
+pub trait Clock: fmt::Debug + Send + Sync {
     fn read(&self) -> Result<ClockReading, ClockError>;
 }
 
@@ -237,7 +238,7 @@ impl ClockGuard {
     }
 
     /// Current time, if the clock can still be trusted.
-    pub fn now(&mut self, clock: &impl Clock) -> Result<UtcInstant, ClockError> {
+    pub fn now(&mut self, clock: &(impl Clock + ?Sized)) -> Result<UtcInstant, ClockError> {
         let reading = clock.read()?;
         self.check(reading)?;
         Ok(reading.utc)
@@ -296,6 +297,7 @@ mod tests {
 
     #[test]
     fn a_millisecond_over_the_tolerance_is_a_jump() {
+        #[derive(Debug)]
         struct Fixed(ClockReading);
         impl Clock for Fixed {
             fn read(&self) -> Result<ClockReading, ClockError> {

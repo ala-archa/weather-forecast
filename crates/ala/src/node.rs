@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{Clock, ClockError, ClockGuard, ClockReading, LabClock};
+use crate::clock::{Clock, ClockError, ClockGuard, ClockReading, LabClock, SystemClock};
 use crate::config::{Loaded, NodeSettings};
 use crate::domain::UtcInstant;
 use crate::store::{FileLock, Owner};
@@ -28,18 +28,19 @@ pub fn log(name: &str, message: impl fmt::Display) {
 /// Time of the node, available only while its clock can be trusted.
 #[derive(Debug)]
 pub struct TrustedClock {
-    clock: LabClock,
+    clock: Box<dyn Clock>,
     guard: ClockGuard,
 }
 
 impl TrustedClock {
     /// Trusts the time that the clock shows now.
     pub fn open<T>(config: &Loaded<T>) -> Result<Self, Box<dyn Error>> {
-        let Some(lab) = &config.lab else {
-            return Err("only the test stand is supported yet".into());
+        let clock: Box<dyn Clock> = match &config.lab {
+            Some(lab) => Box::new(LabClock::open(&lab.clock_file)),
+            None => Box::new(SystemClock),
         };
         Ok(Self {
-            clock: LabClock::open(&lab.clock_file),
+            clock,
             guard: ClockGuard::new(config.project.clock.clock_error_s),
         })
     }
@@ -50,7 +51,7 @@ impl TrustedClock {
     }
 
     pub fn now(&mut self) -> Result<UtcInstant, ClockError> {
-        self.guard.now(&self.clock)
+        self.guard.now(self.clock.as_ref())
     }
 }
 
