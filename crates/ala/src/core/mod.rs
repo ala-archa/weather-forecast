@@ -4,6 +4,7 @@
 //! in hPa. What is not known is `None`, it is never replaced by a number.
 
 mod column;
+mod ground;
 mod humidity;
 mod interval;
 mod moment;
@@ -16,6 +17,7 @@ mod window;
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
+pub use self::ground::{Areas, CLASSES, ClassError, ClassMap, Ground, GroundState, Seen};
 pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
 pub use self::interval::{NoPart, Part, Total, amount_over, gust_of_hour, round_together, spread};
 pub use self::moment::{Interpolated, Moment, value_at};

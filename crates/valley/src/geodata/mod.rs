@@ -1,10 +1,12 @@
-//! Terrain, geoid and glaciers, the originals and what is prepared from them.
+//! Terrain, geoid and glaciers, the originals and what is prepared from them. Also the
+//! files of the satellite.
 //!
 //! The only place that uses GDAL.
 
 mod ice;
 mod outlines;
 mod raster;
+mod scene;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -22,6 +24,7 @@ use ala::store::read_bounded;
 use self::ice::Ice;
 use self::outlines::Glacier;
 use self::raster::{PRODUCT_EPSG, Range, Raster};
+pub use self::scene::SceneFile;
 
 const SURFACE: &str = "cop_all.tif";
 const GEOID: &str = "egm08_window.tif";
@@ -105,15 +108,7 @@ impl Geodata {
 
     /// Checks what the files hold, even when they are not the known ones.
     fn read(dir: &Path, project: &ProjectSettings) -> Result<Self, Box<dyn Error>> {
-        for (option, value) in [
-            // Only the files that are named here are read.
-            ("GDAL_PAM_ENABLED", "NO"),
-            ("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR"),
-            // Otherwise the environment could move the originals by half a cell.
-            ("GTIFF_POINT_GEO_IGNORE", "NO"),
-        ] {
-            set_config_option(option, value)?;
-        }
+        configure()?;
         let grid = project.area.grid();
         let area = corners(grid, project.area.halo_cells)?;
 
@@ -152,6 +147,19 @@ impl Geodata {
             glaciers,
         })
     }
+}
+
+fn configure() -> Result<(), GdalError> {
+    for (option, value) in [
+        // Only the files that are named here are read.
+        ("GDAL_PAM_ENABLED", "NO"),
+        ("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR"),
+        // Otherwise the environment could move the originals by half a cell.
+        ("GTIFF_POINT_GEO_IGNORE", "NO"),
+    ] {
+        set_config_option(option, value)?;
+    }
+    Ok(())
 }
 
 /// Checks the files and prints what is known about them.

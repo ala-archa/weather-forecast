@@ -209,7 +209,6 @@ pub struct Form {
 pub struct Answer {
     pub body: Bytes,
     /// Size of the whole object, when the server tells it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub object_bytes: Option<u64>,
     /// Strong ETag, the same bytes always have the same one.
     pub version: Option<String>,

@@ -2,10 +2,13 @@
 //!
 //! Preparation of rasters belongs to the `valley` crate, it needs GDAL.
 
+mod frame;
 mod grid;
 mod projection;
 mod terrain;
 
+pub(crate) use self::frame::overlaps;
+pub use self::frame::{Frame, SEEN_PIXEL_M};
 pub use self::grid::{CELLS, Cell, Grid, PIXEL_M, SIDE};
 pub use self::projection::{EPSG, LonLat, ProjectionError, Utm43};
 pub use self::terrain::{

@@ -66,6 +66,8 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gf
 # Другие источники: ifs025 (IFS 0,25°, около 0,5 ГБ), icon13 (ICON, около 2,5 ГБ), ifs_o1280 (IFS 9 км через Open-Meteo, около 75 кБ)
 # Опросить станции ISOC и догрузить пропущенное, сервер должен быть остановлен. С двумя временами UTC загружается это окно
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc [<from> <to>]
+# Загрузить снимки снега Sentinel-2, снятые с указанного момента. Сервер должен быть остановлен, около 0,1 МБ на снимок
+cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml sentinel2 2026-12-20T00:00:00Z
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …

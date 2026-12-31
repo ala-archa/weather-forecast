@@ -12,14 +12,13 @@ use std::process::ExitCode;
 use tokio::runtime;
 
 use ala::config::{ConfigError, Loaded, ValleySettings};
-use ala::domain::{Origin, UtcHour, UtcSecond};
+use ala::domain::UtcHour;
 pub use ala::ingest::isoc::ISOC;
 use ala::ingest::isoc::{STREAMS, density};
-use ala::node::Node;
 use ala::store::{KnownSample, KnownSeries, SnapshotStore, StationWindow, Stations};
 
 use self::poll::{HOST, Poller, Report};
-use crate::fetch::downloader;
+use crate::fetch::{start, time};
 
 /// Shown after a poll without a given time.
 const SHOWN_S: i64 = 24 * 3600;
@@ -50,13 +49,8 @@ fn run(
     let window = window
         .map(|(from, to)| Ok::<_, Box<dyn Error>>((time(from)?, time(to)?)))
         .transpose()?;
-    let mode = config.node.mode;
-    if !mode.accepts(Origin::Live) {
-        return Err(format!("{mode} mode does not accept real data").into());
-    }
-    let mut node = Node::start("valley", config)?;
-    let (downloader, now) = downloader(config, &mut node)?;
-    let root = &config.node.root;
+    let (mut node, downloader, now) = start(config)?;
+    let (root, mode) = (&config.node.root, config.node.mode);
     let mut poller = Poller::new(
         downloader,
         HOST,
@@ -80,10 +74,6 @@ fn run(
         println!("{line}");
     }
     Ok(report.is_complete())
-}
-
-fn time(text: &OsStr) -> Result<UtcSecond, Box<dyn Error>> {
-    Ok(text.to_str().ok_or("a time is not a text")?.parse()?)
 }
 
 fn tell(report: &Report) {

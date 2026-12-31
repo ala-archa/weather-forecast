@@ -9,6 +9,7 @@ mod ledger;
 mod lock;
 mod owner;
 mod releases;
+mod scenes;
 mod snapshots;
 mod stations;
 mod traffic;
@@ -27,6 +28,7 @@ pub use self::owner::{Owner, OwnerError};
 pub use self::releases::{
     CheckedActive, Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,
 };
+pub use self::scenes::{KnownScene, Scene, SceneError, Scenes};
 pub use self::snapshots::{SnapshotStore, StoreError};
 pub use self::stations::{
     Gone, KnownSample, KnownSeries, StationAnswer, Stations, StationsError, Taken,

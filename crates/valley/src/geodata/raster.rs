@@ -39,17 +39,7 @@ impl Raster {
             ..DatasetOptions::default()
         };
         let file = Dataset::open_ex(path, options).map_err(&failed)?;
-        let reference = file.spatial_ref().map_err(&failed)?;
-        let found = (reference.auth_name(), reference.auth_code().ok());
-        if found != (Some("EPSG".to_owned()), i32::try_from(epsg).ok()) {
-            return Err(wrong(path, format!("its system is not EPSG:{epsg}")));
-        }
-        let [west, step_x, turn_x, north, turn_y, step_y] =
-            file.geo_transform().map_err(&failed)?;
-        let is_north_up = step_x > 0.0 && step_y < 0.0 && turn_x == 0.0 && turn_y == 0.0;
-        if !is_north_up {
-            return Err(wrong(path, "north is not at the top"));
-        }
+        let (west, north, step) = place(&file, path, epsg)?;
         let (cols, rows) = file.raster_size();
         if file.raster_count() != 1 || cols.saturating_mul(rows) > MAX_CELLS {
             return Err(wrong(path, "it is not one band of a reasonable size"));
@@ -68,7 +58,7 @@ impl Raster {
         Ok(Self {
             west,
             north,
-            step: (step_x, -step_y),
+            step,
             cols,
             rows,
             no_data: band.no_data_value(),
@@ -182,6 +172,26 @@ impl Raster {
         let value = self.values.get(index).copied()?;
         (value.is_finite() && !self.is_no_data(value)).then_some(value)
     }
+}
+
+/// Western and northern edge of a raster in the given system and the size of its cells.
+pub(super) fn place(
+    file: &Dataset,
+    path: &Path,
+    epsg: u32,
+) -> Result<(f64, f64, (f64, f64)), GeoError> {
+    let failed = GeoError::gdal(path);
+    let reference = file.spatial_ref().map_err(&failed)?;
+    let found = (reference.auth_name(), reference.auth_code().ok());
+    if found != (Some("EPSG".to_owned()), i32::try_from(epsg).ok()) {
+        return Err(wrong(path, format!("its system is not EPSG:{epsg}")));
+    }
+    let [west, step_x, turn_x, north, turn_y, step_y] = file.geo_transform().map_err(&failed)?;
+    let is_north_up = step_x > 0.0 && step_y < 0.0 && turn_x == 0.0 && turn_y == 0.0;
+    if !is_north_up {
+        return Err(wrong(path, "north is not at the top"));
+    }
+    Ok((west, north, (step_x, -step_y)))
 }
 
 /// Lowest and highest value.

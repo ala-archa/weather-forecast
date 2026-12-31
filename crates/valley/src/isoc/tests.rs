@@ -10,7 +10,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use ala::domain::{Mode, Quality, UtcInstant};
+use ala::domain::{Mode, Quality, UtcInstant, UtcSecond};
 use ala::store::{Limits, Traffic};
 
 use super::grafana::{AnswerError, Question, Rows, read};

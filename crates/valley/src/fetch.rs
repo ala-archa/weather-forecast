@@ -1,4 +1,4 @@
-//! Loads one run of a model by hand, while the server is stopped.
+//! Loads one run of a model or new satellite pictures by hand, while the server is stopped.
 
 use std::error::Error;
 use std::ffi::OsStr;
@@ -11,11 +11,12 @@ use url::Url;
 use ala::config::{ConfigError, Loaded, ValleySettings};
 use ala::domain::{Origin, UtcSecond};
 use ala::node::{Node, SharedClock};
-use ala::store::{Catalog, Limits, SnapshotStore, Traffic};
+use ala::store::{Catalog, Limits, Scenes, SnapshotStore, Traffic};
 use ala::wire::Moment;
 
 use crate::download::Downloader;
 use crate::nwp::{LAST_LEAD_H, Loader, Now, Report, icon, open_meteo, product, products};
+use crate::satellite;
 
 /// Kept for indexes and repeated requests, less when the whole budget is small.
 const SERVICE_BYTES: u64 = 2_500_000_000;
@@ -28,13 +29,17 @@ pub fn fetch(
     source: &OsStr,
     run: &OsStr,
 ) -> ExitCode {
-    let loaded = config
-        .map_err(Into::into)
-        .and_then(|config| load(&config, source, run));
+    let loaded = config.map_err(Into::into).and_then(|config| {
+        if source == satellite::SOURCE {
+            return load_scenes(&config, run);
+        }
+        let report = load(&config, source, run)?;
+        tell(&report);
+        Ok(report.is_complete())
+    });
     match loaded {
-        Ok(report) => {
-            tell(&report);
-            if report.is_complete() {
+        Ok(is_complete) => {
+            if is_complete {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -56,20 +61,13 @@ fn load(
     let product = product(source);
     if product.is_none() && ![icon::SOURCE, open_meteo::SOURCE].contains(&source) {
         let known = products().map(|one| one.source).join(", ");
-        let known = format!("{known}, {} and {}", icon::SOURCE, open_meteo::SOURCE);
+        let known = format!("{known}, {}, {}", icon::SOURCE, open_meteo::SOURCE);
+        let known = format!("{known} and {}", satellite::SOURCE);
         return Err(format!("only the sources {known} are known yet").into());
     }
-    let run: UtcSecond = run
-        .to_str()
-        .ok_or("the start of the run is not a time")?
-        .parse()?;
-    let mode = config.node.mode;
-    if !mode.accepts(Origin::Live) {
-        return Err(format!("{mode} mode does not accept real data").into());
-    }
-    let mut node = Node::start("valley", config)?;
-    let (downloader, now) = downloader(config, &mut node)?;
-    let root = &config.node.root;
+    let run = time(run)?;
+    let (_node, downloader, now) = start(config)?;
+    let (root, mode) = (&config.node.root, config.node.mode);
     let store = SnapshotStore::open(root, mode)?;
     let catalog = Catalog::open(root, mode)?;
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -100,11 +98,18 @@ fn load(
     report
 }
 
-/// The way to the external sources and the clock that it goes by.
-pub fn downloader(
-    config: &Loaded<ValleySettings>,
-    node: &mut Node,
-) -> Result<(Downloader, Now), Box<dyn Error>> {
+pub fn time(text: &OsStr) -> Result<UtcSecond, Box<dyn Error>> {
+    Ok(text.to_str().ok_or("the time is not a text")?.parse()?)
+}
+
+/// The way to the external sources and the clock that it goes by. The node keeps the
+/// server from starting meanwhile.
+pub fn start(config: &Loaded<ValleySettings>) -> Result<(Node, Downloader, Now), Box<dyn Error>> {
+    let mode = config.node.mode;
+    if !mode.accepts(Origin::Live) {
+        return Err(format!("{mode} mode does not accept real data").into());
+    }
+    let mut node = Node::start("valley", config)?;
     let clock = SharedClock::open(config)?;
     let now: Now = Arc::new(move || match clock.moment() {
         Ok(Moment::Trusted(now)) => Some(now),
@@ -124,7 +129,44 @@ pub fn downloader(
         network.nwp_mbit_s.saturating_mul(BITS_PER_MBIT),
         move || shared(),
     )?;
-    Ok((downloader, now))
+    Ok((node, downloader, now))
+}
+
+/// Tells whether everything has come.
+fn load_scenes(config: &Loaded<ValleySettings>, since: &OsStr) -> Result<bool, Box<dyn Error>> {
+    let since = time(since)?;
+    let (_node, downloader, now) = start(config)?;
+    let (root, mode) = (&config.node.root, config.node.mode);
+    let places = (
+        Url::parse(satellite::SEARCH)?,
+        Url::parse(satellite::FILES)?,
+    );
+    let mut loader = satellite::Loader::new(
+        downloader,
+        places,
+        config.project.area.grid(),
+        SnapshotStore::open(root, mode)?,
+        Scenes::open(root, mode)?,
+        now,
+    );
+    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
+    let report = runtime.block_on(loader.load(since));
+    match loader.spent() {
+        Ok(spent) => println!("{spent} bytes of all sources in the last 24 hours"),
+        Err(error) => eprintln!("valley: traffic is not known: {error}"),
+    }
+    let report = report?;
+    println!(
+        "{} new pictures, {} known before, {} new ones rejected",
+        report.new, report.known, report.rejected
+    );
+    for (name, reason) in &report.failures {
+        eprintln!("{name}: {reason}");
+    }
+    for line in loader.describe(since)? {
+        println!("{line}");
+    }
+    Ok(report.failures.is_empty() && report.rejected == 0)
 }
 
 fn tell(report: &Report) {
