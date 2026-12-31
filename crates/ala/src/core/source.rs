@@ -126,6 +126,40 @@ pub fn told(
     })
 }
 
+/// Means of three sources with fixed members. The coarser grid of IFS is in none of them,
+/// it neither replaces the finer one nor adds to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mix {
+    Trio,
+    TrioAi,
+}
+
+impl Mix {
+    pub const ALL: [Self; 2] = [Self::Trio, Self::TrioAi];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Trio => "trio",
+            Self::TrioAi => "trio-ai",
+        }
+    }
+
+    pub fn sources(self) -> [&'static str; 3] {
+        match self {
+            Self::Trio => ["gfs025", "icon13", "ifs_o1280"],
+            Self::TrioAi => ["gfs025", "icon13", "aifs025"],
+        }
+    }
+
+    /// Without one of its members there is no mean, the others do not take its weight.
+    pub fn mean(temperatures: [Option<f64>; 3]) -> Option<f64> {
+        let [Some(one), Some(two), Some(three)] = temperatures else {
+            return None;
+        };
+        Some((one + two + three) / 3.0)
+    }
+}
+
 impl SourceRun {
     pub fn footprint(&self, grid: Grid) -> Option<&Footprint> {
         self.footprints[grid as usize].as_ref()

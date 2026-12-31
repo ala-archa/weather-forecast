@@ -36,7 +36,7 @@ pub use self::outing::{
 pub use self::profile::{
     AIFS_COLUMN, ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile,
 };
-pub use self::thermometer::{AIFS, SourceRuns, Thermometer, read_source};
+pub use self::thermometer::{AIFS, SourceRuns, Thermometer, read_source, thermometers};
 pub use self::truth::{
     Availability, ControlPoint, Measure, Refusal, Truth, availability, control_points,
     temperatures, water_window, waters,

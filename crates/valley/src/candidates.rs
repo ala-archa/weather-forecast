@@ -12,17 +12,19 @@ use std::thread;
 use serde::Serialize;
 
 use ala::config::{Loaded, Station, ValleySettings};
-use ala::core::{Grid, Shift, Told, Untold, told};
+use ala::core::{Grid, Mix, Shift, Told, Untold, told};
 use ala::domain::{Mode, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
-use ala::ingest::{AIFS, RunOrigin, SourceRuns, Thermometer, read_source};
+use ala::ingest::{RunOrigin, SourceRuns, Thermometer, read_source, thermometers};
 use ala::node::{SharedClock, log};
-use ala::store::{Admission, Catalog, ForecastLog, FrozenHour, SnapshotStore};
+use ala::store::{Admission, Catalog, ForecastLog, FrozenHour, SnapshotStore, is_in_time};
 use ala::wire::Moment;
 
 use crate::hut::{self, RunDetails};
 
 /// Of the method, results of another one must not be mixed with these.
 const PROTOCOL: &str = "T1.2";
+/// The common way, only its temperatures are mixed.
+const COMMON: Shift = Shift::K65;
 
 /// Closed hour with the digest of its snapshot.
 pub type Closed = (UtcHour, Sha256Digest);
@@ -95,6 +97,41 @@ struct HourDetails {
     extrapolated: bool,
 }
 
+/// Hour of a mix, its members are in the order of the sources.
+#[derive(Serialize)]
+struct MixDetails<'a> {
+    parts: [MemberDetails<'a>; 3],
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum MemberDetails<'a> {
+    Present { run: usize, temperature: f64 },
+    Absent { missing: &'a str },
+}
+
+/// What one source gives with one grid.
+struct Single {
+    grid: Grid,
+    details: SourceDetails,
+    /// The common way at every hour with the run.
+    common: Vec<Common>,
+}
+
+/// Run with its temperature or the reason why there is none.
+type Common = Result<(usize, f64), String>;
+
+/// Hours of one source in the order of [`Shift::ALL`].
+type Ways = [Vec<FrozenHour>; 6];
+
+/// How many forecasts were fixed.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Count {
+    new: usize,
+    /// Of them those that are only for the history.
+    late: usize,
+}
+
 impl Worker {
     fn new(config: &Loaded<ValleySettings>, experiment: String) -> Self {
         let clock = &config.project.clock;
@@ -111,10 +148,10 @@ impl Worker {
     fn report(&self, closed: Closed, now: impl Fn() -> Option<UtcInstant>) {
         let cutoff = closed.0;
         match self.freeze(closed, now) {
-            Ok(0) => {}
-            Ok(count) => log(
+            Ok(Count { new: 0, .. }) => {}
+            Ok(Count { new, late }) => log(
                 "valley",
-                format_args!("candidates of the temperature for {cutoff}: {count}"),
+                format_args!("candidates of the temperature for {cutoff}: {new}, late {late}"),
             ),
             Err(error) => log(
                 "valley",
@@ -124,26 +161,27 @@ impl Worker {
     }
 
     /// Calculates the candidates of a closed cutoff out of what was known at it, however
-    /// late it is now. Each keeps the time of its own fixing. Returns how many are new.
+    /// late it is now. Each keeps the time of its own fixing. Returns their number.
     fn freeze(
         &self,
         closed: Closed,
         now: impl Fn() -> Option<UtcInstant>,
-    ) -> Result<usize, Box<dyn Error>> {
+    ) -> Result<Count, Box<dyn Error>> {
         let cutoff = closed.0;
         let mut journal = Journal {
             log: ForecastLog::open(&self.root)?,
             worker: self,
             closed,
             now,
-            count: 0,
+            count: Count::default(),
         };
         if journal.is_complete()? {
-            return Ok(0);
+            return Ok(Count::default());
         }
         let store = SnapshotStore::open(&self.root, self.mode)?;
         let catalog = Catalog::open(&self.root, self.mode)?;
-        for source in sources() {
+        let mut singles = Vec::new();
+        for source in thermometers() {
             let place = self.station.location();
             let age = self.max_init_age_h;
             let read = read_source(&catalog, &store, &source, age, cutoff, place);
@@ -154,28 +192,103 @@ impl Worker {
             };
             for grid in Grid::ALL {
                 let details = source_details(&source, grid, &read, failure.as_ref());
-                let mut hours = Shift::ALL.map(|_| Vec::new());
-                for hour in cutoff.range(self.hours)? {
-                    let at = (hour.start(), self.station.elevation_m);
-                    for (hours, found) in hours.iter_mut().zip(told(&read.runs, grid, at)) {
-                        hours.push(FrozenHour {
-                            start: hour.start(),
-                            details: hour_details(&found, &read.origins)?,
-                            temperature: temperature(&found, failure.as_ref()),
-                        });
+                let (hours, common) = self.single(cutoff, grid, &read, failure.as_ref())?;
+                for (way, hours) in Shift::ALL.into_iter().zip(&hours) {
+                    if is_possible(&source, way) {
+                        journal.keep(variant(source.source, grid, way), &[&details], hours)?;
                     }
                 }
-                for (way, hours) in Shift::ALL.into_iter().zip(&hours) {
-                    journal.keep(variant(source.source, grid, way), &[&details], hours)?;
-                }
+                singles.push(Single {
+                    grid,
+                    details,
+                    common,
+                });
+            }
+        }
+        for grid in Grid::ALL {
+            for mix in Mix::ALL {
+                let of = |source| {
+                    let is_it = |one: &&Single| one.grid == grid && one.details.source == source;
+                    let single = singles.iter().find(is_it);
+                    single.ok_or("a mix of an unknown source")
+                };
+                let [one, two, three] = mix.sources().map(of);
+                let members = [one?, two?, three?];
+                let hours = cutoff.range(self.hours)?.enumerate();
+                let hours = hours
+                    .map(|(number, hour)| mixed(members, number, hour))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let sources = members.map(|one| &one.details);
+                journal.keep(variant(mix.id(), grid, COMMON), &sources, &hours)?;
             }
         }
         Ok(journal.count)
     }
+
+    /// All hours of one source, for every way and once more for the common one.
+    fn single(
+        &self,
+        cutoff: UtcHour,
+        grid: Grid,
+        read: &SourceRuns,
+        failure: Option<&String>,
+    ) -> Result<(Ways, Vec<Common>), Box<dyn Error>> {
+        let mut hours = Shift::ALL.map(|_| Vec::new());
+        let mut common = Vec::new();
+        for hour in cutoff.range(self.hours)? {
+            let at = (hour.start(), self.station.elevation_m);
+            let ways = Shift::ALL.into_iter().zip(&mut hours);
+            for ((way, hours), found) in ways.zip(told(&read.runs, grid, at)) {
+                let details = hour_details(&found, &read.origins)?;
+                let reason = |reason: Untold| failure.cloned().unwrap_or(reason.to_string());
+                let found = found.map(|told| (told.run, told.temperature));
+                let found = found.map_err(reason);
+                hours.push(FrozenHour {
+                    start: hour.start(),
+                    temperature: found.clone().map(|(_, temperature)| temperature),
+                    details,
+                });
+                if way == COMMON {
+                    common.push(found);
+                }
+            }
+        }
+        Ok((hours, common))
+    }
 }
 
-fn sources() -> Vec<Thermometer> {
-    vec![AIFS]
+/// Without levels there is nothing to make a profile of.
+fn is_possible(source: &Thermometer, way: Shift) -> bool {
+    source.has_levels() || !matches!(way, Shift::Profile | Shift::Free)
+}
+
+fn mixed(
+    members: [&Single; 3],
+    number: usize,
+    hour: UtcHour,
+) -> Result<FrozenHour, Box<dyn Error>> {
+    let found = members.map(|one| (one.details.source, one.common.get(number)));
+    let known = found.map(|(_, one)| Some(one?.as_ref().ok()?.1));
+    let missing = found.iter().filter_map(|(source, one)| {
+        let reason = one.as_ref()?.as_ref().err()?;
+        Some(format!("{source}: {reason}"))
+    });
+    let reasons = || missing.collect::<Vec<_>>().join("; ");
+    let details = MixDetails {
+        parts: found.map(|(_, one)| match one {
+            Some(Ok((run, temperature))) => MemberDetails::Present {
+                run: *run,
+                temperature: *temperature,
+            },
+            Some(Err(missing)) => MemberDetails::Absent { missing },
+            None => MemberDetails::Absent { missing: "no hour" },
+        }),
+    };
+    Ok(FrozenHour {
+        start: hour.start(),
+        temperature: Mix::mean(known).ok_or_else(reasons),
+        details: serde_json::to_string(&details)?,
+    })
 }
 
 fn variant(name: &str, grid: Grid, way: Shift) -> String {
@@ -185,9 +298,12 @@ fn variant(name: &str, grid: Grid, way: Shift) -> String {
 fn variants() -> Vec<String> {
     let mut all = Vec::new();
     for grid in Grid::ALL {
-        for source in sources() {
-            all.extend(Shift::ALL.map(|way| variant(source.source, grid, way)));
+        for source in thermometers() {
+            let ways = Shift::ALL.into_iter();
+            let ways = ways.filter(|way| is_possible(&source, *way));
+            all.extend(ways.map(|way| variant(source.source, grid, way)));
         }
+        all.extend(Mix::ALL.map(|mix| variant(mix.id(), grid, COMMON)));
     }
     all
 }
@@ -197,7 +313,7 @@ struct Journal<'a, N> {
     worker: &'a Worker,
     closed: Closed,
     now: N,
-    count: usize,
+    count: Count,
 }
 
 impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
@@ -230,16 +346,27 @@ impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
             sources,
         })?;
         let key = hut::key(&worker.station, cutoff, variant);
-        let kept = self
-            .log
-            .freeze(&key, snapshot, (&details, hours), &self.now)?;
+        let mut frozen_at = None;
+        let now = || {
+            frozen_at = (self.now)();
+            frozen_at
+        };
+        let kept = self.log.freeze(&key, snapshot, (&details, hours), now)?;
         match kept {
-            Admission::New(_) => self.count += 1,
+            Admission::New(_) => {
+                // The hour of the cutoff itself is not a forecast.
+                let first = cutoff.checked_add(1)?.start();
+                self.count.new += 1;
+                let is_late = !frozen_at.is_some_and(|time| is_in_time(cutoff, time, first));
+                self.count.late += usize::from(is_late);
+            }
             // An interrupted calculation has left it.
             Admission::Repeated(_) => {}
-            Admission::Conflict => {
-                return Err(format!("another {} is already here", key.variant).into());
-            }
+            // The first one stays, the others are still needed.
+            Admission::Conflict => log(
+                "valley",
+                format_args!("another {} for {cutoff} is already here", key.variant),
+            ),
         }
         Ok(())
     }
@@ -260,13 +387,6 @@ fn source_details(
         source: source.source,
         runs: runs.collect(),
         refused: read.refused.iter().chain(failure).cloned().collect(),
-    }
-}
-
-fn temperature(found: &Result<Told, Untold>, failure: Option<&String>) -> Result<f64, String> {
-    match found {
-        Ok(told) => Ok(told.temperature),
-        Err(reason) => Err(failure.cloned().unwrap_or_else(|| reason.to_string())),
     }
 }
 

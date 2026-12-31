@@ -19,7 +19,9 @@ pub use self::archive::{Accepted, Archive, ArchiveError, Cursor, Received};
 pub use self::catalog::{Available, Catalog, CatalogError};
 pub use self::events::{Event, EventError, EventLog, Registered};
 pub use self::files::{free_bytes, read_bounded};
-pub use self::forecasts::{ForecastError, ForecastKey, ForecastLog, Frozen, FrozenHour};
+pub use self::forecasts::{
+    ForecastError, ForecastKey, ForecastLog, Frozen, FrozenHour, is_in_time,
+};
 pub use self::journal::{
     Asked, ClockState, Finding, Journal, JournalError, Loss, Measured, MeasuredError, Observation,
     Period, ReadAt, Recorded, Trust, Window,

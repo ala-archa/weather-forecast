@@ -19,6 +19,9 @@ const DATABASE: &str = "forecasts.db";
 const DATABASE_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Longest time from a cutoff to a forecast that is compared as one made in time.
+const IN_TIME_S: i64 = 8 * 60;
+
 const SCHEMA: &str = "
     CREATE TABLE forecasts (
         id INTEGER PRIMARY KEY,
@@ -87,6 +90,15 @@ pub struct Frozen {
     pub details: String,
     /// From the hour of the cutoff on, those without a temperature too.
     pub hours: Vec<FrozenHour>,
+}
+
+/// Whether a forecast that was fixed at the given time may be compared as one made ahead
+/// of the hour. The one that has caught up later belongs only to the history, whatever its
+/// cutoff is.
+pub fn is_in_time(cutoff: UtcHour, frozen_at: UtcInstant, valid: UtcSecond) -> bool {
+    let limit = i128::from(IN_TIME_S) * 1_000_000_000;
+    let delay = frozen_at.nanos_since(cutoff.start().into());
+    (0..=limit).contains(&delay) && frozen_at < valid.into()
 }
 
 #[derive(Debug)]
@@ -326,6 +338,18 @@ mod tests {
         others[0].site_version = Sha256Digest::of(b"3372");
         others[1].variant = "trio".to_owned();
         assert!(others.iter().all(|other| !log.has(other).unwrap()));
+    }
+
+    #[test]
+    fn t02_late_forecast_is_not_ahead_of_its_hour() {
+        let cutoff: UtcHour = "2026-12-31T12:00:00Z".parse().unwrap();
+        let in_time = |frozen, valid| is_in_time(cutoff, at(frozen), at(valid).second());
+        assert!(in_time("12:00:00", "13:00:00"));
+        assert!(in_time("12:08:00", "13:00:00"));
+        assert!(!in_time("12:08:00.000000001", "13:00:00"));
+        assert!(!in_time("11:59:59.999", "13:00:00"));
+        // The hour of the cutoff has begun already.
+        assert!(!in_time("12:00:00", "12:00:00"));
     }
 
     #[test]

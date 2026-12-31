@@ -7,7 +7,7 @@ use super::models::{
     AT_2_M, GROUND, Meshes, Needed, QUARTER, Reader, by_run, is_deterministic, origin, schedule,
 };
 use super::profile::{AIFS_COLUMN, ColumnFields};
-use super::{Leads, Quantity, ReadModelsError, RunOrigin, Wanted};
+use super::{Leads, MODELS, ModelFields, Quantity, ReadModelsError, RunOrigin, Wanted};
 use crate::core::{Footprint, Grid, Series, SourceColumn, SourceNode, SourceRun};
 use crate::domain::{Geometry, Level, Pressure, PressureUnit, SurfaceNode, UtcHour, UtcSecond};
 use crate::geo::{Fit, Layout, LonLat, Mesh};
@@ -41,7 +41,17 @@ pub static AIFS: Thermometer = Thermometer {
     column: Some((&AIFS_COLUMN, AIFS_LEADS)),
 };
 
+/// Every source that is compared: those of the forecast and the learned model.
+pub fn thermometers() -> impl Iterator<Item = Thermometer> {
+    let voices = MODELS.iter().map(ModelFields::thermometer);
+    voices.chain([AIFS])
+}
+
 impl Thermometer {
+    pub fn has_levels(&self) -> bool {
+        self.column.is_some()
+    }
+
     pub fn fields(&self) -> Vec<Wanted> {
         let mut all = vec![Wanted {
             variable: self.temperature,

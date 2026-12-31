@@ -39,7 +39,7 @@ pub use self::scenarios::{
 pub use self::shift::{ModelAir, Shift, Shifted, Unshifted, shifted};
 pub use self::snow::{Crossing, phase};
 pub use self::source::{
-    Footprint, Grid, NodePart, SourceColumn, SourceNode, SourceRun, Told, Untold, told,
+    Footprint, Grid, Mix, NodePart, SourceColumn, SourceNode, SourceRun, Told, Untold, told,
 };
 pub use self::wind::{Gust, GustKind, chill, published_gust};
 pub use self::window::{

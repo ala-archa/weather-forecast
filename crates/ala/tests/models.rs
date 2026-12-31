@@ -16,7 +16,7 @@ use ala::domain::{
 };
 use ala::geo::LonLat;
 use ala::ingest::{
-    AIFS, Choice, Excerpt, Models, SourceRuns, Thermometer, read_models, read_source,
+    AIFS, Choice, Excerpt, Models, SourceRuns, Thermometer, read_models, read_source, thermometers,
 };
 use ala::store::{Catalog, SnapshotStore};
 
@@ -695,4 +695,50 @@ fn t10_learned_model_does_not_touch_the_forecast() {
     }
     let own = source_at(&with.source(&AIFS, 6), 6).unwrap();
     close(Some(own.temperature), 3.0);
+}
+
+#[test]
+fn t07_finer_grid_of_ifs_is_not_prolonged() {
+    let stand = Stand::new("o1280-end");
+    // A number after the last allowed lead is not taken even if it is there.
+    for lead in 88..=91 {
+        let field = ("temperature_2m", AT_2_M, SourceUnit::Celsius, -7.0);
+        stand.put(
+            "ifs_o1280",
+            0,
+            Timing::Instant(hour(lead)),
+            field,
+            "05:00:00",
+        );
+    }
+    let mut sources = thermometers();
+    let source = sources.find(|one| one.source == "ifs_o1280").unwrap();
+    let read = stand.source(&source, 8);
+    close(Some(source_at(&read, 90).unwrap().temperature), -7.0);
+    let missing = Err(Untold::Unshifted(Unshifted::NoTemperature));
+    assert_eq!(source_at(&read, 91), missing);
+    assert!(!source.has_levels());
+}
+
+#[test]
+fn single_source_has_the_rules_of_the_forecast() {
+    let stand = Stand::new("source-rules");
+    aifs(&stand, 0, 12, 4.0);
+    let reject = |record: &mut FieldRecord| record.rejection = Some("impossible".to_owned());
+    let field = ("2t", AT_2_M, SourceUnit::Kelvin, 200.0);
+    let timing = Timing::Instant(hour(12));
+    stand.put_with("aifs025", 0, timing, field, "05:30:00", reject);
+    // The run is 25 hours old.
+    aifs(&stand, -17, 12, -9.0);
+    let read = stand.source(&AIFS, 8);
+    assert_eq!(read.runs.len(), 1);
+    assert_eq!((read.origins[0].fields, read.origins[0].unreadable), (1, 0));
+    let missing = Err(Untold::Unshifted(Unshifted::NoTemperature));
+    assert_eq!(source_at(&read, 12), missing);
+
+    let mut moved = Stand::new("source-moved");
+    moved.geometry = geometry(GROUND, HeightCorrection::Applied);
+    aifs(&moved, 0, 12, 4.0);
+    let read = moved.source(&AIFS, 8);
+    assert_eq!((read.runs.len(), read.refused.len()), (0, 1));
 }
