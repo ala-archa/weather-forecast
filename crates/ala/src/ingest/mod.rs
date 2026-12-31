@@ -12,6 +12,7 @@ mod label;
 mod local;
 mod local_facts;
 mod models;
+mod observer;
 mod outing;
 mod profile;
 mod thermometer;
@@ -35,6 +36,10 @@ pub use self::local_facts::{ColdStep, Fact, LOCAL_FACTS_VERSION, cold_fact, wind
 pub use self::models::{
     Arrivals, Choice, Leads, MODELS, ModelFields, Models, Quantity, ReadModelsError, RunOrigin,
     Wanted, read_models,
+};
+pub use self::observer::{
+    OBSERVER_VERSION, StormRule, StormSignal, WeatherCodes, cold_and_wet_marks, is_called_off,
+    is_cold_and_wet,
 };
 pub use self::outing::{
     Absence, Difference, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, Kept, Lost, OutingError,

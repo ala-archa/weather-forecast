@@ -31,6 +31,14 @@ pub enum Precipitation {
     None,
 }
 
+impl Precipitation {
+    /// Of a code of table 4677 that the station has used.
+    pub fn of_code(code: u8) -> Option<Self> {
+        let words = PRESENT_WORDS.iter().find(|one| one.codes.contains(&code));
+        words.map(|one| one.precipitation)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PresentWeather {
     /// All codes of WMO table 4677 with these words. The strength of rain or snow is lost

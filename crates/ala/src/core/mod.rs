@@ -6,6 +6,7 @@
 mod blend;
 mod chances;
 mod cold;
+mod cold_rain;
 mod column;
 mod drift;
 mod facts;
@@ -28,6 +29,8 @@ pub use self::blend::{Absent, Blend, Voice};
 pub use self::chances::{Chances, Votes};
 pub(crate) use self::chances::{is_cold, is_wind};
 pub use self::cold::{COLD_C, ColdCase, Risk, Spell, cold_risk, cold_spells};
+pub use self::cold_rain::ColdRain;
+pub(crate) use self::cold_rain::is_freezing;
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };

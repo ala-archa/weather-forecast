@@ -14,6 +14,10 @@ const WET_MM: f64 = 1.0;
 pub struct Votes(u8);
 
 impl Votes {
+    pub(super) fn new(count: u8) -> Self {
+        Self(count)
+    }
+
     pub fn count(self) -> u8 {
         self.0
     }
