@@ -15,6 +15,7 @@ mod drift;
 mod facts;
 mod fading;
 mod forecast;
+mod gap;
 mod ground;
 mod humidity;
 mod imerg;
@@ -58,6 +59,7 @@ pub use self::fading::{SLICES, faded, median, short_error};
 pub use self::forecast::{
     GustVoice, HourAir, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
 };
+pub use self::gap::Remembered;
 pub use self::ground::{Areas, CLASSES, ClassError, ClassMap, Ground, GroundState, Seen};
 pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
 pub use self::imerg::{HalfHour, ImergSeries, Water, water_of_hour};
