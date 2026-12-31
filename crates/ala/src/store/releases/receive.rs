@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 
@@ -101,7 +101,7 @@ impl ReleaseStore {
     }
 
     /// Manifest of the release that blocks are accepted for.
-    fn awaited(&self, seq: Seq) -> Result<Manifest, ReleaseError> {
+    pub(super) fn awaited(&self, seq: Seq) -> Result<Manifest, ReleaseError> {
         if let Some(pending) = pending_manifest(&self.database)?
             && pending.release().seq == seq
         {
@@ -149,24 +149,13 @@ impl ReleaseStore {
                 whole.extend_from_slice(bytes);
                 continue;
             }
-            let path = dir.join(id.to_string());
-            let limit = entry.block_bytes(id.block).unwrap_or(0);
-            match read_bounded(&path, u64::from(limit)) {
-                Ok(stored) => whole.extend(stored),
-                // Damaged on the disk, the object will not have its digest.
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::FileTooLarge
-                    ) => {}
-                Err(error) => return Err(at(&path)(error)),
-            }
+            whole.extend(read_block(&dir, entry, id).map_err(at(&dir))?);
         }
         Ok(entry.unpack(&whole).map(|_| ()))
     }
 
     /// All blocks of the object have to be sent again.
-    fn forget_object(&self, seq: Seq, entry: &ObjectEntry) -> Result<(), ReleaseError> {
+    pub(super) fn forget_object(&self, seq: Seq, entry: &ObjectEntry) -> Result<(), ReleaseError> {
         self.database.execute(
             "DELETE FROM blocks WHERE seq = ?1 AND object = ?2",
             params![to_sql(seq)?, entry.id.to_string()],
@@ -178,7 +167,7 @@ impl ReleaseStore {
         Ok(())
     }
 
-    fn pending_dir(&self, seq: Seq) -> PathBuf {
+    pub(super) fn pending_dir(&self, seq: Seq) -> PathBuf {
         self.pending.join(seq.to_string())
     }
 
@@ -263,6 +252,37 @@ fn find(manifest: &Manifest, id: BlockId) -> Result<(&ObjectEntry, u32), Release
         .find(|entry| entry.id == id.object)
         .and_then(|entry| Some((entry, entry.block_bytes(id.block)?)))
         .ok_or(ReleaseError::NoBlock(id))
+}
+
+/// Compressed object from its blocks. A lost block makes it shorter, so that it does
+/// not match the manifest.
+pub(super) fn join_blocks(dir: &Path, entry: &ObjectEntry) -> io::Result<Vec<u8>> {
+    let mut whole = Vec::with_capacity(entry.bytes as usize);
+    for id in entry.blocks() {
+        whole.extend(read_block(dir, entry, id)?);
+    }
+    Ok(whole)
+}
+
+fn read_block(dir: &Path, entry: &ObjectEntry, id: BlockId) -> io::Result<Vec<u8>> {
+    let limit = entry.block_bytes(id.block).unwrap_or(0);
+    match read_bounded(&dir.join(id.to_string()), u64::from(limit)) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::FileTooLarge
+            ) =>
+        {
+            Ok(Vec::new())
+        }
+        result => result,
+    }
+}
+
+/// Space that a release needs: its blocks stay until the whole copy is active.
+pub(super) fn space_for(manifest: &Manifest) -> u64 {
+    let objects = manifest.objects().iter();
+    2 * objects.map(|entry| u64::from(entry.bytes)).sum::<u64>()
 }
 
 /// Space taken by blocks that a newer release makes useless.

@@ -12,6 +12,6 @@ pub use self::ledger::{Admission, Arrival, Ledger, LedgerError};
 pub use self::lock::{FileLock, LockError};
 pub use self::owner::{Owner, OwnerError};
 pub use self::releases::{
-    Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,
+    CheckedActive, Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,
 };
 pub use self::snapshots::{SnapshotStore, StoreError};

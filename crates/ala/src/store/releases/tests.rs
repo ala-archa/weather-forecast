@@ -78,6 +78,30 @@ impl Sample {
         })
     }
 
+    /// Announces the release and sends all its blocks, the last ones first.
+    fn send(&self, store: &mut ReleaseStore) {
+        let missing = store.register(&self.manifest, now(), PLENTY).unwrap();
+        for object in missing.missing.iter().rev() {
+            assert_eq!(object.blocks, [0]);
+            let bytes = match object.id {
+                ObjectId::Static => &self.terrain.bytes,
+                ObjectId::Hour(_) => &self.hour.bytes,
+            };
+            let id = BlockId {
+                object: object.id,
+                block: 0,
+            };
+            let digest = Sha256Digest::of(bytes);
+            store
+                .put_block(missing.seq, id, digest, bytes, now(), PLENTY)
+                .unwrap();
+        }
+    }
+
+    fn commit(&self, store: &mut ReleaseStore) -> Result<Installed, ReleaseError> {
+        store.commit(self.manifest.release().seq, self.manifest.sha256(), now())
+    }
+
     fn install(&self, store: &mut ReleaseStore) -> Result<Installed, ReleaseError> {
         store.install(self.manifest.clone(), now(), |entry| self.read(entry))
     }
@@ -189,17 +213,23 @@ fn child_that_is_killed() {
     let mut store = ReleaseStore::open(Path::new(&root), expected(), 120, KEEP).unwrap();
     let mut objects = 0;
     let read = |entry: &ObjectEntry| sample.read(entry);
-    store
-        .install_with(sample.manifest.clone(), now(), read, |reached| {
-            objects += u32::from(reached == Step::ObjectWritten);
-            let in_the_middle = reached != Step::ObjectWritten || objects == HOURS / 2;
-            if format!("{reached:?}") == step && in_the_middle {
-                let pid = std::process::id().to_string();
-                Command::new("kill").args(["-9", &pid]).status().unwrap();
-                thread::sleep(Duration::from_secs(10));
-            }
-        })
-        .unwrap();
+    let on_step = |reached| {
+        objects += u32::from(reached == Step::ObjectWritten);
+        let in_the_middle = reached != Step::ObjectWritten || objects == HOURS / 2;
+        if format!("{reached:?}") == step && in_the_middle {
+            let pid = std::process::id().to_string();
+            Command::new("kill").args(["-9", &pid]).status().unwrap();
+            thread::sleep(Duration::from_secs(10));
+        }
+    };
+    let manifest = sample.manifest.clone();
+    if std::env::var_os("ALA_KILL_COMMIT").is_some() {
+        let seq = manifest.release().seq;
+        store.commit_with(seq, manifest.sha256(), now(), on_step)
+    } else {
+        store.install_with(manifest, now(), read, on_step)
+    }
+    .unwrap();
     panic!("step {step} was not reached");
 }
 
@@ -208,15 +238,16 @@ fn stopped_process_leaves_a_whole_release() {
     // Every step has its own directory and process.
     thread::scope(|scope| {
         for (step, active) in STEPS {
-            scope.spawn(move || stop_at(step, active));
+            scope.spawn(move || stop_at(step, active, false));
+            scope.spawn(move || stop_at(step, active, true));
         }
     });
 }
 
-fn stop_at(step: Step, active: u64) {
+fn stop_at(step: Step, active: u64, is_commit: bool) {
     use std::os::unix::process::ExitStatusExt;
 
-    let root = Root::new(&format!("{step:?}"));
+    let root = Root::new(&format!("{step:?}-{is_commit}"));
     let mut store = root.open();
     for seq in [1, 2] {
         assert_eq!(
@@ -224,9 +255,14 @@ fn stop_at(step: Step, active: u64) {
             Installed::New
         );
     }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if is_commit {
+        Sample::new(3).send(&mut store);
+        command.env("ALA_KILL_COMMIT", "");
+    }
     drop(store);
 
-    let output = Command::new(std::env::current_exe().unwrap())
+    let output = command
         .args(["--exact", "store::releases::tests::child_that_is_killed"])
         .env("ALA_KILL_ROOT", &root.0)
         .env("ALA_KILL_STEP", format!("{step:?}"))
@@ -238,13 +274,30 @@ fn stop_at(step: Step, active: u64) {
     assert_eq!(root.active(), Some(active), "{step:?}");
     let mut store = root.open();
     assert_eq!(root.active(), Some(active), "{step:?}");
-    assert_eq!(store.state().unwrap().high_water, active);
+    let pending = if is_commit && active == 2 { 3 } else { 0 };
+    let high_water = active.max(pending);
+    assert_eq!(
+        numbers_of(&store),
+        (active, pending, high_water),
+        "{step:?}"
+    );
     let kept = if active == 2 { ["1", "2"] } else { ["2", "3"] };
     assert_eq!(root.names(), names(&kept), "{step:?}");
 
-    Sample::new(3).install(&mut store).unwrap();
+    // Nothing has to be sent again.
+    if is_commit {
+        let expected = if active == 2 {
+            Installed::New
+        } else {
+            Installed::Unchanged
+        };
+        assert_eq!(Sample::new(3).commit(&mut store).unwrap(), expected);
+    } else {
+        Sample::new(3).install(&mut store).unwrap();
+    }
     assert_eq!(root.active(), Some(3));
     assert_eq!(root.names(), names(&["2", "3"]));
+    assert_eq!(numbers_of(&store), (3, 0, 3));
 }
 
 #[test]
@@ -274,8 +327,13 @@ fn reader_never_mixes_releases() {
             }
             seen
         });
-        for sample in &samples[1..] {
-            sample.install(&mut store).unwrap();
+        for (sample, is_commit) in samples[1..].iter().zip([true, false].into_iter().cycle()) {
+            if is_commit {
+                sample.send(&mut store);
+                sample.commit(&mut store).unwrap();
+            } else {
+                sample.install(&mut store).unwrap();
+            }
         }
         done.store(true, Ordering::Relaxed);
         reader.join().unwrap()
@@ -605,11 +663,10 @@ fn refused_announcement_changes_nothing() {
         assert_eq!(numbers_of(&store), (1, 2, 2));
     }
     let three = Sample::new(3).manifest;
-    let needed: u64 = three
-        .objects()
-        .iter()
-        .map(|entry| u64::from(entry.bytes))
-        .sum();
+    let needed = space_for(&three);
+    // The blocks and the copy that is made of them.
+    let sizes = three.objects().iter().map(|entry| u64::from(entry.bytes));
+    assert_eq!(needed, 2 * sizes.sum::<u64>());
     let result = store.register(&three, now(), needed - 1);
     assert!(matches!(result, Err(ReleaseError::NoSpace { .. })));
     assert_eq!(numbers_of(&store), (1, 2, 2));
@@ -754,11 +811,7 @@ fn blocks_are_received_in_any_order() {
     // Its blocks are not counted as space that may be taken again.
     let has_no_room_for = |store: &mut ReleaseStore, seq: u32| {
         let next = Sample::new(seq).manifest;
-        let needed: u64 = next
-            .objects()
-            .iter()
-            .map(|entry| u64::from(entry.bytes))
-            .sum();
+        let needed = space_for(&next);
         let result = store.register(&next, now(), needed - 1);
         assert!(
             matches!(result, Err(ReleaseError::NoSpace { .. })),
@@ -840,11 +893,7 @@ fn wrong_block_is_refused_and_changes_nothing() {
 
     // Blocks of the replaced release make room for the next one.
     let (next, _) = large(2);
-    let needed: u64 = next
-        .objects()
-        .iter()
-        .map(|entry| u64::from(entry.bytes))
-        .sum();
+    let needed = space_for(&next);
     let held = 2 * u64::from(BLOCK_BYTES);
     let result = store.register(&next, now(), needed - held - 1);
     assert!(matches!(result, Err(ReleaseError::NoSpace { .. })));
@@ -1040,4 +1089,137 @@ fn killed_process_loses_no_confirmed_block() {
         confirmed = received;
     }
     assert_eq!(confirmed.len(), all_blocks(&manifest).len());
+}
+
+#[test]
+fn release_becomes_active_only_when_it_is_whole() {
+    let root = Root::new("commit");
+    let mut store = root.open();
+    let one = Sample::new(1);
+    assert!(matches!(
+        one.commit(&mut store),
+        Err(ReleaseError::Unknown(_))
+    ));
+    store.register(&one.manifest, now(), PLENTY).unwrap();
+    assert!(matches!(
+        one.commit(&mut store),
+        Err(ReleaseError::Incomplete(_))
+    ));
+    assert_eq!(root.active(), None);
+    one.send(&mut store);
+    let seq = one.manifest.release().seq;
+    let result = store.commit(seq, Sha256Digest::of(b"other"), now());
+    assert!(matches!(result, Err(ReleaseError::Conflict(_))));
+    let late = "2026-01-04T10:00:00Z".parse().unwrap();
+    let result = store.commit(seq, one.manifest.sha256(), late);
+    assert!(matches!(result, Err(ReleaseError::NotAdmitted(_))));
+    assert_eq!(numbers_of(&store), (0, 1, 1));
+
+    assert_eq!(one.commit(&mut store).unwrap(), Installed::New);
+    assert_eq!(root.active(), Some(1));
+    let active = ReleaseReader::new(&root.0).active().unwrap().unwrap();
+    assert_eq!(active.manifest().body(), one.manifest.body());
+    assert_eq!(numbers(&active).unwrap(), [1.0].into());
+    assert!(!root.0.join("pending/1").exists());
+    // The answer was lost, also a restart is not noticed.
+    assert_eq!(one.commit(&mut store).unwrap(), Installed::Unchanged);
+    drop(store);
+    let mut store = root.open();
+    assert_eq!(one.commit(&mut store).unwrap(), Installed::Unchanged);
+    let result = store.commit(seq, Sha256Digest::of(b"other"), now());
+    assert!(matches!(result, Err(ReleaseError::Conflict(_))));
+    assert_eq!(numbers_of(&store), (1, 0, 1));
+
+    // A late commit does not bring an old release back.
+    for seq in [2, 3] {
+        let sample = Sample::new(seq);
+        sample.send(&mut store);
+        sample.commit(&mut store).unwrap();
+    }
+    assert!(matches!(one.commit(&mut store), Err(ReleaseError::Gone(_))));
+    let result = Sample::new(2).commit(&mut store);
+    assert!(matches!(result, Err(ReleaseError::Superseded(_))));
+    assert_eq!(root.active(), Some(3));
+    assert_eq!(root.names(), names(&["2", "3"]));
+}
+
+#[test]
+fn refused_commit_keeps_the_active_release() {
+    let root = Root::new("refused-commit");
+    let mut store = root.open();
+    Sample::new(1).install(&mut store).unwrap();
+
+    // Damaged on the disk after it was confirmed: only this object is sent again.
+    let two = Sample::new(2);
+    two.send(&mut store);
+    fs::write(root.0.join("pending/2/h010.0"), b"other").unwrap();
+    assert!(matches!(
+        two.commit(&mut store),
+        Err(ReleaseError::Incomplete(_))
+    ));
+    assert_eq!(numbers_of(&store), (1, 2, 2));
+    assert_eq!(root.names(), names(&["1"]));
+    let missing = store.missing(two.manifest.release().seq).unwrap();
+    assert_eq!(missing.missing.len(), 1);
+    assert_eq!(missing.missing[0].id, ObjectId::hour(10).unwrap());
+    two.send(&mut store);
+    two.commit(&mut store).unwrap();
+    assert_eq!(root.active(), Some(2));
+
+    // Every object is good, but they contradict the mode of the release.
+    let at = crate::geo::Cell::new(166, 166).unwrap();
+    let unmarked = |hour: &mut Hour| hour.set(HourField::Flags, at, Some(0.0)).unwrap();
+    let three = Sample::with(3, |_| {}, unmarked);
+    three.send(&mut store);
+    let error = three.commit(&mut store).unwrap_err();
+    assert!(matches!(
+        error,
+        ReleaseError::Invalid(VerifyError::Inconsistent { .. })
+    ));
+    assert_eq!(numbers_of(&store), (2, 3, 3));
+    assert_eq!(root.active(), Some(2));
+    // The next one is not disturbed.
+    let four = Sample::new(4);
+    four.send(&mut store);
+    four.commit(&mut store).unwrap();
+    assert_eq!(root.names(), names(&["2", "4"]));
+}
+
+#[test]
+fn damaged_active_release_gives_way_to_an_earlier_one() {
+    let root = Root::new("fall-back");
+    let mut store = root.open();
+    let active = |store: &mut ReleaseStore| {
+        let found = store.check_active().unwrap();
+        let seq = found.manifest.map(|manifest| manifest.release().seq.get());
+        (seq, found.damage.map(|damage| damage.to_string()))
+    };
+    assert_eq!(active(&mut store), (None, None));
+    Sample::new(1).install(&mut store).unwrap();
+    assert_eq!(active(&mut store), (Some(1), None));
+    Sample::new(2).install(&mut store).unwrap();
+    store
+        .register(&Sample::new(5).manifest, now(), PLENTY)
+        .unwrap();
+    fs::write(root.path("2/h071.zst"), b"other").unwrap();
+    let (seq, damage) = active(&mut store);
+    assert_eq!(seq, Some(1));
+    assert!(damage.unwrap().starts_with("release 2 is damaged"));
+    assert_eq!(root.active(), Some(1));
+    assert_eq!(root.names(), names(&["1"]));
+    // The number is not free again, and what is being received stays.
+    assert_eq!(numbers_of(&store), (1, 5, 5));
+    let two = Seq::try_from(2).unwrap();
+    assert!(matches!(store.missing(two), Err(ReleaseError::Gone(_))));
+    assert_eq!(active(&mut store), (Some(1), None));
+
+    // There is nothing to go back to, so the damage stays visible.
+    fs::remove_dir_all(root.path("1")).unwrap();
+    store.check_active().unwrap_err();
+    assert!(matches!(
+        ReleaseReader::new(&root.0).active(),
+        Err(ReleaseError::Damaged { .. })
+    ));
+    Sample::new(6).install(&mut store).unwrap();
+    assert_eq!(active(&mut store), (Some(6), None));
 }

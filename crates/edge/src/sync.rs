@@ -14,9 +14,9 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use rustls::time_provider::TimeProvider;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::runtime::{self, Runtime};
 use tokio::time;
@@ -24,7 +24,7 @@ use tokio::time;
 use ala::config::{EdgeSettings, Loaded};
 use ala::domain::{Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::node::log;
-use ala::store::{ReleaseError, ReleaseStore, free_bytes};
+use ala::store::{Installed, ReleaseError, ReleaseStore, free_bytes};
 use ala::wire::{
     AdmissionError, BLOCK_BYTES, BlockId, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing,
     Moment, ObjectError, ObjectId, SyncStatus,
@@ -46,6 +46,7 @@ const CERTIFICATE_PERIOD: Duration = Duration::from_secs(24 * 3600);
 
 /// For the body of one request.
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const COMMIT_MAX_BYTES: usize = 1024;
 const BLOCK_DIGEST_HEADER: &str = "x-block-sha256";
 
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
@@ -58,6 +59,7 @@ const GONE: Refusal = Refusal::new(StatusCode::GONE, "release_gone");
 // The valley server has to choose another number.
 const CONFLICT: Refusal = Refusal::new(StatusCode::CONFLICT, "digest_conflict");
 const OLD_NUMBER: Refusal = Refusal::new(StatusCode::CONFLICT, "old_number");
+const INCOMPLETE: Refusal = Refusal::new(StatusCode::CONFLICT, "release_incomplete");
 const COMPLETE: Refusal = Refusal::new(StatusCode::CONFLICT, "release_complete");
 const BLOCK_CONFLICT: Refusal = Refusal::new(StatusCode::CONFLICT, "block_conflict");
 // Damaged on the way, or on the disk. It may be sent again.
@@ -71,6 +73,7 @@ const FUTURE: Refusal = unprocessable("release_from_future");
 const EXPIRED: Refusal = unprocessable("release_expired");
 const OLD_ANCHOR: Refusal = unprocessable("old_anchor");
 
+const INCONSISTENT: Refusal = unprocessable("release_invalid");
 const NO_BLOCK: Refusal = unprocessable("block_unknown");
 const BLOCK_LENGTH: Refusal = unprocessable("block_length");
 const OBJECT_INVALID: Refusal = unprocessable("object_invalid");
@@ -141,6 +144,10 @@ fn router(sync: Arc<Sync>) -> Router {
             "/sync/v1/releases/{seq}/objects/{object}/blocks/{block}",
             put(put_block).layer(DefaultBodyLimit::max(BLOCK_BYTES as usize)),
         )
+        .route(
+            "/sync/v1/releases/{seq}/commit",
+            post(commit).layer(DefaultBodyLimit::max(COMMIT_MAX_BYTES)),
+        )
         .fallback(async || Refusal::NOT_FOUND)
         .method_not_allowed_fallback(async || Refusal::METHOD)
         .with_state(sync)
@@ -204,6 +211,24 @@ async fn put_block(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Commit {
+    manifest_sha256: Sha256Digest,
+}
+
+async fn commit(
+    State(sync): State<Arc<Sync>>,
+    seq: Result<Path<u64>, PathRejection>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    let seq = number(seq)?;
+    let body = body(request).await?;
+    let commit: Commit = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    blocking(move || sync.commit(seq, commit.manifest_sha256)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 fn one_digest(headers: &HeaderMap) -> Option<Sha256Digest> {
     let mut values = headers.get_all(BLOCK_DIGEST_HEADER).iter();
     let digest = values.next()?.to_str().ok()?.parse().ok()?;
@@ -246,7 +271,9 @@ fn refuse(error: &ReleaseError) -> Refusal {
     log("sync", format_args!("request refused: {error}"));
     match error {
         ReleaseError::Conflict(_) => CONFLICT,
-        ReleaseError::OldNumber { .. } => OLD_NUMBER,
+        ReleaseError::OldNumber { .. } | ReleaseError::Superseded(_) => OLD_NUMBER,
+        ReleaseError::Incomplete(_) => INCOMPLETE,
+        ReleaseError::Invalid(_) => INCONSISTENT,
         ReleaseError::OldAnchor { .. } => OLD_ANCHOR,
         ReleaseError::NoSpace { .. } => NO_SPACE,
         ReleaseError::Io { source, .. } if source.kind() == io::ErrorKind::StorageFull => NO_SPACE,
@@ -320,6 +347,17 @@ impl Sync {
         store
             .put_block(seq, id, sha256, bytes, self.now()?, self.free()?)
             .map_err(|error| refuse(&error))
+    }
+
+    fn commit(&self, seq: Seq, manifest_sha256: Sha256Digest) -> Result<(), Refusal> {
+        let mut store = self.store();
+        let installed = store
+            .commit(seq, manifest_sha256, self.now()?)
+            .map_err(|error| refuse(&error))?;
+        if installed == Installed::New {
+            log("sync", format_args!("release {seq} is active"));
+        }
+        Ok(())
     }
 
     fn register(&self, seq: Seq, body: Vec<u8>) -> Result<Missing, Refusal> {

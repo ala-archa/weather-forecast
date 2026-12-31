@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use ala::config::{ConfigError, EdgeSettings, Loaded, load_edge, load_edge_in_lab};
 use ala::node::{Node, log};
-use ala::store::{Installed, ReleaseReader, ReleaseStore, read_bounded};
+use ala::store::{Installed, ReleaseStore, read_bounded};
 use ala::wire::{Expected, MANIFEST_MAX_BYTES, Manifest, OBJECT_MAX_BYTES};
 
 const USAGE_ERROR: u8 = 2;
@@ -87,16 +87,25 @@ fn finish(result: Result<Infallible, Box<dyn Error>>) -> ExitCode {
 /// Owns the state directory and answers to the valley server.
 fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
     let node = Node::start("edge", config)?;
-    let store = open_store(config)?;
-    // A damaged release must not stop the node, a new one may still come.
-    let active = ReleaseReader::new(&config.node.root).active();
-    match active.and_then(|release| release.map(|release| release.verify()).transpose()) {
-        Ok(Some(release)) => {
-            let release = release.manifest().release();
-            let (seq, anchor) = (release.seq, release.anchor);
-            log("edge", format_args!("release {seq} of {anchor} is active"));
+    let mut store = open_store(config)?;
+    match store.check_active() {
+        Ok(active) => {
+            if let Some(damage) = active.damage {
+                log(
+                    "edge",
+                    format_args!("went back to an earlier release: {damage}"),
+                );
+            }
+            match active.manifest {
+                Some(manifest) => {
+                    let release = manifest.release();
+                    let (seq, anchor) = (release.seq, release.anchor);
+                    log("edge", format_args!("release {seq} of {anchor} is active"));
+                }
+                None => log("edge", "there is no release yet"),
+            }
         }
-        Ok(None) => log("edge", "there is no release yet"),
+        // It must not stop the node, a new release may still come.
         Err(error) => log("edge", format_args!("active release is unusable: {error}")),
     }
     // Dropping the runtime would close the listener.

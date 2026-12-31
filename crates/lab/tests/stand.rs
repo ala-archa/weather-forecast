@@ -979,3 +979,108 @@ fn release_is_continued_after_a_restart_of_both_nodes() {
         (200, expected)
     );
 }
+
+#[test]
+fn published_release_replaces_the_shown_one_at_once() {
+    let stand = Stand::prepared("published");
+    stand.up();
+    let release = format!("{SPEC}/fixtures/complete");
+    let source = fs::read(format!("{release}/manifest.json")).unwrap();
+    let source: serde_json::Value = serde_json::from_slice(&source).unwrap();
+    let first = source["seq"].as_u64().unwrap();
+    let refusal = |code: u16, error: &str| (code, serde_json::json!({ "error": error }));
+    let done = (204, serde_json::Value::Null);
+    let commit = |seq: u64, digest: &str| {
+        let body = serde_json::json!({ "manifest_sha256": digest }).to_string();
+        let request = format!("POST /sync/v1/releases/{seq}/commit");
+        private_call(&stand, &request, body.as_bytes())
+    };
+    let send = |seq: u64| {
+        let mut manifest = source.clone();
+        manifest["seq"] = seq.into();
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let path = format!("/sync/v1/releases/{seq}");
+        let (code, answer) = private_call(&stand, &format!("PUT {path}"), &manifest);
+        assert_eq!(code, 200);
+        let digest = answer["manifest_sha256"].as_str().unwrap().to_owned();
+        assert_eq!(commit(seq, &digest), refusal(409, "release_incomplete"));
+        // The last objects go first.
+        for object in answer["missing"].as_array().unwrap().iter().rev() {
+            let name = object["id"].as_str().unwrap();
+            let bytes = fs::read(format!("{release}/{name}.zst")).unwrap();
+            let request = format!(
+                "PUT {path}/objects/{name}/blocks/0 HTTP/1.1\r\nX-Block-SHA256: {}\r\nX-Rest:",
+                ala::domain::Sha256Digest::of(&bytes)
+            );
+            assert_eq!(private_call(&stand, &request, &bytes), done, "{name}");
+        }
+        digest
+    };
+    let shown = |seq: u64| stand.answer(&format!("/map/v1/releases/{seq}"));
+
+    let digest = send(first);
+    assert_eq!(stand.status().0, "empty");
+    assert_eq!(
+        commit(first, &"0".repeat(64)),
+        refusal(409, "digest_conflict")
+    );
+    let bad = private_call(
+        &stand,
+        &format!("POST /sync/v1/releases/{first}/commit"),
+        b"{}",
+    );
+    assert_eq!(bad, refusal(400, "bad_request"));
+    assert_eq!(commit(first, &digest), done);
+    // The first answer was lost.
+    assert_eq!(commit(first, &digest), done);
+    assert_eq!(stand.status().1, Some(first));
+    let held = shown(first);
+    assert!(held.starts_with("HTTP/1.1 200"), "{held}");
+    let body = |answer: &str| answer.split_once("\r\n\r\n").unwrap().1.to_owned();
+
+    // Two clients hold the first release while the next ones come.
+    let done_all = std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|scope| {
+        let clients = [0, 1].map(|_| {
+            scope.spawn(|| {
+                let mut codes = Vec::new();
+                while !done_all.load(std::sync::atomic::Ordering::Relaxed) {
+                    let answer = shown(first);
+                    if answer.starts_with("HTTP/1.1 200") {
+                        assert_eq!(body(&answer), body(&held));
+                    } else {
+                        assert!(answer.starts_with("HTTP/1.1 410"), "{answer}");
+                    }
+                    codes.push(answer[9..12].to_owned());
+                    thread::sleep(Duration::from_millis(20));
+                }
+                codes.dedup();
+                codes
+            })
+        });
+        for seq in [first + 1, first + 2] {
+            let digest = send(seq);
+            assert_eq!(stand.status().1, Some(seq - 1));
+            assert_eq!(commit(seq, &digest), done);
+            assert_eq!(stand.status().1, Some(seq));
+        }
+        thread::sleep(Duration::from_millis(200));
+        done_all.store(true, std::sync::atomic::Ordering::Relaxed);
+        for client in clients {
+            assert_eq!(client.join().unwrap(), ["200", "410"]);
+        }
+    });
+    assert_eq!(commit(first, &digest), refusal(410, "release_gone"));
+    assert!(shown(first + 1).starts_with("HTTP/1.1 200"));
+
+    // The active release is spoiled while the node is stopped.
+    stand.down();
+    let file = stand.state(&format!("edge/releases/{}/h003.zst", first + 2));
+    fs::write(file, b"other").unwrap();
+    stand.up();
+    assert_eq!(stand.status().1, Some(first + 1));
+    let log = stand.log("edge");
+    assert!(log.contains("went back to an earlier release"), "{log}");
+    let (_, status) = private_call(&stand, PRIVATE_STATUS, b"");
+    assert_eq!(status["high_water"], first + 2);
+}

@@ -11,7 +11,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
-use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, received_bytes};
+use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, join_blocks, received_bytes, space_for};
 use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
 use crate::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use crate::wire::{
@@ -76,8 +76,12 @@ pub enum ReleaseError {
     NoSpace { seq: Seq, needed: u64, free: u64 },
     #[error("release {0} has not been announced")]
     Unknown(Seq),
+    #[error("release {0} has been replaced by a newer one")]
+    Superseded(Seq),
     #[error("release {0} is installed already")]
     Complete(Seq),
+    #[error("release {0} still needs some blocks")]
+    Incomplete(Seq),
     #[error("release has no block {0}")]
     NoBlock(BlockId),
     #[error("block {id} has {actual} bytes instead of {expected}")]
@@ -107,6 +111,15 @@ pub enum Installed {
     New,
     /// The very same release was active already.
     Unchanged,
+}
+
+/// What was found when the active release was checked.
+#[derive(Debug)]
+pub struct CheckedActive {
+    /// Absent before the first release.
+    pub manifest: Option<Manifest>,
+    /// Damage of a later release, that is why an earlier one is active now.
+    pub damage: Option<ReleaseError>,
 }
 
 /// Numbers of releases, all of one moment.
@@ -198,13 +211,81 @@ impl ReleaseStore {
         read: impl FnMut(&ObjectEntry) -> io::Result<Vec<u8>>,
         mut on_step: impl FnMut(Step),
     ) -> Result<Installed, ReleaseError> {
-        let seq = manifest.release().seq;
         if self.is_active(&manifest)? {
             return Ok(Installed::Unchanged);
         }
         self.require_newer(&manifest)?;
         manifest.admit(&self.expected, now, self.clock_error_s)?;
+        self.publish(manifest, read, &mut on_step)
+    }
 
+    /// Makes the announced release active when all its blocks are here.
+    ///
+    /// The same again changes nothing, so a lost answer may be asked for once more. The
+    /// caller must trust its clock.
+    pub fn commit(
+        &mut self,
+        seq: Seq,
+        manifest_sha256: Sha256Digest,
+        now: UtcInstant,
+    ) -> Result<Installed, ReleaseError> {
+        self.commit_with(seq, manifest_sha256, now, |_| {})
+    }
+
+    fn commit_with(
+        &mut self,
+        seq: Seq,
+        manifest_sha256: Sha256Digest,
+        now: UtcInstant,
+        mut on_step: impl FnMut(Step),
+    ) -> Result<Installed, ReleaseError> {
+        if let Some(active) = active_row(&self.database)?
+            && active.seq == seq
+        {
+            return if active.manifest_sha256 == manifest_sha256 {
+                Ok(Installed::Unchanged)
+            } else {
+                Err(ReleaseError::Conflict(seq))
+            };
+        }
+        let manifest = self.awaited(seq).map_err(|error| match error {
+            // It was active once and must not become active again.
+            ReleaseError::Complete(seq) => ReleaseError::Superseded(seq),
+            other => other,
+        })?;
+        if manifest.sha256() != manifest_sha256 {
+            return Err(ReleaseError::Conflict(seq));
+        }
+        manifest.admit(&self.expected, now, self.clock_error_s)?;
+        if self.missing_of(&manifest)?.count() > 0 {
+            return Err(ReleaseError::Incomplete(seq));
+        }
+        let blocks = self.pending_dir(seq);
+        let objects = manifest.objects().to_vec();
+        let read = |entry: &ObjectEntry| join_blocks(&blocks, entry);
+        let result = self.publish(manifest, read, &mut on_step);
+        if let Err(ReleaseError::Invalid(
+            VerifyError::Missing(id)
+            | VerifyError::Read { id, .. }
+            | VerifyError::Invalid { id, .. },
+        )) = &result
+            && let Some(entry) = objects.iter().find(|entry| entry.id == *id)
+        {
+            // It was good when it came, so the disk has damaged it since then.
+            self.forget_object(seq, entry)?;
+            return Err(ReleaseError::Incomplete(seq));
+        }
+        result
+    }
+
+    /// Writes a release aside, checks it and moves the pointer to it.
+    fn publish(
+        &mut self,
+        manifest: Manifest,
+        read: impl FnMut(&ObjectEntry) -> io::Result<Vec<u8>>,
+        mut on_step: impl FnMut(Step),
+    ) -> Result<Installed, ReleaseError> {
+        let seq = manifest.release().seq;
         let staging = self.staging_dir(seq);
         let verified = match self.stage(&staging, manifest, read, &mut on_step) {
             Ok(verified) => verified,
@@ -262,11 +343,7 @@ impl ReleaseStore {
         // An unfinished release may have expired since it was announced.
         manifest.admit(&self.expected, now, self.clock_error_s)?;
         if known.is_none() {
-            let needed = manifest
-                .objects()
-                .iter()
-                .map(|entry| u64::from(entry.bytes))
-                .sum();
+            let needed = space_for(manifest);
             // Its place will be free, a nearly full disk must not keep an old release.
             let free = free.saturating_add(received_bytes(&self.database)?);
             if needed > free {
@@ -334,12 +411,12 @@ impl ReleaseStore {
 
     /// Neither the number nor the time may go back.
     fn require_newer(&self, manifest: &Manifest) -> Result<(), ReleaseError> {
-        let release = manifest.release();
-        let (seq, anchor) = (release.seq, release.anchor);
+        let seq = manifest.release().seq;
         let high_water = self.state()?.high_water;
         if seq.get() <= high_water {
             return Err(ReleaseError::OldNumber { seq, high_water });
         }
+        let anchor = manifest.release().anchor;
         match active_row(&self.database)? {
             Some(active) if anchor < active.anchor => Err(ReleaseError::OldAnchor {
                 anchor,
@@ -424,6 +501,68 @@ impl ReleaseStore {
             high_water: u64::try_from(high_water)
                 .map_err(|_| ReleaseError::DatabaseValue(high_water.to_string()))?,
         })
+    }
+
+    /// Checks every object of the active release. When it is damaged, goes back to the
+    /// latest whole one, its number stays taken.
+    ///
+    /// Without a whole release nothing is changed and the damage is the error.
+    pub fn check_active(&mut self) -> Result<CheckedActive, ReleaseError> {
+        let Some(active) = active_row(&self.database)? else {
+            return Ok(CheckedActive {
+                manifest: None,
+                damage: None,
+            });
+        };
+        let whole = |row: &Row| {
+            let release = load(&self.releases, row)?;
+            release.verify().map(|_| release.manifest)
+        };
+        let damage = match whole(&active) {
+            Ok(manifest) => {
+                return Ok(CheckedActive {
+                    manifest: Some(manifest),
+                    damage: None,
+                });
+            }
+            Err(error) => error,
+        };
+        let mut damaged = vec![active.seq];
+        for seq in self.earlier(active.seq)? {
+            let Some(row) = row_of(&self.database, seq)? else {
+                continue;
+            };
+            let Ok(manifest) = whole(&row) else {
+                damaged.push(seq);
+                continue;
+            };
+            let transaction = self
+                .database
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute("UPDATE state SET active = ?1", [to_sql(seq)?])?;
+            for &seq in &damaged {
+                transaction.execute("DELETE FROM releases WHERE seq = ?1", [to_sql(seq)?])?;
+            }
+            transaction.commit()?;
+            for seq in damaged {
+                // The next start repeats a failed removal.
+                let _ = self.remove(seq, &mut |_| {});
+            }
+            return Ok(CheckedActive {
+                manifest: Some(manifest),
+                damage: Some(damage),
+            });
+        }
+        Err(damage)
+    }
+
+    /// Kept releases before the given one, the latest first.
+    fn earlier(&self, seq: Seq) -> Result<Vec<Seq>, ReleaseError> {
+        let mut query = self
+            .database
+            .prepare("SELECT seq FROM releases WHERE seq < ?1 ORDER BY seq DESC")?;
+        let rows = query.query_map([to_sql(seq)?], |row| row.get::<_, i64>(0))?;
+        rows.map(|seq| from_sql(seq?)).collect()
     }
 
     /// Takes a release out of sight at once, so that readers do not see a part of it.
@@ -520,7 +659,7 @@ impl ReleaseReader {
                 return Ok(None);
             };
             // Between the two reads the release could be replaced and removed.
-            match self.load(&row) {
+            match load(&self.root.join(RELEASES), &row) {
                 Err(ReleaseError::Gone(seq)) if last != Some(seq) => last = Some(seq),
                 Err(ReleaseError::Gone(seq)) => {
                     return Err(damaged(seq, "its directory is missing"));
@@ -534,21 +673,21 @@ impl ReleaseReader {
             ReleaseError::Gone,
         ))
     }
+}
 
-    fn load(&self, row: &Row) -> Result<StoredRelease, ReleaseError> {
-        let seq = row.seq;
-        let dir = release_dir(&self.root.join(RELEASES), seq);
-        let body = read_bounded(&dir.join(MANIFEST), MANIFEST_MAX_BYTES as u64)
-            .map_err(|error| read_error(&dir, seq, MANIFEST, error))?;
-        if Sha256Digest::of(&body) != row.manifest_sha256 {
-            return Err(damaged(seq, "its manifest is changed"));
-        }
-        let manifest = Manifest::parse(body).map_err(|error| damaged(seq, error))?;
-        if manifest.release().seq != seq {
-            return Err(damaged(seq, "its manifest has another number"));
-        }
-        Ok(StoredRelease { dir, manifest })
+fn load(releases: &Path, row: &Row) -> Result<StoredRelease, ReleaseError> {
+    let seq = row.seq;
+    let dir = release_dir(releases, seq);
+    let body = read_bounded(&dir.join(MANIFEST), MANIFEST_MAX_BYTES as u64)
+        .map_err(|error| read_error(&dir, seq, MANIFEST, error))?;
+    if Sha256Digest::of(&body) != row.manifest_sha256 {
+        return Err(damaged(seq, "its manifest is changed"));
     }
+    let manifest = Manifest::parse(body).map_err(|error| damaged(seq, error))?;
+    if manifest.release().seq != seq {
+        return Err(damaged(seq, "its manifest has another number"));
+    }
+    Ok(StoredRelease { dir, manifest })
 }
 
 /// One release as it was installed. Everything read from it belongs together.
