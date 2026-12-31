@@ -35,7 +35,7 @@ pub(super) const MESSAGE_MAX_BYTES: u64 = 32_000_000;
 const IN_FLIGHT: usize = 4;
 const STARTS_PER_SECOND: u32 = 4;
 /// Every one holds a field of the whole Earth.
-const DECODERS: usize = 3;
+pub(super) const DECODERS: usize = 3;
 /// After so many files in a row without a single field the others are left alone.
 pub(super) const USELESS_MAX: u32 = 4;
 
