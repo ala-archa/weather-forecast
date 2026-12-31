@@ -24,6 +24,14 @@ pub struct Window {
     pub count: u32,
 }
 
+impl Window {
+    /// Whether all the requested hours may be shown, at least one is required.
+    pub fn contains(self, first: u32, count: u32) -> bool {
+        let end = |first: u32, count: u32| u64::from(first) + u64::from(count);
+        count > 0 && first >= self.first && end(first, count) <= end(self.first, self.count)
+    }
+}
+
 /// Ages at which a release changes its state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Freshness {

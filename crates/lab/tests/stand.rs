@@ -134,17 +134,22 @@ impl Stand {
         assert!(output.status.success(), "{}", text(&output));
     }
 
-    /// Public status as a browser in the hut sees it: state, number, first hour, hours.
-    fn status(&self) -> (String, Option<u64>, u64, u64) {
+    /// Successful answer of the map inside of the stand.
+    fn fetch(&self, path: &str) -> serde_json::Value {
         let (supervisor, map) = (
             self.process("lab", "supervise"),
             self.process("edge", "map"),
         );
-        let output = in_place_of(supervisor, map, "fetch 127.0.0.1:9080 /map/v1/status");
-        let answer = text(&output);
+        let command = format!("fetch 127.0.0.1:9080 '{path}'");
+        let answer = text(&in_place_of(supervisor, map, &command));
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         let body = answer.split_once("\r\n\r\n").unwrap().1;
-        let status: serde_json::Value = serde_json::from_str(body).unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    /// Public status as a browser in the hut sees it: state, number, first hour, hours.
+    fn status(&self) -> (String, Option<u64>, u64, u64) {
+        let status = self.fetch("/map/v1/status");
         (
             status["state"].as_str().unwrap().to_owned(),
             status["seq"].as_u64(),
@@ -294,6 +299,9 @@ fn map_is_empty_first_and_then_shows_only_real_hours() {
     stand.import(&format!("{SPEC}/fixtures/complete"));
     stand.up();
     assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 0, 72));
+    let point = stand.fetch("/map/v1/releases/1/point?col=25&row=17&first=0&count=72");
+    assert_eq!(point["series"].as_array().unwrap().len(), 72);
+    assert!(point["z_m"].is_i64());
     for (hours, state, first, usable) in [
         (3, "aging", 3, 72),
         (9, "stale", 12, 72),

@@ -1,0 +1,162 @@
+//! Running process of the map and a small HTTP client for it.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::Duration;
+
+use ala::clock::LabClock;
+use serde_json::Value;
+
+use super::Edge;
+
+pub struct Map {
+    pub edge: Edge,
+    address: SocketAddr,
+    process: Option<Child>,
+}
+
+/// Address below the range that the kernel gives out by itself, so it stays free
+/// while the process of the map restarts.
+fn free_address() -> SocketAddr {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = 20_000 + u16::try_from(std::process::id() % 1000).unwrap() * 10;
+    loop {
+        let port = start + NEXT.fetch_add(1, Ordering::Relaxed);
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        if TcpListener::bind(address).is_ok() {
+            return address;
+        }
+    }
+}
+
+pub struct Answer {
+    pub code: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
+impl Map {
+    pub fn start(test: &str) -> Self {
+        let edge = Edge::new(test);
+        let address = free_address();
+        let mut map = Self {
+            edge,
+            address,
+            process: None,
+        };
+        map.edit("edge", "127.0.0.1:9080", &address.to_string());
+        map.restart();
+        map
+    }
+
+    pub fn edit(&self, file: &str, from: &str, to: &str) {
+        let path = self.edge.dir.join(format!("config/{file}.yaml"));
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains(from));
+        fs::write(path, content.replace(from, to)).unwrap();
+    }
+
+    fn log_file(&self) -> PathBuf {
+        self.edge.dir.join("map.log")
+    }
+
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.log_file()).unwrap()
+    }
+
+    pub fn restart(&mut self) {
+        self.stop();
+        let log = fs::File::create(self.log_file()).unwrap();
+        let mut child = self
+            .edge
+            .on_stand("map")
+            .stdout(Stdio::piped())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        self.process = Some(child);
+        let mut line = String::new();
+        BufReader::new(output).read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "{}", self.log());
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut process) = self.process.take() {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
+    }
+
+    pub fn request(&self, method: &str, path: &str) -> Answer {
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let request = format!("{method} {path} HTTP/1.1\r\nHost: hut\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let code = lines.next().unwrap().split(' ').nth(1).unwrap();
+        Answer {
+            code: code.parse().unwrap(),
+            headers: lines
+                .map(|line| line.split_once(": ").unwrap())
+                .map(|(name, value)| (name.to_lowercase(), value.to_owned()))
+                .collect(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// Code of a refusal, its body follows the contract and tells nothing else.
+    pub fn refusal(&self, method: &str, path: &str) -> (u16, String) {
+        let answer = self.request(method, path);
+        assert_eq!(answer.headers["cache-control"], "no-store");
+        assert_eq!(answer.headers["content-type"], "application/json");
+        let body: Value = serde_json::from_str(&answer.body).unwrap();
+        let fields = body.as_object().unwrap();
+        assert_eq!(fields.len(), 1);
+        let error = fields["error"].as_str().unwrap();
+        assert!(!error.is_empty() && error.len() <= 80);
+        let allowed = |symbol: u8| symbol.is_ascii_alphanumeric() || b"_.-".contains(&symbol);
+        assert!(error.bytes().all(allowed), "{error}");
+        (answer.code, error.to_owned())
+    }
+
+    /// Moves only the wall clock, as someone who sets the time by hand.
+    pub fn set_clock_back(&self, seconds: i64) {
+        let file = self.edge.dir.join("state/clock.json");
+        let mut time: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        time["offset_s"] = (time["offset_s"].as_i64().unwrap() - seconds).into();
+        fs::write(file.with_extension("new"), time.to_string()).unwrap();
+        fs::rename(file.with_extension("new"), file).unwrap();
+    }
+
+    pub fn advance(&self, seconds: u32) {
+        let clock = LabClock::open(self.edge.dir.join("state/clock.json"));
+        clock.advance(seconds).unwrap();
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Schema of an answer from the contract.
+pub fn schema(name: &str) -> Value {
+    let contract = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contracts/map.openapi.json"
+    );
+    let contract: Value = serde_json::from_slice(&fs::read(contract).unwrap()).unwrap();
+    contract["components"]["schemas"][name].clone()
+}

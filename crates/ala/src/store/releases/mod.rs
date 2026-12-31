@@ -99,8 +99,8 @@ pub struct ReleaseStore {
     database: Connection,
 }
 
-/// Row of the active release.
-struct Active {
+/// What the database knows about a release.
+struct Row {
     seq: Seq,
     manifest_sha256: Sha256Digest,
     anchor: UtcHour,
@@ -301,7 +301,7 @@ impl ReleaseStore {
     }
 }
 
-/// Finds the active release. Never writes, any process may use it.
+/// Finds installed releases. Never writes, any process may use it.
 #[derive(Debug, Clone)]
 pub struct ReleaseReader {
     root: PathBuf,
@@ -314,6 +314,32 @@ impl ReleaseReader {
 
     /// The release that is active now, absent before the first one.
     pub fn active(&self) -> Result<Option<StoredRelease>, ReleaseError> {
+        self.find(active_row)
+    }
+
+    /// The active release or an earlier one that is still kept.
+    ///
+    /// Absent when the number has not become active yet. Smaller numbers that are not
+    /// kept are reported as gone.
+    pub fn release(&self, seq: Seq) -> Result<Option<StoredRelease>, ReleaseError> {
+        self.find(|database| {
+            // Both queries have to see the same state.
+            let transaction = database.unchecked_transaction()?;
+            match active_row(&transaction)? {
+                Some(active) if active.seq == seq => Ok(Some(active)),
+                Some(active) if active.seq > seq => row_of(&transaction, seq)?
+                    .map(Some)
+                    .ok_or(ReleaseError::Gone(seq)),
+                _ => Ok(None),
+            }
+        })
+    }
+
+    /// Loads the release chosen by a query of the database.
+    fn find(
+        &self,
+        choose: impl Fn(&Connection) -> Result<Option<Row>, ReleaseError>,
+    ) -> Result<Option<StoredRelease>, ReleaseError> {
         let path = self.root.join(DATABASE);
         if !path.try_exists().map_err(at(&path))? {
             return Ok(None);
@@ -329,11 +355,11 @@ impl ReleaseReader {
         }
         let mut last = None;
         for _ in 0..READ_ATTEMPTS {
-            let Some(active) = active_row(&database)? else {
+            let Some(row) = choose(&database)? else {
                 return Ok(None);
             };
             // Between the two reads the release could be replaced and removed.
-            match self.load(&active) {
+            match self.load(&row) {
                 Err(ReleaseError::Gone(seq)) if last != Some(seq) => last = Some(seq),
                 Err(ReleaseError::Gone(seq)) => {
                     return Err(damaged(seq, "its directory is missing"));
@@ -348,12 +374,12 @@ impl ReleaseReader {
         ))
     }
 
-    fn load(&self, active: &Active) -> Result<StoredRelease, ReleaseError> {
-        let seq = active.seq;
+    fn load(&self, row: &Row) -> Result<StoredRelease, ReleaseError> {
+        let seq = row.seq;
         let dir = release_dir(&self.root.join(RELEASES), seq);
         let body = read_bounded(&dir.join(MANIFEST), MANIFEST_MAX_BYTES as u64)
             .map_err(|error| read_error(&dir, seq, MANIFEST, error))?;
-        if Sha256Digest::of(&body) != active.manifest_sha256 {
+        if Sha256Digest::of(&body) != row.manifest_sha256 {
             return Err(damaged(seq, "its manifest is changed"));
         }
         let manifest = Manifest::parse(body).map_err(|error| damaged(seq, error))?;
@@ -427,12 +453,17 @@ fn database_version(database: &Connection) -> Result<i64, ReleaseError> {
     Ok(database.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-fn active_row(database: &Connection) -> Result<Option<Active>, ReleaseError> {
+fn active_row(database: &Connection) -> Result<Option<Row>, ReleaseError> {
+    let active: Option<i64> =
+        database.query_row("SELECT active FROM state", [], |row| row.get(0))?;
+    active.map_or(Ok(None), |seq| row_of(database, from_sql(seq)?))
+}
+
+fn row_of(database: &Connection, seq: Seq) -> Result<Option<Row>, ReleaseError> {
     let row = database
         .query_row(
-            "SELECT seq, manifest_sha256, anchor FROM releases
-             JOIN state ON state.active = releases.seq",
-            [],
+            "SELECT seq, manifest_sha256, anchor FROM releases WHERE seq = ?1",
+            [to_sql(seq)?],
             |row| {
                 let texts = (row.get::<_, String>(1)?, row.get::<_, String>(2)?);
                 Ok((row.get::<_, i64>(0)?, texts))
@@ -441,7 +472,7 @@ fn active_row(database: &Connection) -> Result<Option<Active>, ReleaseError> {
         .optional()?;
     row.map(|(seq, (digest, anchor))| {
         let wrong = |text: &str| ReleaseError::DatabaseValue(text.to_owned());
-        Ok(Active {
+        Ok(Row {
             seq: from_sql(seq)?,
             manifest_sha256: digest.parse().map_err(|_| wrong(&digest))?,
             anchor: anchor.parse().map_err(|_| wrong(&anchor))?,

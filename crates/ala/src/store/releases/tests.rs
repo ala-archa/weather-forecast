@@ -300,6 +300,33 @@ fn held_release_is_whole_or_gone() {
 }
 
 #[test]
+fn release_is_found_by_its_number_while_it_is_kept() {
+    let root = Root::new("by-number");
+    let reader = ReleaseReader::new(&root.0);
+    let find = |number: u64| {
+        let release = reader.release(Seq::try_from(number).unwrap());
+        release.map(|found| found.map(|found| found.manifest().release().seq.get()))
+    };
+    let is_gone =
+        |number| matches!(find(number), Err(ReleaseError::Gone(seq)) if seq.get() == number);
+    assert_eq!(find(1).unwrap(), None);
+    let mut store = root.open();
+    assert_eq!(find(1).unwrap(), None);
+    // The numbers 3 and 4 are skipped.
+    for seq in [1, 2, 5] {
+        Sample::new(seq).install(&mut store).unwrap();
+        assert_eq!(find(u64::from(seq)).unwrap(), Some(u64::from(seq)));
+    }
+    assert_eq!(find(2).unwrap(), Some(2));
+    assert!(is_gone(1) && is_gone(3) && is_gone(4));
+    assert_eq!(find(6).unwrap(), None);
+    assert_eq!(find(Seq::LAST.get()).unwrap(), None);
+    // Known to the database, but its files are lost.
+    fs::remove_dir_all(root.path("2")).unwrap();
+    assert!(matches!(find(2), Err(ReleaseError::Damaged { .. })));
+}
+
+#[test]
 fn numbers_only_grow() {
     let root = Root::new("numbers");
     let mut store = root.open();

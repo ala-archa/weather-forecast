@@ -1,5 +1,6 @@
 //! Public read-only API of the map. A process of its own, it never writes.
 
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::error::Error;
 use std::io::{self, Write};
@@ -8,18 +9,23 @@ use std::thread;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
+use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::{runtime, task, time};
 
 use ala::config::{EdgeSettings, Loaded};
-use ala::domain::{Mode, StreamId};
+use ala::domain::{Mode, Seq, StreamId};
+use ala::geo::Cell;
 use ala::node::{READY, TrustedClock, log};
-use ala::store::{ReleaseReader, StoredRelease};
-use ala::wire::{Freshness, Moment, PublicStatus};
+use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
+use ala::wire::{
+    Freshness, MAX_HOURS, MIN_HOURS, Moment, Object, ObjectId, Point, PublicStatus, ReleaseState,
+};
 
 use crate::http::{Limits, Refusal, changing_json, serve};
 
@@ -35,6 +41,14 @@ const DISK_THREADS: usize = 4;
 /// Small corrections of an idle clock must not add up to a jump.
 const CLOCK_PERIOD: Duration = Duration::from_secs(30);
 
+/// Damages that are remembered to log each of them once.
+const MAX_NOTICED: usize = 1000;
+
+const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
+const UNKNOWN: Refusal = Refusal::new(StatusCode::NOT_FOUND, "release_unknown");
+const GONE: Refusal = Refusal::new(StatusCode::GONE, "release_gone");
+const OUTSIDE: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "outside_window");
+const CLOCK_UNKNOWN: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "clock_unknown");
 const CLOCK_FAILED: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "clock_unavailable");
 const DAMAGED: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "release_damaged");
 const FOREIGN: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "release_foreign");
@@ -68,6 +82,7 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
 fn router(map: Arc<Map>) -> Router {
     Router::new()
         .route("/map/v1/status", get(status))
+        .route("/map/v1/releases/{seq}/point", get(point))
         .fallback(async || Refusal::NOT_FOUND)
         .method_not_allowed_fallback(async || Refusal::METHOD)
         .with_state(map)
@@ -76,6 +91,35 @@ fn router(map: Arc<Map>) -> Router {
 async fn status(State(map): State<Arc<Map>>) -> Result<Response, Refusal> {
     let status = blocking(move || map.status()).await?;
     let body = serde_json::to_vec(&status).map_err(|_| Refusal::INTERNAL)?;
+    Ok(changing_json(StatusCode::OK, body))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PointQuery {
+    col: u32,
+    row: u32,
+    first: u32,
+    count: u32,
+}
+
+async fn point(
+    State(map): State<Arc<Map>>,
+    seq: Result<Path<u64>, PathRejection>,
+    query: Result<Query<PointQuery>, QueryRejection>,
+) -> Result<Response, Refusal> {
+    let (Ok(Path(seq)), Ok(Query(query))) = (seq, query) else {
+        return Err(BAD_REQUEST);
+    };
+    let seq = Seq::try_from(seq).map_err(|_| BAD_REQUEST)?;
+    let cell = Cell::new(query.row, query.col).ok_or(BAD_REQUEST)?;
+    let (first, count) = (query.first, query.count);
+    if first >= MAX_HOURS || !(1..=MIN_HOURS).contains(&count) {
+        return Err(BAD_REQUEST);
+    }
+    let point = blocking(move || map.point(seq, cell, first, count)).await?;
+    let body = serde_json::to_vec(&point).map_err(|_| Refusal::INTERNAL)?;
+    // The hours that may be shown change with time, a kept answer would outlive them.
     Ok(changing_json(StatusCode::OK, body))
 }
 
@@ -100,6 +144,8 @@ struct Map {
     clock: Mutex<TrustedClock>,
     /// The last logged problem, clients repeat their requests endlessly.
     problem: Mutex<Option<String>>,
+    /// Damaged parts of releases that are already in the log.
+    noticed: Mutex<BTreeSet<String>>,
 }
 
 impl Map {
@@ -116,6 +162,7 @@ impl Map {
             releases: ReleaseReader::new(&config.node.root),
             clock: Mutex::new(TrustedClock::open(config)?),
             problem: Mutex::new(None),
+            noticed: Mutex::new(BTreeSet::new()),
         })
     }
 
@@ -135,16 +182,82 @@ impl Map {
             self.report(Some(format!("active release is unusable: {error}")));
             DAMAGED
         })?;
-        if let Some(release) = &release {
+        if let Some(release) = &release
+            && !self.owns(release)
+        {
             let found = release.manifest().release();
-            if found.mode != self.mode || found.stream != self.stream {
-                let (mode, stream) = (found.mode, &found.stream);
-                let problem = format!("active release belongs to {mode} stream {stream}");
-                self.report(Some(problem));
-                return Err(FOREIGN);
-            }
+            let (mode, stream) = (found.mode, &found.stream);
+            let problem = format!("active release belongs to {mode} stream {stream}");
+            self.report(Some(problem));
+            return Err(FOREIGN);
         }
         Ok(release)
+    }
+
+    fn owns(&self, release: &StoredRelease) -> bool {
+        let found = release.manifest().release();
+        found.mode == self.mode && found.stream == self.stream
+    }
+
+    /// Series of one cell. All of it comes from one release, or there is no answer.
+    fn point(&self, seq: Seq, cell: Cell, first: u32, count: u32) -> Result<Point, Refusal> {
+        let release = self
+            .releases
+            .release(seq)
+            .map_err(|error| self.refuse(&error))?
+            .ok_or(UNKNOWN)?;
+        if !self.owns(&release) {
+            return Err(FOREIGN);
+        }
+        let manifest = release.manifest();
+        let (state, window) = self.freshness.judge(Some(manifest), self.moment()?);
+        if state == ReleaseState::ClockUnknown {
+            return Err(CLOCK_UNKNOWN);
+        }
+        if !window.contains(first, count) {
+            return Err(OUTSIDE);
+        }
+
+        let Object::Static(terrain) = self.object(&release, ObjectId::Static)? else {
+            return Err(DAMAGED);
+        };
+        let mut point = Point::new(seq, cell, &terrain);
+        let anchor = manifest.release().anchor;
+        for offset in first..first + count {
+            let id = ObjectId::hour(offset).ok_or(OUTSIDE)?;
+            let start = anchor
+                .checked_add(i64::from(offset))
+                .map_err(|_| Refusal::INTERNAL)?;
+            let Object::Hour(hour) = self.object(&release, id)? else {
+                return Err(DAMAGED);
+            };
+            point.push(start, &hour);
+        }
+        Ok(point)
+    }
+
+    fn object(&self, release: &StoredRelease, id: ObjectId) -> Result<Object, Refusal> {
+        release
+            .object(id)
+            .map_err(|error| self.refuse(&error))?
+            .ok_or(DAMAGED)
+    }
+
+    /// Answer to a request for a release that cannot be read.
+    fn refuse(&self, error: &ReleaseError) -> Refusal {
+        if matches!(error, ReleaseError::Gone(_)) {
+            return GONE;
+        }
+        let mut noticed = self.noticed.lock().unwrap_or_else(PoisonError::into_inner);
+        if noticed.len() >= MAX_NOTICED {
+            noticed.clear();
+        }
+        let message = error.to_string();
+        if !noticed.contains(&message) {
+            log("map", &message);
+            noticed.insert(message);
+        }
+        DAMAGED
     }
 
     fn moment(&self) -> Result<Moment, Refusal> {
