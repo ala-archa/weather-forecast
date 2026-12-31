@@ -1,10 +1,10 @@
 //! Profiles of free air out of the catalog of the model fields.
 
+use std::collections::BTreeSet;
+
 use thiserror::Error;
 
 use super::{DecodeError, Excerpt};
-use std::collections::BTreeSet;
-
 use crate::core::{
     self, Profile, ProfileError, Restorations, Surface, Unusable, WITHHELD, restore,
 };
