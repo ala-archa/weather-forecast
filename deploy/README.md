@@ -14,7 +14,7 @@ sh tools/package.sh valley x86_64-unknown-linux-gnu "$(git describe --always --d
 ## Первая установка
 
 1. Создать пользователя: `useradd --system --home-dir /var/lib/ala --create-home ala` (на сервере долины каталог `/srv/ala`).
-2. Положить в `/etc/ala/secrets` сертификат и ключ узла (`edge.pem`, `edge.key` или `server.pem`, `server.key`), права 600, владелец root. В `/etc/ala/sync-ca.pem` — сертификат CA. Ключ CA на узлы не копировать.
+2. Положить в `/etc/ala/secrets` сертификат и ключ узла (`edge.pem`, `edge.key` или `server.pem`, `server.key`), права 600, владелец root. В `/etc/ala/sync-ca.pem` — сертификат CA. Ключ CA на узлы не копировать. Свой CA и сертификаты на год делает `sh deploy/make-pki.sh <новый каталог> <имя хижины> <имя долины>`.
 3. Проверить архив: `sha256sum -c <архив>.sha256`, распаковать, `sh install.sh add <каталог>`.
 4. Исправить `/opt/ala/versions/<имя>/config/*.yaml`: адреса, имена в сертификатах, источники. `mode` оставить `shadow`.
 5. `sh install.sh use <имя>`.
