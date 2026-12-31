@@ -5,10 +5,12 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rustix::fs::StatVfsMountFlags;
 use thiserror::Error;
 
 use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, join_blocks, received_bytes, space_for};
@@ -659,8 +661,7 @@ impl ReleaseReader {
         if !path.try_exists().map_err(at(&path))? {
             return Ok(None);
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let database = Connection::open_with_flags(&path, flags)?;
+        let database = open_for_reading(&path)?;
         database.busy_timeout(BUSY_TIMEOUT)?;
         match schema::version(&database)? {
             // The writer has not finished creating it.
@@ -689,6 +690,27 @@ impl ReleaseReader {
             ReleaseError::Gone,
         ))
     }
+}
+
+/// SQLite needs the file of the shared memory next to a database with a write-ahead log. The
+/// last writer has removed both, and on a disk without writes a reader cannot create them.
+fn open_for_reading(path: &Path) -> Result<Connection, ReleaseError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let has_log = path
+        .with_extension("db-wal")
+        .try_exists()
+        .map_err(at(path))?;
+    let disk = rustix::fs::statvfs(path).map_err(|error| at(path)(error.into()))?;
+    if has_log || !disk.f_flag.contains(StatVfsMountFlags::RDONLY) {
+        return Ok(Connection::open_with_flags(path, flags)?);
+    }
+    let mut name = "file:".to_owned();
+    for byte in path.as_os_str().as_bytes() {
+        name.push_str(&format!("%{byte:02x}"));
+    }
+    name.push_str("?immutable=1");
+    let flags = flags | OpenFlags::SQLITE_OPEN_URI;
+    Ok(Connection::open_with_flags(name, flags)?)
 }
 
 fn load(releases: &Path, row: &Row) -> Result<StoredRelease, ReleaseError> {

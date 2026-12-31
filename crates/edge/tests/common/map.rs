@@ -88,7 +88,26 @@ impl Map {
         assert!(!line.is_empty(), "{}", self.log());
     }
 
-    fn stop(&mut self) {
+    /// Threads of the process with this name.
+    pub fn threads(&self, name: &str) -> usize {
+        let process = self.process.as_ref().unwrap().id();
+        let threads = fs::read_dir(format!("/proc/{process}/task")).unwrap();
+        // A thread may end while the others are read.
+        let names = threads.map(|one| fs::read_to_string(one.unwrap().path().join("comm")));
+        names
+            .filter(|one| matches!(one, Ok(one) if one.trim() == name))
+            .count()
+    }
+
+    /// Sends a signal to the process, STOP holds it until CONT.
+    pub fn signal(&self, name: &str) {
+        let process = self.process.as_ref().unwrap().id().to_string();
+        let mut kill = Command::new("kill");
+        let status = kill.args(["-s", name, &process]).status().unwrap();
+        assert!(status.success());
+    }
+
+    pub fn stop(&mut self) {
         if let Some(mut process) = self.process.take() {
             process.kill().unwrap();
             process.wait().unwrap();

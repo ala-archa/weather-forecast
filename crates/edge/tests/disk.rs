@@ -7,6 +7,11 @@ mod common;
 use std::fs;
 use std::process::Command;
 
+use ala::domain::Mode;
+use ala::geo::Grid;
+use ala::store::ReleaseStore;
+use ala::wire::Expected;
+
 use common::map::Map;
 use common::{Edge, fixtures, renumbered, text};
 
@@ -21,6 +26,12 @@ fn with_mounts(edge: &Edge, script: &str, inner: &Command) -> Command {
         .env("ROOT", edge.root().canonicalize().unwrap());
     command
 }
+
+const READ_ONLY: &str = r#"
+    mount --bind "$ROOT" "$ROOT"
+    mount -o remount,bind,ro "$ROOT"
+    if touch "$ROOT/probe"; then exit 9; fi
+    exec "$@""#;
 
 fn releases(edge: &Edge) -> Vec<String> {
     let entries = fs::read_dir(edge.root().join("releases")).unwrap();
@@ -88,22 +99,57 @@ fn read_only_database_keeps_the_active_release() {
     // The kernel stops all writes after an error of the disk. The files of the interrupted
     // writer are still there.
     assert!(map.edge.root().join("state.db-wal").exists());
-    let everything = r#"
-        mount --bind "$ROOT" "$ROOT"
-        mount -o remount,bind,ro "$ROOT"
-        if touch "$ROOT/probe"; then exit 9; fi
-        exec "$@""#;
     let inner = map.edge.on_stand("map");
-    map.run(with_mounts(&map.edge, everything, &inner));
+    map.run(with_mounts(&map.edge, READ_ONLY, &inner));
     let answer = map.request("GET", "/map/v1/releases/1/layers/71/t2");
     assert_eq!(answer.code, 200, "{}", map.log());
     let import = map.edge.command(&next);
-    let output = with_mounts(&map.edge, everything, &import)
-        .output()
-        .unwrap();
+    let output = with_mounts(&map.edge, READ_ONLY, &import).output().unwrap();
     assert!(text(&output).contains("Read-only file system"));
 
     assert!(map.edge.import(&next).status.success());
     assert_eq!(map.edge.active(), Some(2));
     assert_eq!(releases(&map.edge), ["1", "2"]);
+}
+
+#[test]
+fn map_starts_on_a_read_only_disk_after_a_clean_stop() {
+    let mut map = Map::start("disk-read-only-start?a=%23#");
+    assert!(
+        map.edge
+            .import(&fixtures().join("complete"))
+            .status
+            .success()
+    );
+    map.stop();
+    // The last one who had the database open has removed them.
+    for name in ["state.db-wal", "state.db-shm"] {
+        assert!(!map.edge.root().join(name).exists(), "{name}");
+    }
+    let inner = map.edge.on_stand("map");
+    map.run(with_mounts(&map.edge, READ_ONLY, &inner));
+    let answer = map.request("GET", "/map/v1/releases/1/layers/71/t2");
+    assert_eq!(answer.code, 200, "{}", map.log());
+}
+
+/// Then the last changes are in the log only, and a reader must not pass it by.
+#[test]
+fn map_reads_the_log_that_an_interrupted_writer_has_left() {
+    let mut map = Map::start("disk-read-only-log");
+    map.stop();
+    let expected = Expected {
+        mode: Mode::Synthetic,
+        stream: "demo-compact-v1".parse().unwrap(),
+        grid: Grid::new(460_551, 4_709_805),
+    };
+    let root = map.edge.root();
+    let mut store = ReleaseStore::open(&root, expected, 120, 2).unwrap();
+    let now = "2026-01-01T00:03:00Z".parse().unwrap();
+    store.import(&fixtures().join("complete"), now).unwrap();
+    let inner = map.edge.on_stand("map");
+    map.run(with_mounts(&map.edge, READ_ONLY, &inner));
+    let answer = map.request("GET", "/map/v1/releases/1/layers/71/t2");
+    assert_eq!(answer.code, 200, "{}", map.log());
+    // Until here it was not closed.
+    drop(store);
 }
