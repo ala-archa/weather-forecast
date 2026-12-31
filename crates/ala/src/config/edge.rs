@@ -49,6 +49,7 @@ pub struct EdgeLocal {
     pub poll_s: u32,
     pub journal_days: u32,
     pub frames_enabled: bool,
+    /// Description of the last frame on the server that already takes them, not the camera.
     pub camera_url: Option<LocalUrl>,
     pub analyzer_url: Option<LocalUrl>,
     pub frame_ttl_h: u32,
@@ -167,15 +168,20 @@ fn check_map(check: &mut Check<'_>, map: &EdgeMap) {
     check.range("map.min_free_mib", map.min_free_mib, 512..=1_048_576);
 }
 
+/// Asks for an address that the node can read already.
+fn plain(check: &mut Check<'_>, field: &'static str, url: &Option<LocalUrl>) {
+    check.ensure(
+        url.as_ref().is_none_or(|LocalUrl(url)| {
+            url.scheme() == "http" && url.username().is_empty() && url.password().is_none()
+        }),
+        field,
+        "must use http without a password, others are not supported yet",
+    );
+}
+
 fn check_local(check: &mut Check<'_>, raw: &RawLocal) -> Option<EdgeLocal> {
     let prometheus_url = check.parsed("local.prometheus_url", LocalUrl::parse(&raw.prometheus_url));
-    if let Some(LocalUrl(url)) = &prometheus_url {
-        check.ensure(
-            url.scheme() == "http" && url.username().is_empty() && url.password().is_none(),
-            "local.prometheus_url",
-            "must use http without a password, others are not supported yet",
-        );
-    }
+    plain(check, "local.prometheus_url", &prometheus_url);
     for (field, label) in [
         ("local.prometheus_instance", &raw.prometheus_instance),
         ("local.prometheus_job", &raw.prometheus_job),
@@ -200,6 +206,9 @@ fn check_local(check: &mut Check<'_>, raw: &RawLocal) -> Option<EdgeLocal> {
         "local.camera_url",
         "is required when frames_enabled is true",
     );
+    if raw.frames_enabled {
+        plain(check, "local.camera_url", &camera_url);
+    }
     check.range("local.poll_s", raw.poll_s, 1..=900);
     check.range("local.journal_days", raw.journal_days, 1..=366);
     check.range("local.frame_ttl_h", raw.frame_ttl_h, 1..=6);

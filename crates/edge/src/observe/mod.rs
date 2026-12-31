@@ -1,5 +1,7 @@
 //! Reads the station and keeps the journal of observations.
 
+pub mod camera;
+mod fetch;
 mod hut;
 mod prometheus;
 
@@ -20,8 +22,9 @@ use ala::store::{
 };
 use ala::wire::Name;
 
+use self::fetch::FetchError;
 use self::hut::{AnswerError, Series, Station};
-use self::prometheus::{FetchError, Prometheus};
+use self::prometheus::Prometheus;
 
 /// Releases leave much more free, so they cannot push observations out.
 const MIN_FREE_BYTES: u64 = 64 << 20;

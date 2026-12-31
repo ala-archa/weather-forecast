@@ -5,7 +5,11 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,23 +73,29 @@ fn node_does_not_start_without_what_it_needs() {
     edit("127.0.0.1:0", "127.0.0.1:9443");
 
     edit("frames_enabled: false", "frames_enabled: true");
-    edit("camera_url: null", "camera_url: http://127.0.0.1:1/");
     for service in ["run", "map"] {
-        assert!(refusal(&map, service).contains("camera is not supported"));
+        let error = refusal(&map, service);
+        assert!(error.contains("local.camera_url: is required"), "{error}");
     }
-    edit("frames_enabled: true", "frames_enabled: false");
+    edit(
+        "camera_url: null",
+        "camera_url: http://user:secret@127.0.0.1:1/",
+    );
+    let error = refusal(&map, "run");
+    assert!(error.contains("local.camera_url") && error.contains("password"));
+    assert!(!error.contains("secret"), "{error}");
+    edit("user:secret@", "");
     assert!(!map.edge.dir.join("work").exists());
 
     let error = refusal(&map, "run");
     assert!(error.contains("own.pem"), "{error}");
 }
 
-#[test]
-fn node_and_map_work_by_the_real_clock() {
-    let mut map = node("work-real");
-    let dir = map.edge.dir.clone();
+/// Gives the node a free port and a certificate and waits until it has started.
+fn started(map: &Map) -> Server {
+    let dir = &map.edge.dir;
     // The kernel gives a free port, nobody else asks for it so soon.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = free.local_addr().unwrap().to_string();
     drop(free);
     map.edit("edge", "127.0.0.1:9443", &address);
@@ -100,17 +110,109 @@ fn node_and_map_work_by_the_real_clock() {
         .unwrap();
     assert!(made.status.success(), "{}", text(&made));
 
-    let mut service = command(&map, "run");
+    let mut service = command(map, "run");
     service.stdout(Stdio::null());
     service.stderr(fs::File::create(dir.join("journal")).unwrap());
     let mut server = Server(service.spawn().unwrap());
-    let journal = || fs::read_to_string(dir.join("journal")).unwrap();
+    wait(map, &mut server, || {
+        journal(map).contains(&format!("listening on {address}"))
+    });
+    server
+}
+
+fn journal(map: &Map) -> String {
+    fs::read_to_string(map.edge.dir.join("journal")).unwrap()
+}
+
+fn wait(map: &Map, server: &mut Server, is_done: impl Fn() -> bool) {
     let started = Instant::now();
-    while !journal().contains(&format!("listening on {address}")) {
-        assert!(server.0.try_wait().unwrap().is_none(), "{}", journal());
-        assert!(started.elapsed() < Duration::from_secs(20), "{}", journal());
+    while !is_done() {
+        let is_working = server.0.try_wait().unwrap().is_none();
+        assert!(is_working, "{}", journal(map));
+        let is_late = started.elapsed() > Duration::from_secs(20);
+        assert!(!is_late, "{}", journal(map));
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// A server that gives every client the same answer, or none at all, and counts them.
+fn serve(answer: Option<&'static str>) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    thread::spawn(move || {
+        let mut silent = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            let Some(body) = answer else {
+                silent.push(stream);
+                continue;
+            };
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}", body.len());
+            let _ = write!(stream, "{head}\r\n\r\n{body}");
+        }
+    });
+    (address, count)
+}
+
+#[test]
+fn trouble_with_the_camera_does_not_stop_the_journal() {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let now = UtcInstant::from_unix(now, 0).unwrap();
+    // It is also the answer to the question about the frame, and that is not a JPEG.
+    let description = format!(
+        r#"{{"contract_version":1,"captured_at":"{now}","frame":"2026-12-31__22-10-01.jpg"}}"#
+    );
+    for (name, answer, problem) in [
+        (
+            "work-broken",
+            Some(&*description.leak()),
+            "camera: the frame is not a JPEG",
+        ),
+        ("work-silent", None, ""),
+    ] {
+        let map = node(name);
+        let (station, readings) = serve(Some(r#"{"status":"error"}"#));
+        let (camera, frames) = serve(answer);
+        let (analyzer, analyses) = serve(None);
+        map.edit("edge", "http://127.0.0.1:1", &format!("http://{station}"));
+        map.edit("edge", "poll_s: 120", "poll_s: 1");
+        map.edit("edge", "frames_enabled: false", "frames_enabled: true");
+        let url = format!("camera_url: http://{camera}/latest.json");
+        map.edit("edge", "camera_url: null", &url);
+        let url = format!("analyzer_url: http://{analyzer}/");
+        map.edit("edge", "analyzer_url: null", &url);
+        let mut server = started(&map);
+        wait(&map, &mut server, || {
+            frames.load(Ordering::SeqCst) > 0 && journal(&map).contains(problem)
+        });
+        // Every question follows a reading that was written into the journal.
+        let before = readings.load(Ordering::SeqCst);
+        wait(&map, &mut server, || {
+            readings.load(Ordering::SeqCst) > before + 2
+        });
+        let journal = journal(&map);
+        assert!(journal.contains("journal: continues as"), "{journal}");
+        assert!(!journal.contains("are not kept"), "{journal}");
+        assert!(!journal.contains(&camera), "{journal}");
+        assert!(!map.edge.dir.join("work/camera").exists());
+        assert_eq!(analyses.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn node_and_map_work_by_the_real_clock() {
+    let mut map = node("work-real");
+    // An address alone does not switch the camera on.
+    let (camera, frames) = serve(None);
+    let url = format!("camera_url: http://{camera}/latest.json");
+    map.edit("edge", "camera_url: null", &url);
+    let mut server = started(&map);
     // A second one must not work on the same state.
     let error = refusal(&map, "run");
     assert!(error.contains("lock"), "{error}");
@@ -125,5 +227,7 @@ fn node_and_map_work_by_the_real_clock() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let late = i64::try_from(now.as_secs()).unwrap() - time.second().unix();
     assert!((-1..20).contains(&late), "{late}");
-    assert!(server.0.try_wait().unwrap().is_none(), "{}", journal());
+    assert!(server.0.try_wait().unwrap().is_none(), "{}", journal(&map));
+    assert_eq!(frames.load(Ordering::SeqCst), 0);
+    assert!(!map.edge.dir.join("work/camera").exists());
 }

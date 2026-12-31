@@ -36,6 +36,8 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 tokio = { version = "1.55.1", features = ["net", "rt-multi-thread", "sync", "time"] }
 url = "2.5.9"
 webpki = { package = "rustls-webpki", version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
+# Without the vector instructions it has no unsafe code.
+zune-jpeg = { version = "0.5.19", default-features = false, features = ["std"] }
 zstd = { version = "0.14.6", default-features = false }
 
 [workspace.lints.rust]

@@ -29,7 +29,7 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
 /// Replaces a file so that after a power loss it is either old or new, never partial.
 ///
 /// Expects a single writer per directory.
-pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temporary = dir.join(format!("{TEMPORARY_PREFIX}{name}"));
     let mut file = File::create(&temporary)?;
     file.write_all(bytes)?;

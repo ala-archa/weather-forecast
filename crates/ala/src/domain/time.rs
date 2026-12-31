@@ -113,6 +113,14 @@ impl UtcInstant {
         Ok(Self { second, nanos })
     }
 
+    /// Reads a time that a device has written with the offset of its zone. Everything that
+    /// this program writes is in UTC and is read by `from_str`.
+    pub fn from_rfc3339(text: &str) -> Result<Self, TimeError> {
+        let parsed = OffsetDateTime::parse(text, &Rfc3339)
+            .map_err(|_| TimeError::Malformed(text.to_owned()))?;
+        Self::from_unix(parsed.unix_timestamp(), parsed.nanosecond())
+    }
+
     /// Nanoseconds since the Unix epoch, for the years 1678 to 2261.
     pub fn from_unix_nanos(nanos: i64) -> Result<Self, TimeError> {
         let billion = i64::from(NANOS_PER_SECOND);
@@ -434,6 +442,31 @@ mod tests {
                 Err(TimeError::Malformed(text.to_owned()))
             );
         }
+    }
+
+    #[test]
+    fn time_of_a_zone_becomes_utc() {
+        for (text, utc) in [
+            ("2026-12-31T22:10:01+06:00", "2026-12-31T16:10:01Z"),
+            ("2027-01-01T05:59:59.5+06:00", "2026-12-31T23:59:59.5Z"),
+            ("2026-12-31T22:10:01Z", "2026-12-31T22:10:01Z"),
+            ("2026-12-31T22:10:01-00:30", "2026-12-31T22:40:01Z"),
+        ] {
+            let read = UtcInstant::from_rfc3339(text).unwrap();
+            assert_eq!(read.to_string(), utc);
+        }
+        for text in [
+            "",
+            "2026-12-31T22:10:01",
+            "2026-12-31",
+            "2026-12-31T25:10:01+06:00",
+        ] {
+            let refused = Err(TimeError::Malformed(text.to_owned()));
+            assert_eq!(UtcInstant::from_rfc3339(text), refused);
+        }
+        // Midnight of the first year is still in the year before.
+        let early = UtcInstant::from_rfc3339("0000-01-01T00:00:00+06:00");
+        assert_eq!(early, Err(TimeError::OutOfRange));
     }
 
     #[test]

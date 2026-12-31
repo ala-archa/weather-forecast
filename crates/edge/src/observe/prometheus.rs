@@ -3,66 +3,32 @@
 use std::io;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Empty, Limited};
 use hyper::body::Bytes;
-use hyper::client::conn::http1;
-use hyper::header::HOST;
-use hyper::{Request, StatusCode};
-use hyper_util::rt::TokioIo;
-use thiserror::Error;
-use tokio::net::TcpStream;
-use tokio::runtime::{self, Runtime};
-use tokio::time;
 
 use ala::config::LocalUrl;
 use ala::domain::UtcSecond;
+
+use super::fetch::{FetchError, Fetcher};
 
 /// Fifteen minutes of all series take less than 100 kB.
 const ANSWER_MAX_BYTES: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The address may be secret, so no message names it.
-#[derive(Debug, Error)]
-pub enum FetchError {
-    #[error("no connection: {0}")]
-    Connect(#[from] io::Error),
-    #[error("connection is broken: {0}")]
-    Http(#[from] hyper::Error),
-    #[error("no answer in time")]
-    Timeout,
-    #[error("the answer has code {0}")]
-    Status(StatusCode),
-    #[error("the answer is broken or larger than {ANSWER_MAX_BYTES} bytes")]
-    Body,
-    #[error("the address cannot be used")]
-    Address,
-}
-
 #[derive(Debug)]
 pub struct Prometheus {
     url: LocalUrl,
-    runtime: Runtime,
+    fetcher: Fetcher,
 }
 
 impl Prometheus {
     pub fn new(url: LocalUrl) -> io::Result<Self> {
-        let runtime = runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        Ok(Self { url, runtime })
+        let fetcher = Fetcher::new(TIMEOUT)?;
+        Ok(Self { url, fetcher })
     }
 
     /// Answers a question as of the given time. Without a step the samples come with
     /// their own times.
     pub fn ask(&self, question: &str, at: UtcSecond) -> Result<Bytes, FetchError> {
-        self.runtime.block_on(async {
-            time::timeout(TIMEOUT, self.exchange(question, at))
-                .await
-                .unwrap_or(Err(FetchError::Timeout))
-        })
-    }
-
-    async fn exchange(&self, question: &str, at: UtcSecond) -> Result<Bytes, FetchError> {
         let mut url = self.url.expose().clone();
         url.path_segments_mut()
             .map_err(|()| FetchError::Address)?
@@ -71,25 +37,7 @@ impl Prometheus {
         url.query_pairs_mut()
             .append_pair("query", question)
             .append_pair("time", &at.to_string());
-        let host = url.host_str().ok_or(FetchError::Address)?;
-        let port = url.port_or_known_default().ok_or(FetchError::Address)?;
-        // Brackets of an IPv6 address belong only to the URL.
-        let name = host.trim_start_matches('[').trim_end_matches(']');
-        let stream = TcpStream::connect((name, port)).await?;
-        let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
-        let request = Request::get(&url[url::Position::BeforePath..])
-            .header(HOST, format!("{host}:{port}"))
-            .body(Empty::<Bytes>::new())
-            .map_err(|_| FetchError::Address)?;
-        let connection = tokio::spawn(connection);
-        let answer = sender.send_request(request).await?;
-        if answer.status() != StatusCode::OK {
-            return Err(FetchError::Status(answer.status()));
-        }
-        let body = Limited::new(answer.into_body(), ANSWER_MAX_BYTES).collect();
-        let body = body.await.map_err(|_| FetchError::Body)?;
-        connection.abort();
-        Ok(body.to_bytes())
+        self.fetcher.get(&url, ANSWER_MAX_BYTES)
     }
 }
 
@@ -139,7 +87,7 @@ mod tests {
         let large = "x".repeat(ANSWER_MAX_BYTES + 1);
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", large.len());
         let (refused, _) = ask(head + &large);
-        assert!(matches!(refused, Err(FetchError::Body)));
+        assert!(matches!(refused, Err(FetchError::Body(ANSWER_MAX_BYTES))));
         let (refused, _) = ask(String::new());
         assert!(matches!(refused, Err(FetchError::Http(_))), "{refused:?}");
     }

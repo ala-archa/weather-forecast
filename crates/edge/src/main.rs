@@ -90,9 +90,6 @@ fn check_ready(config: &Loaded<EdgeSettings>) -> Result<(), Box<dyn Error>> {
         // No setting alone may put a forecast that nobody has accepted in front of people.
         return Err("operational mode needs the acceptance of the product, use shadow".into());
     }
-    if config.node.local.frames_enabled {
-        return Err("the camera is not supported yet, set frames_enabled to false".into());
-    }
     Ok(())
 }
 
@@ -123,6 +120,7 @@ fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
     // Dropping the runtime would close the listener.
     let clock = SharedClock::open(config)?;
     let journal = observe::start(config, Arc::clone(&clock))?;
+    observe::camera::start(config, Arc::clone(&clock))?;
     let _sync = sync::start(config, store, clock, journal)?;
     node.run(|_, _| Ok(()))
 }
