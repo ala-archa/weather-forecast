@@ -29,30 +29,52 @@ pub type Suspicions = BTreeMap<UtcInstant, BTreeSet<Suspicion>>;
 pub fn check_temperature(samples: &[(UtcInstant, f64)]) -> Suspicions {
     let samples = in_order(samples);
     let mut found = stuck_in(&samples);
-    for (&(before, was), &(after, is)) in samples.iter().zip(samples.iter().skip(1)) {
-        let is_jump = (is - was).abs() > JUMP_ABOVE_C + ROUNDING_C;
-        let elapsed = after.nanos_since(before);
-        for (reason, is_found) in [
-            (Suspicion::Collision, elapsed < nanos(COLLISION_WITHIN)),
-            (Suspicion::Jump, is_jump && elapsed <= nanos(JUMP_WITHIN)),
-            (
-                Suspicion::SharpJump,
-                is_jump && elapsed <= nanos(SHARP_JUMP_WITHIN),
-            ),
-        ] {
-            if is_found {
-                for time in [before, after] {
-                    found.entry(time).or_default().insert(reason);
-                }
-            }
-        }
-    }
+    mark_neighbours(&samples, &mut found, |elapsed, change| {
+        let is_collision = elapsed < nanos(COLLISION_WITHIN);
+        let collision = is_collision.then_some(Suspicion::Collision);
+        jumps(elapsed, change).into_iter().chain(collision)
+    });
+    found
+}
+
+/// Finds only the jumps of an air temperature in degrees Celsius. For stations whose
+/// rhythm the other rules were not made for.
+pub fn check_jumps(samples: &[(UtcInstant, f64)]) -> Suspicions {
+    let mut found = Suspicions::new();
+    mark_neighbours(&in_order(samples), &mut found, jumps);
     found
 }
 
 /// Finds only the values that do not change.
 pub fn check_stuck(samples: &[(UtcInstant, f64)]) -> Suspicions {
     stuck_in(&in_order(samples))
+}
+
+/// Marks both samples of every pair that has a reason.
+fn mark_neighbours<R: IntoIterator<Item = Suspicion>>(
+    samples: &[(UtcInstant, f64)],
+    found: &mut Suspicions,
+    reasons: impl Fn(i128, f64) -> R,
+) {
+    for (&(before, was), &(after, is)) in samples.iter().zip(samples.iter().skip(1)) {
+        for reason in reasons(after.nanos_since(before), is - was) {
+            for time in [before, after] {
+                found.entry(time).or_default().insert(reason);
+            }
+        }
+    }
+}
+
+fn jumps(elapsed: i128, change: f64) -> Vec<Suspicion> {
+    let is_jump = change.abs() > JUMP_ABOVE_C + ROUNDING_C;
+    [
+        (Suspicion::Jump, JUMP_WITHIN),
+        (Suspicion::SharpJump, SHARP_JUMP_WITHIN),
+    ]
+    .into_iter()
+    .filter(|(_, within)| is_jump && elapsed <= nanos(*within))
+    .map(|(reason, _)| reason)
+    .collect()
 }
 
 fn in_order(samples: &[(UtcInstant, f64)]) -> Vec<(UtcInstant, f64)> {

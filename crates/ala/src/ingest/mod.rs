@@ -9,7 +9,7 @@ mod label;
 mod local;
 mod profile;
 
-pub use self::checks::{LOOKBACK, Suspicions, check_stuck, check_temperature};
+pub use self::checks::{LOOKBACK, Suspicions, check_jumps, check_stuck, check_temperature};
 pub use self::decode::{DecodeError, Decoder};
 pub use self::demo::DemoDecoder;
 pub use self::excerpt::Excerpt;
