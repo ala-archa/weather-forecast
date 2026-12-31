@@ -51,7 +51,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 rb sh tools/check-all.sh  # всё перечисленное ниже до plan-status, параллельно
 make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
-make check-page CHROME=chromium  # страница карты в настоящем Chrome, без вкладки выходов и с ней, нужен Node
+make check-page CHROME=chromium  # страница карты в настоящем Chrome, без вкладки выходов и с ней, и на стенде с обрывом связи, нужен Node
+make page-stand CHROME=chromium  # только сценарий на стенде
 make spec-check     # целостность ТЗ и дополнений, эталонные расчёты, нужен Node
 make geo-check      # эталонная подготовка растров, нужен Python с GDAL и numpy
 make plan-status    # какие задачи PLAN.md, STEPS.md и WINDOWS.md доступны
@@ -83,6 +84,8 @@ cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml
 cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
 # Обучить поправку температуры по журналу и сохранить её в реестр: состав прогноза, первая отсечка, конец обучения. На прогноз не влияет. Сервер остановить
 cargo run --release -p valley -- train config/project.yaml config/valley.yaml <состав> <from> <until>
+# Отчёт по журналу выходов: первый и последний вечер, на какой закрытый час известны измерения, новый каталог. Только читает. Сервер лучше остановить
+cargo run --release -p valley -- outings config/project.yaml config/valley.yaml config/window-eval.yaml <from> <to> <as_of> <новый каталог>
 # Калибровка осадков для выходов: записать испытание до его начала, а после конца посчитать. В работу ничего не включает. Сервер остановить
 cargo run --release -p valley -- rain-trial config/project.yaml config/valley.yaml config/window-eval.yaml register <имя> <D> <часов> <первый вечер> <последний> <первый вечер проверки> <последний> <новый файл>
 cargo run --release -p valley -- rain-trial config/project.yaml config/valley.yaml config/window-eval.yaml run <файл> <новый каталог>

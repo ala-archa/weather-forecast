@@ -13,10 +13,10 @@ const END: [u8; 2] = [0xFF, 0xD9];
 /// The frames of today have 1280×720. Decoding takes a few times three bytes per pixel.
 const MAX_WIDTH: u16 = 3840;
 const MAX_HEIGHT: u16 = 2160;
-/// By infrared light the camera takes grey frames. Colours nearer to grey than this are
-/// traces of the compression, and more pixels than this share of them are a colour.
+/// By infrared light the camera takes frames without any colour at all. A snowy day has
+/// little of it: of 56 real frames the greyest one had 1.2 % of such pixels.
 const GREY_TOLERANCE: u8 = 4;
-const COLOUR_SHARE: f64 = 0.01;
+const COLOUR_SHARE: f64 = 0.001;
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum JpegError {
@@ -81,19 +81,20 @@ fn decode(bytes: &[u8]) -> Result<Picture, JpegError> {
     if !last.is_some_and(|last| bytes[..=last].ends_with(&END)) {
         return Err(JpegError::NoEnd);
     }
-    let is_coloured = |[_, blue, red]: &&[u8; 3]| {
-        blue.abs_diff(128) > GREY_TOLERANCE || red.abs_diff(128) > GREY_TOLERANCE
-    };
-    let coloured = match colours {
-        ColorSpace::YCbCr => pixels.as_chunks().0.iter().filter(is_coloured).count(),
-        _ => 0,
-    };
-    let count = f64::from(width) * f64::from(height);
     Ok(Picture {
         width,
         height,
-        is_night: coloured as f64 <= count * COLOUR_SHARE,
+        is_night: colours == ColorSpace::Luma || is_grey(pixels.as_chunks().0),
     })
+}
+
+/// Of the brightness and two colours of every pixel.
+fn is_grey(pixels: &[[u8; 3]]) -> bool {
+    let is_coloured = |[_, blue, red]: &&[u8; 3]| {
+        blue.abs_diff(128) > GREY_TOLERANCE || red.abs_diff(128) > GREY_TOLERANCE
+    };
+    let coloured = pixels.iter().filter(is_coloured).count();
+    coloured as f64 <= pixels.len() as f64 * COLOUR_SHARE
 }
 
 #[cfg(test)]
@@ -117,6 +118,17 @@ mod tests {
             };
             assert_eq!(examine(bytes), Ok(picture));
         }
+    }
+
+    #[test]
+    fn a_little_colour_is_enough_for_a_day() {
+        // Traces of the compression are no colours.
+        let mut pixels = vec![[90, 124, 132]; 10_000];
+        assert!(is_grey(&pixels));
+        pixels[..10].fill([90, 128, 133]);
+        assert!(is_grey(&pixels));
+        pixels[10] = [90, 123, 128];
+        assert!(!is_grey(&pixels));
     }
 
     #[test]
