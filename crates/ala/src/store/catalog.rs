@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use super::files::sync_dir;
-use super::ledger::{Admission, Arrival, next_ready_at};
+use super::ledger::{Admission, Arrival, available_s, next_ready_at};
 use crate::domain::{
     FieldKey, FieldRecord, Geometry, Interval, Mode, Origin, Sha256Digest, SourceId, Statistic,
     TimeError, Timing, UtcHour, UtcInstant, UtcSecond, is_name,
@@ -403,9 +403,6 @@ fn insert(
 ) -> Result<(), CatalogError> {
     let key = &record.key;
     let (start, end, statistic) = times(key.timing);
-    let ready = ready_at.second();
-    // Compared only with whole hours.
-    let available_s = ready.unix() + i64::from(ready_at > ready.into());
     let bytes =
         i64::try_from(record.bytes).map_err(|_| CatalogError::Field("the size is too large"))?;
     transaction
@@ -436,7 +433,7 @@ fn insert(
             record.received_at.to_string(),
             record.decoded_at.to_string(),
             ready_at.to_string(),
-            available_s,
+            available_s(ready_at),
             record.sha256.to_string(),
             bytes,
             record.rejection,

@@ -228,3 +228,10 @@ pub(super) fn next_ready_at(
         .flatten()
         .fold(arrival.stored_at, Ord::max))
 }
+
+/// First whole second at which something ready is available. Compared only with whole
+/// hours.
+pub(super) fn available_s(ready_at: UtcInstant) -> i64 {
+    let ready = ready_at.second();
+    ready.unix() + i64::from(ready_at > ready.into())
+}

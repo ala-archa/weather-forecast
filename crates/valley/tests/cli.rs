@@ -56,6 +56,26 @@ fn run_is_refused_outside_of_the_stand() {
     }
 }
 
+/// Before anything is opened or asked.
+#[test]
+fn fetch_refuses_times_that_are_not_clear() {
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    let project = format!("{config}/project.yaml");
+    let node = format!("{config}/valley.yaml");
+    let out = run(&[
+        "fetch",
+        &project,
+        &node,
+        "isoc",
+        "2026-12-29",
+        "2026-12-30T00:00:00Z",
+    ])
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("\"2026-12-29\" is not a valid"), "{text}");
+}
+
 #[test]
 fn check_config_reports_the_result() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");

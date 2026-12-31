@@ -8,12 +8,12 @@ use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::client::conn::http1;
 use hyper::header::{
-    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, HOST, HeaderMap,
-    IF_MATCH, RANGE, RETRY_AFTER, USER_AGENT,
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST,
+    HeaderMap, IF_MATCH, RANGE, RETRY_AFTER, USER_AGENT,
 };
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -198,6 +198,13 @@ pub struct Ask {
     pub purpose: Purpose,
 }
 
+/// Question to a server that takes no other than in a body.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub json: Bytes,
+    pub headers: &'static [(&'static str, &'static str)],
+}
+
 #[derive(Debug)]
 pub struct Answer {
     pub body: Bytes,
@@ -290,6 +297,25 @@ impl Downloader {
 
     /// One poll for an object, with its repeated attempts.
     pub async fn get(&self, provider: &Provider, ask: &Ask) -> Result<Answer, Failed> {
+        self.poll(provider, ask, None).await
+    }
+
+    /// Like `get`. The question must change nothing at the server, it is repeated as well.
+    pub async fn post(
+        &self,
+        provider: &Provider,
+        ask: &Ask,
+        form: &Form,
+    ) -> Result<Answer, Failed> {
+        self.poll(provider, ask, Some(form)).await
+    }
+
+    async fn poll(
+        &self,
+        provider: &Provider,
+        ask: &Ask,
+        form: Option<&Form>,
+    ) -> Result<Answer, Failed> {
         let mut attempt = 1;
         let mut previous = None;
         loop {
@@ -298,7 +324,7 @@ impl Downloader {
             } else {
                 Purpose::Service
             };
-            let error = match self.attempt(provider, ask, purpose).await {
+            let error = match self.attempt(provider, ask, form, purpose).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => error,
             };
@@ -334,6 +360,7 @@ impl Downloader {
         &self,
         provider: &Provider,
         ask: &Ask,
+        form: Option<&Form>,
         purpose: Purpose,
     ) -> Result<Answer, DownloadError> {
         let host = ask
@@ -371,9 +398,12 @@ impl Downloader {
             unread: 0,
             is_settled: false,
         };
-        let result = time::timeout(LONGEST, self.transfer(provider, ask, limit, &mut charge))
-            .await
-            .unwrap_or(Err(DownloadError::Timeout));
+        let result = time::timeout(
+            LONGEST,
+            self.transfer(provider, ask, form, limit, &mut charge),
+        )
+        .await
+        .unwrap_or(Err(DownloadError::Timeout));
         // What is not written now is written before the next reserve, or that one fails.
         let _ = charge.settle();
         if let Err(DownloadError::Refused(status)) = &result {
@@ -386,6 +416,7 @@ impl Downloader {
         &self,
         provider: &Provider,
         ask: &Ask,
+        form: Option<&Form>,
         limit: u64,
         charge: &mut Charge<'_>,
     ) -> Result<Answer, DownloadError> {
@@ -402,12 +433,12 @@ impl Downloader {
                     .in_time(connect)
                     .await?
                     .map_err(DownloadError::Connect)?;
-                self.send(ask, stream, charge).await?
+                self.send(ask, form, stream, charge).await?
             }
             #[cfg(test)]
             Transport::Plain => {
                 let stream = self.in_time(self.connect(&ask.url)).await?;
-                self.send(ask, stream.map_err(DownloadError::Connect)?, charge)
+                self.send(ask, form, stream.map_err(DownloadError::Connect)?, charge)
                     .await?
             }
         };
@@ -476,6 +507,7 @@ impl Downloader {
     async fn send(
         &self,
         ask: &Ask,
+        form: Option<&Form>,
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         charge: &mut Charge<'_>,
     ) -> Result<(Response<Incoming>, Connection), DownloadError> {
@@ -496,7 +528,11 @@ impl Downloader {
             Some(port) => format!("{host}:{port}"),
             None => host.to_owned(),
         };
-        let mut request = Request::get(target)
+        let mut request = match form {
+            Some(_) => Request::post(target),
+            None => Request::get(target),
+        };
+        request = request
             .header(HOST, authority)
             .header(USER_AGENT, AGENT)
             .header(ACCEPT_ENCODING, "identity");
@@ -506,8 +542,17 @@ impl Downloader {
         if let Some(version) = &ask.version {
             request = request.header(IF_MATCH, version);
         }
+        if let Some(form) = form {
+            request = request.header(CONTENT_TYPE, "application/json");
+            for (name, value) in form.headers {
+                request = request.header(*name, *value);
+            }
+        }
+        // The length of a body is told by itself, an empty one adds no header.
         let request = request
-            .body(Empty::<Bytes>::new())
+            .body(Full::new(
+                form.map(|form| form.json.clone()).unwrap_or_default(),
+            ))
             .map_err(|_| DownloadError::Request("wrong address"))?;
         charge.unread = UNREAD_BYTES;
         let answer = self.in_time(sender.send_request(request)).await??;

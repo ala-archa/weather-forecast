@@ -68,26 +68,8 @@ fn load(
         return Err(format!("{mode} mode does not accept real data").into());
     }
     let mut node = Node::start("valley", config)?;
-    let clock = SharedClock::open(config)?;
-    let now: Now = Arc::new(move || match clock.moment() {
-        Ok(Moment::Trusted(now)) => Some(now),
-        _ => None,
-    });
-    let network = &config.node.network;
-    let limits = Limits {
-        all: network.quota_bytes_24h,
-        nwp: network.nwp_bytes_24h,
-        service: SERVICE_BYTES.min(network.nwp_bytes_24h / 4),
-    };
+    let (downloader, now) = downloader(config, &mut node)?;
     let root = &config.node.root;
-    let traffic = Traffic::open(root, limits, node.now()?)?;
-    let shared = Arc::clone(&now);
-    let downloader = Downloader::new(
-        traffic,
-        network.all_mbit_s.saturating_mul(BITS_PER_MBIT),
-        network.nwp_mbit_s.saturating_mul(BITS_PER_MBIT),
-        move || shared(),
-    )?;
     let store = SnapshotStore::open(root, mode)?;
     let catalog = Catalog::open(root, mode)?;
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -116,6 +98,33 @@ fn load(
         Err(error) => eprintln!("valley: traffic is not known: {error}"),
     }
     report
+}
+
+/// The way to the external sources and the clock that it goes by.
+pub fn downloader(
+    config: &Loaded<ValleySettings>,
+    node: &mut Node,
+) -> Result<(Downloader, Now), Box<dyn Error>> {
+    let clock = SharedClock::open(config)?;
+    let now: Now = Arc::new(move || match clock.moment() {
+        Ok(Moment::Trusted(now)) => Some(now),
+        _ => None,
+    });
+    let network = &config.node.network;
+    let limits = Limits {
+        all: network.quota_bytes_24h,
+        nwp: network.nwp_bytes_24h,
+        service: SERVICE_BYTES.min(network.nwp_bytes_24h / 4),
+    };
+    let traffic = Traffic::open(&config.node.root, limits, node.now()?)?;
+    let shared = Arc::clone(&now);
+    let downloader = Downloader::new(
+        traffic,
+        network.all_mbit_s.saturating_mul(BITS_PER_MBIT),
+        network.nwp_mbit_s.saturating_mul(BITS_PER_MBIT),
+        move || shared(),
+    )?;
+    Ok((downloader, now))
 }
 
 fn tell(report: &Report) {

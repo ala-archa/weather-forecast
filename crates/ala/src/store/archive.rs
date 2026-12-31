@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use thiserror::Error;
 
 use super::files::sync_dir;
+use super::ledger::available_s;
 use crate::domain::{Quality, StreamId, TimeError, UtcHour, UtcInstant};
 use crate::wire::{Name, Page, Sample};
 
@@ -445,9 +446,6 @@ fn insert(
     let is_repeat = last.is_some_and(|(last_unit, last_value, last_qc)| {
         last_unit == unit && last_value == one.value && (last_qc == qc || !is_known_here)
     });
-    let ready = ready_at.second();
-    // Compared only with whole hours.
-    let available_s = ready.unix() + i64::from(ready_at > ready.into());
     transaction.execute(
         "INSERT INTO events VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
              ?13, ?14, ?15)",
@@ -465,7 +463,7 @@ fn insert(
             qc,
             received_at.to_string(),
             ready_at.to_string(),
-            available_s,
+            available_s(ready_at),
             is_repeat
         ],
     )?;

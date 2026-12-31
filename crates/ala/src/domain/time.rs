@@ -112,6 +112,19 @@ impl UtcInstant {
         Ok(Self { second, nanos })
     }
 
+    /// Nanoseconds since the Unix epoch, for the years 1678 to 2261.
+    pub fn from_unix_nanos(nanos: i64) -> Result<Self, TimeError> {
+        let billion = i64::from(NANOS_PER_SECOND);
+        let rest = u32::try_from(nanos.rem_euclid(billion)).map_err(|_| TimeError::OutOfRange)?;
+        Self::from_unix(nanos.div_euclid(billion), rest)
+    }
+
+    pub fn unix_nanos(self) -> Result<i64, TimeError> {
+        let nanos =
+            i128::from(self.second.0) * i128::from(NANOS_PER_SECOND) + i128::from(self.nanos);
+        i64::try_from(nanos).map_err(|_| TimeError::OutOfRange)
+    }
+
     /// The whole second that contains this moment.
     pub fn second(self) -> UtcSecond {
         self.second
@@ -317,6 +330,27 @@ mod tests {
             assert_eq!(at(text).unix(), unix, "{text}");
             assert_eq!(UtcSecond::from_unix(unix).unwrap().to_string(), text);
         }
+    }
+
+    #[test]
+    fn nanoseconds_are_exact_and_never_overflow() {
+        for (text, nanos) in [
+            ("2026-12-29T00:00:00.000000111Z", 1_798_502_400_000_000_111),
+            ("1969-12-31T23:59:59.999999999Z", -1),
+            ("1970-01-01T00:00:00Z", 0),
+        ] {
+            let time: UtcInstant = text.parse().unwrap();
+            assert_eq!(time.unix_nanos(), Ok(nanos));
+            assert_eq!(UtcInstant::from_unix_nanos(nanos), Ok(time));
+        }
+        for nanos in [i64::MIN, i64::MAX] {
+            let time = UtcInstant::from_unix_nanos(nanos).unwrap();
+            assert_eq!(time.unix_nanos(), Ok(nanos));
+        }
+        assert_eq!(
+            UtcInstant::from(at("2262-04-12T00:00:00Z")).unix_nanos(),
+            Err(TimeError::OutOfRange)
+        );
     }
 
     #[test]

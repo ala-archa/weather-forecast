@@ -6,6 +6,7 @@ mod diary;
 mod download;
 mod fetch;
 mod geodata;
+mod isoc;
 mod nwp;
 mod pace;
 
@@ -23,6 +24,7 @@ use ala::config::{
 use ala::node::{Node, log};
 use ala::store::{
     Archive, Catalog, Event, Installed, Ledger, ReleaseReader, ReleaseStore, SnapshotStore,
+    Stations,
 };
 use ala::wire::Expected;
 
@@ -68,6 +70,12 @@ fn main() -> ExitCode {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             import(config, Path::new(release))
         }
+        [command, project, node, source, from, to]
+            if command == "fetch" && source == isoc::ISOC =>
+        {
+            let config = load_valley(Path::new(project), Path::new(node));
+            isoc::fetch(config, (from, to))
+        }
         [command, project, node, source, run] if command == "fetch" => fetch::fetch(
             load_valley(Path::new(project), Path::new(node)),
             source,
@@ -89,6 +97,7 @@ fn usage() -> ExitCode {
     eprintln!("       valley check-config <project.yaml> <valley.yaml>");
     eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
+    eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc <from> <to>");
     eprintln!(
         "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
@@ -226,9 +235,11 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
     let open_archive = || Archive::open(&config.node.root, config.node.stream.clone());
     let archive = open_archive()?;
     let catalog = Catalog::open(&config.node.root, config.node.mode)?;
+    let stations = Stations::open(&config.node.root, config.node.mode)?;
     if let Some(cutoff) = store.last_cutoff()? {
         archive.close(cutoff)?;
         catalog.close(cutoff)?;
+        stations.close(cutoff)?;
     }
     let mut diary = Diary::open(&config.node.root);
     let mut last_cutoff = store.last_cutoff()?;
@@ -261,6 +272,7 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
             // Before the snapshot, so that nothing can come into a closed hour.
             archive.close(cutoff)?;
             catalog.close(cutoff)?;
+            stations.close(cutoff)?;
             let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
             let digest = store.save(&snapshot)?;
             if let Some(last) = last_cutoff.replace(cutoff) {

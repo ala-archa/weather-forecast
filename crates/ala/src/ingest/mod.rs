@@ -4,6 +4,7 @@ mod checks;
 mod decode;
 mod demo;
 mod excerpt;
+pub mod isoc;
 mod label;
 mod local;
 mod profile;

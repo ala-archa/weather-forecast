@@ -10,6 +10,7 @@ mod lock;
 mod owner;
 mod releases;
 mod snapshots;
+mod stations;
 mod traffic;
 
 pub use self::archive::{Accepted, Archive, ArchiveError, Cursor, Received};
@@ -27,6 +28,10 @@ pub use self::releases::{
     CheckedActive, Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,
 };
 pub use self::snapshots::{SnapshotStore, StoreError};
+pub use self::stations::{
+    Gone, KnownSample, KnownSeries, StationAnswer, Stations, StationsError, Taken,
+    Window as StationWindow,
+};
 pub use self::traffic::{
     Channel, Lease, Limits, Purpose, Refusal, Share, Traffic, TrafficError, Usage,
 };
