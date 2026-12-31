@@ -6,6 +6,7 @@ mod demo;
 mod excerpt;
 mod label;
 mod local;
+mod profile;
 
 pub use self::checks::{LOOKBACK, Suspicions, check_stuck, check_temperature};
 pub use self::decode::{DecodeError, Decoder};
@@ -16,3 +17,4 @@ pub use self::label::{
     hourly_label, label_window,
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
+pub use self::profile::{ColumnFields, GFS_COLUMN, ReadProfileError, read_profile};

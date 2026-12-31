@@ -1,8 +1,12 @@
 //! What is taken from every run of GFS and how it is described in the catalog.
 
+use std::fmt;
+use std::sync::LazyLock;
+
 use thiserror::Error;
 
 use ala::domain::{self, Interval, SourceUnit, TimeError, Timing, UtcSecond};
+use ala::ingest::GFS_COLUMN;
 
 use super::Statistic;
 use super::grib::{Area, Field, Level, NCEP, Parameter};
@@ -22,6 +26,8 @@ pub const AREA: Area = Area {
 };
 /// Sums and means start anew after so many hours.
 const WINDOW_H: u32 = 6;
+/// Between the leads with the levels of pressure. The files have them for every hour.
+const PROFILE_STEP_H: u32 = 3;
 const ROWS: u32 = 721;
 const COLS: u32 = 1440;
 /// A sphere with the radius of 6371229 m.
@@ -49,9 +55,10 @@ enum Kind {
 pub struct Variable {
     /// As in the index.
     pub name: &'static str,
-    /// As in the index.
-    place: &'static str,
+    level: domain::Level,
     kind: Kind,
+    /// Between the leads that it is taken for.
+    step_h: u32,
     parameter: (u8, u8, u8),
     unit: SourceUnit,
     /// Outside of it a value is damaged and not rare weather.
@@ -60,7 +67,7 @@ pub struct Variable {
 
 const fn variable(
     name: &'static str,
-    place: &'static str,
+    level: domain::Level,
     kind: Kind,
     parameter: (u8, u8, u8),
     unit: SourceUnit,
@@ -68,41 +75,59 @@ const fn variable(
 ) -> Variable {
     Variable {
         name,
-        place,
+        level,
         kind,
+        step_h: 1,
         parameter,
         unit,
         limits,
     }
 }
 
-const GROUND: &str = "surface";
-const AT_2_M: &str = "2 m above ground";
-const AT_10_M: &str = "10 m above ground";
-const COLUMN: &str = "entire atmosphere";
+const GROUND: domain::Level = domain::Level::Surface;
+const AT_2_M: domain::Level = domain::Level::AboveGroundM(2);
+const AT_10_M: domain::Level = domain::Level::AboveGroundM(10);
+const COLUMN: domain::Level = domain::Level::Atmosphere;
+
+const HEIGHT: (u8, u8, u8) = (0, 3, 5);
+const TEMPERATURE: (u8, u8, u8) = (0, 0, 0);
+const EASTWARD: (u8, u8, u8) = (0, 2, 2);
+const NORTHWARD: (u8, u8, u8) = (0, 2, 3);
+const TEMPERATURES: (f64, f64) = (170.0, 340.0);
+const WINDS: (f64, f64) = (-150.0, 150.0);
 
 /// Height of the model surface, all other values belong to it.
 pub const SURFACE: Variable = variable(
     "HGT",
     GROUND,
     Kind::Static,
-    (0, 3, 5),
+    HEIGHT,
     SourceUnit::Metre,
     (-500.0, 9000.0),
 );
 
-pub const VARIABLES: [Variable; 11] = {
+/// Everything that is taken for the forecast, the levels of pressure are the last.
+pub static VARIABLES: LazyLock<Vec<Variable>> = LazyLock::new(|| {
+    let levels = GFS_COLUMN.levels_hpa.iter();
+    let profile = levels.flat_map(|level| profile(domain::Level::PressureHpa(*level)));
+    NEAR_GROUND.into_iter().chain(profile).collect()
+});
+
+const NEAR_GROUND: [Variable; 11] = {
     use Kind::{Instant, InstantOrMean, Mean, Sums};
     use SourceUnit as Unit;
-    let wind = (-150.0, 150.0);
+    let speed = Unit::MetrePerSecond;
+    let water = Unit::KilogramPerSquareMetre;
+    let energy = Unit::JoulePerKilogram;
+    let flux = Unit::WattPerSquareMetre;
     [
         variable(
             "TMP",
             AT_2_M,
             Instant,
-            (0, 0, 0),
+            TEMPERATURE,
             Unit::Kelvin,
-            (170.0, 340.0),
+            TEMPERATURES,
         ),
         variable(
             "DPT",
@@ -120,47 +145,12 @@ pub const VARIABLES: [Variable; 11] = {
             Unit::Pascal,
             (3e4, 1.1e5),
         ),
-        variable(
-            "UGRD",
-            AT_10_M,
-            Instant,
-            (0, 2, 2),
-            Unit::MetrePerSecond,
-            wind,
-        ),
-        variable(
-            "VGRD",
-            AT_10_M,
-            Instant,
-            (0, 2, 3),
-            Unit::MetrePerSecond,
-            wind,
-        ),
-        variable(
-            "GUST",
-            GROUND,
-            Instant,
-            (0, 2, 22),
-            Unit::MetrePerSecond,
-            (0.0, 150.0),
-        ),
-        variable(
-            "APCP",
-            GROUND,
-            Sums,
-            (0, 1, 8),
-            Unit::KilogramPerSquareMetre,
-            (0.0, 5e3),
-        ),
+        variable("UGRD", AT_10_M, Instant, EASTWARD, speed, WINDS),
+        variable("VGRD", AT_10_M, Instant, NORTHWARD, speed, WINDS),
+        variable("GUST", GROUND, Instant, (0, 2, 22), speed, (0.0, 150.0)),
+        variable("APCP", GROUND, Sums, (0, 1, 8), water, (0.0, 5e3)),
         variable("VIS", GROUND, Instant, (0, 19, 0), Unit::Metre, (0.0, 1e5)),
-        variable(
-            "CAPE",
-            GROUND,
-            Instant,
-            (0, 7, 6),
-            Unit::JoulePerKilogram,
-            (0.0, 2e4),
-        ),
+        variable("CAPE", GROUND, Instant, (0, 7, 6), energy, (0.0, 2e4)),
         variable(
             "TCDC",
             COLUMN,
@@ -169,20 +159,47 @@ pub const VARIABLES: [Variable; 11] = {
             Unit::Percent,
             (0.0, 100.0),
         ),
-        variable(
-            "DSWRF",
-            GROUND,
-            Mean,
-            (0, 4, 192),
-            Unit::WattPerSquareMetre,
-            (0.0, 1500.0),
-        ),
+        variable("DSWRF", GROUND, Mean, (0, 4, 192), flux, (0.0, 1500.0)),
     ]
 };
+
+/// Air at one level of pressure. Under the ground of the model it is invented, whoever
+/// uses the levels has to leave such ones out.
+fn profile(level: domain::Level) -> [Variable; 5] {
+    use SourceUnit as Unit;
+    let speed = Unit::MetrePerSecond;
+    let share = Unit::KilogramPerKilogram;
+    let height = GFS_COLUMN.height;
+    let temperature = GFS_COLUMN.temperature;
+    [
+        (height, HEIGHT, Unit::Metre, (0.0, 1e4)),
+        (temperature, TEMPERATURE, Unit::Kelvin, TEMPERATURES),
+        // In very dry air numerical errors can make it a little negative.
+        ("SPFH", (0, 1, 0), share, (-1e-4, 0.05)),
+        ("UGRD", EASTWARD, speed, WINDS),
+        ("VGRD", NORTHWARD, speed, WINDS),
+    ]
+    .map(|(name, parameter, unit, limits)| Variable {
+        step_h: PROFILE_STEP_H,
+        ..variable(name, level, Kind::Instant, parameter, unit, limits)
+    })
+}
+
+impl fmt::Display for Variable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.level {
+            domain::Level::PressureHpa(pressure) => write!(f, "{} at {pressure} hPa", self.name),
+            _ => f.write_str(self.name),
+        }
+    }
+}
 
 impl Variable {
     /// Fields of one file, each with its periods from the best to the last resort.
     pub fn wanted(&self, lead_h: u32) -> Vec<Vec<Period>> {
+        if !lead_h.is_multiple_of(self.step_h) {
+            return Vec::new();
+        }
         let period = |statistic, start_h| Period {
             statistic,
             start_h,
@@ -213,28 +230,29 @@ impl Variable {
         NoaaKey {
             run,
             parameter: self.name.to_owned(),
-            level: self.place.to_owned(),
+            level: match self.level {
+                domain::Level::Surface => "surface".to_owned(),
+                domain::Level::AboveGroundM(height) => format!("{height} m above ground"),
+                domain::Level::PressureHpa(pressure) => format!("{pressure} mb"),
+                domain::Level::Atmosphere => "entire atmosphere".to_owned(),
+            },
             period,
             member: None,
         }
     }
 
     pub fn level(&self) -> domain::Level {
-        match self.place {
-            AT_2_M => domain::Level::AboveGroundM(2),
-            AT_10_M => domain::Level::AboveGroundM(10),
-            COLUMN => domain::Level::Atmosphere,
-            _ => domain::Level::Surface,
-        }
+        self.level
     }
 
     /// Compares a message with what was looked for in the index.
     pub fn check(&self, field: &Field, run: UtcSecond, period: Period) -> Result<(), Unlike> {
         let time = |hours: u32| run.checked_add(i64::from(hours) * 3600).ok();
-        let level = match self.level() {
+        let level = match self.level {
+            domain::Level::Surface => Level::Surface,
             domain::Level::AboveGroundM(height) => Level::AboveGround(height.into()),
+            domain::Level::PressureHpa(pressure) => Level::Pressure(f64::from(pressure) * 100.0),
             domain::Level::Atmosphere => Level::Other(10),
-            _ => Level::Surface,
         };
         let (discipline, category, number) = self.parameter;
         let parameter = Parameter {

@@ -5,7 +5,7 @@ use super::snow::Crossing;
 use crate::domain::{Flags, Pressure, PressureUnit, WindVector};
 
 /// Heights above the ground at which models give the temperature and the wind.
-const TEMPERATURE_M: f64 = 2.0;
+pub(super) const TEMPERATURE_M: f64 = 2.0;
 const WIND_M: f64 = 10.0;
 /// Farther neighbours say nothing about the air between them.
 pub(super) const MAX_GAP_M: f64 = 1800.0;

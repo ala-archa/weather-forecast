@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -11,6 +11,7 @@ use std::thread;
 use serde::Deserialize;
 
 use ala::domain::{FieldSeries, Interval, Level, Mode, SourceUnit, Statistic};
+use ala::ingest::{GFS_COLUMN, read_profile};
 use ala::store::{Available, Limits, Traffic};
 
 use super::*;
@@ -27,7 +28,7 @@ const NODES: usize = 15 * 15;
 #[derive(Clone)]
 struct Message {
     name: &'static str,
-    place: &'static str,
+    place: String,
     /// Start and end after the run and the code of the statistic of WMO.
     period: (u32, u32, Option<u8>),
     centre: u8,
@@ -60,12 +61,36 @@ impl Message {
         };
         Self {
             name,
-            place,
+            place: place.to_owned(),
             period: (lead_h, lead_h, None),
             centre: 7,
             hour: 0,
             parameter,
             surface,
+            member: false,
+            west: 0,
+            value,
+        }
+    }
+
+    /// Of the first run at a level of pressure.
+    fn aloft(name: &'static str, level_hpa: u16, lead_h: u32) -> Self {
+        let (parameter, value) = match name {
+            "HGT" => ([0, 3, 5], 12_300.0 - 13.0 * f32::from(level_hpa)),
+            "TMP" => ([0, 0, 0], 150.0 + 0.16 * f32::from(level_hpa)),
+            "SPFH" => ([0, 1, 0], 0.000_5),
+            "UGRD" => ([0, 2, 2], f32::from(level_hpa) / -100.0),
+            "VGRD" => ([0, 2, 3], 2.5),
+            other => panic!("{other}"),
+        };
+        Self {
+            name,
+            place: format!("{level_hpa} mb"),
+            period: (lead_h, lead_h, None),
+            centre: 7,
+            hour: 0,
+            parameter,
+            surface: (100, u32::from(level_hpa) * 100),
             member: false,
             west: 0,
             value,
@@ -87,7 +112,7 @@ impl Message {
             (start, end, Some(1)) => format!("{start}-{end} hour acc fcst"),
             (start, end, Some(_)) => format!("{start}-{end} hour ave fcst"),
         };
-        let (name, place, hour) = (self.name, self.place, self.hour);
+        let (name, place, hour) = (self.name, &self.place, self.hour);
         format!("{number}:{offset}:d=20261229{hour:02}:{name}:{place}:{time}:\n")
     }
 
@@ -192,6 +217,12 @@ fn messages(lead_h: u32) -> Vec<Message> {
         all.push(Message::over("APCP", 0, lead_h));
         all.push(Message::over("TCDC", window, lead_h));
         all.push(Message::over("DSWRF", window, lead_h));
+    }
+    // The real files have the levels at every lead and more of them.
+    for level in [775, 750, 700, 650, 600, 550, 500, 450, 400, 350] {
+        for name in ["HGT", "TMP", "SPFH", "UGRD", "VGRD"] {
+            all.push(Message::aloft(name, level, lead_h));
+        }
     }
     all
 }
@@ -374,7 +405,11 @@ impl Stand {
     /// The only revision of a field of the first run.
     fn field(&self, name: &str, timing: Timing) -> FieldRecord {
         let mut fields = self.fields(RUN);
-        fields.retain(|one| one.record.key.variable == name && one.record.key.timing == timing);
+        fields.retain(|one| {
+            let key = &one.record.key;
+            let is_aloft = matches!(key.level, Level::PressureHpa(_));
+            key.variable == name && key.timing == timing && !is_aloft
+        });
         assert_eq!(fields.len(), 1, "{name}");
         assert_eq!(fields[0].revision, 1);
         fields.remove(0).record
@@ -404,8 +439,10 @@ fn over(start_h: i64, end_h: i64, statistic: Statistic) -> Timing {
     Timing::Over(interval, statistic)
 }
 
-/// Fields of the leads 0, 1 to 6 and 7.
-const FIRST: usize = 9;
+/// Fields of the levels of pressure at every third lead.
+const PROFILE: usize = 8 * 5;
+/// Fields of the leads 0, 1 to 6 and 7, without the profiles of 3 and 6.
+const FIRST: usize = 9 + PROFILE;
 const USUAL: usize = 11;
 const SECOND_WINDOW: usize = 12;
 
@@ -414,7 +451,7 @@ fn run_becomes_fields_with_units_and_intervals() {
     let stand = Stand::new("run", 8);
     let report = stand.load(7);
     assert!(report.is_complete(), "{report:?}");
-    let all = FIRST + 6 * USUAL + SECOND_WINDOW;
+    let all = FIRST + 6 * USUAL + 2 * PROFILE + SECOND_WINDOW;
     assert_eq!((report.new, report.known, report.rejected), (all, 0, 0));
     // The model surface is one more.
     assert_eq!(stand.fields(RUN).len(), all + 1);
@@ -488,6 +525,63 @@ fn run_becomes_fields_with_units_and_intervals() {
 }
 
 #[test]
+fn profile_is_taken_every_three_hours() {
+    let stand = Stand::new("profile", 5);
+    assert!(stand.load(4).is_complete());
+    let mut aloft = stand.fields(RUN);
+    aloft.retain(|one| matches!(one.record.key.level, Level::PressureHpa(_)));
+    assert_eq!(aloft.len(), 2 * PROFILE);
+    let mut levels = BTreeSet::new();
+    for one in &aloft {
+        let record = &one.record;
+        let Level::PressureHpa(level) = record.key.level else {
+            continue;
+        };
+        levels.insert(level);
+        assert!([at(0), at(3)].contains(&record.key.timing));
+        let unit = match record.key.variable.as_str() {
+            "HGT" => SourceUnit::Metre,
+            "TMP" => SourceUnit::Kelvin,
+            "SPFH" => SourceUnit::KilogramPerKilogram,
+            _ => SourceUnit::MetrePerSecond,
+        };
+        assert_eq!(record.unit, unit);
+        let mut names = gfs::VARIABLES.iter().map(|one| one.name);
+        let name = names.find(|name| *name == record.key.variable);
+        let sent = Message::aloft(name.unwrap(), level, 0).value;
+        assert_eq!(stand.excerpt(record).values(), &[Some(sent); NODES]);
+    }
+    assert!(levels.iter().eq(&[400, 450, 500, 550, 600, 650, 700, 750]));
+
+    // The evaluation gets the levels above the ground of the model, 3205.5 m.
+    let known = stand.fields(RUN);
+    let geometry = stand.catalog().geometry(known[0].record.geometry).unwrap();
+    let node = geometry.nodes()[0].index;
+    let store = SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap();
+    let times = (hour(0), hour(3));
+    let profile = read_profile(&GFS_COLUMN, &known, times, (&geometry, node), &store).unwrap();
+    // 750 and 700 hPa are below the pressure at the ground, 670 hPa.
+    assert_eq!(profile.levels().len(), 6);
+    let excluded = profile.excluded().iter();
+    assert!(excluded.map(|(p, _)| p.hpa()).eq([750.0, 700.0]));
+    assert!((profile.levels()[0].height - 3850.0).abs() < 1e-3);
+}
+
+#[test]
+fn absent_level_is_named() {
+    let stand = Stand::new("level", 0);
+    let mut some = messages(0);
+    some.retain(|one| (one.name, one.place.as_str()) != ("TMP", "600 mb"));
+    stand.site().publish(0, 0, &some);
+    let report = stand.load(0);
+    let [failure] = &report.failures[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(failure.field, "TMP at 600 hPa");
+    assert_eq!(report.new, FIRST - 1);
+}
+
+#[test]
 fn repeated_load_takes_only_what_is_absent() {
     let stand = Stand::new("again", 3);
     let report = stand.load(5);
@@ -501,15 +595,15 @@ fn repeated_load_takes_only_what_is_absent() {
     stand.site().asked.clear();
     let report = stand.load(3);
     assert!(report.is_complete());
-    assert_eq!((report.new, report.known), (USUAL, first));
+    assert_eq!((report.new, report.known), (USUAL + PROFILE, first));
     // Nothing of the earlier files is asked for again.
     assert!(stand.site().asked.iter().all(|path| path.contains(".f003")));
-    assert_eq!(stand.site().asked.len(), USUAL + 1);
+    assert_eq!(stand.site().asked.len(), USUAL + PROFILE + 1);
     let after = stand.fields(RUN);
     assert!(before.iter().all(|one| after.contains(one)));
 
     stand.site().asked.clear();
-    assert_eq!(stand.load(3).known, first + USUAL);
+    assert_eq!(stand.load(3).known, first + USUAL + PROFILE);
     assert!(stand.site().asked.is_empty());
 }
 
@@ -527,7 +621,10 @@ fn absent_variable_does_not_stop_the_others() {
         panic!("{report:?}");
     };
     assert_eq!((failure.lead_h, failure.field.as_str()), (7, "DPT"));
-    assert_eq!(report.new, FIRST + 6 * USUAL + SECOND_WINDOW - 1);
+    assert_eq!(
+        report.new,
+        FIRST + 6 * USUAL + 2 * PROFILE + SECOND_WINDOW - 1
+    );
     // The mean takes the place of the momentary value and stays a mean.
     stand.field("TCDC", over(6, 7, Statistic::Mean));
     assert!(
@@ -599,7 +696,7 @@ fn message_has_to_be_the_promised_one() {
         if what == "nodes" {
             // Only the comparison with the model surface notices it.
             let mut all = messages(1);
-            all.retain(|one| one.name != "TMP");
+            all.retain(|one| one.place != "2 m above ground" || one.name != "TMP");
             all.push(wrong);
             stand.site().publish(0, 1, &all);
             let report = stand.load(1);
@@ -783,7 +880,7 @@ fn one_broken_object_does_not_stop_the_run() {
     let report = stand.load(3);
     assert!(report.stopped.is_none());
     assert_eq!(report.failures.len(), 1);
-    assert_eq!(report.new, FIRST + 2 * USUAL);
+    assert_eq!(report.new, FIRST + 2 * USUAL + PROFILE);
 }
 
 #[test]
@@ -843,8 +940,29 @@ fn list_of_fields_is_that_of_the_specification() {
         );
         format!("{}:{}", key.parameter, key.level)
     };
-    let names: Vec<String> = gfs::VARIABLES.iter().map(label).collect();
+    let (near, aloft) = gfs::VARIABLES.split_at(11);
+    let names: Vec<String> = near.iter().map(label).collect();
     assert_eq!(ours["surface"], serde_json::json!(names));
+    assert_eq!(
+        ours["pressure_hpa"],
+        serde_json::json!(GFS_COLUMN.levels_hpa)
+    );
+    let mut wanted = BTreeSet::new();
+    for level in ours["pressure_hpa"].as_array().unwrap() {
+        for name in ours["pressure"].as_array().unwrap() {
+            wanted.insert(format!("{}:{level} mb", name.as_str().unwrap()));
+        }
+    }
+    assert_eq!(aloft.len(), wanted.len());
+    assert_eq!(aloft.iter().map(label).collect::<BTreeSet<_>>(), wanted);
+    for lead_h in 0..=9 {
+        let is_due = |one: &Variable| one.wanted(lead_h).len() == usize::from(lead_h % 3 == 0);
+        assert!(aloft.iter().all(is_due), "{lead_h}");
+    }
+    assert_eq!(
+        ours["pressure_leads"],
+        serde_json::json!([[0, gfs::LAST_LEAD_H, 3]])
+    );
     assert_eq!(ours["static"], serde_json::json!([label(&gfs::SURFACE)]));
     assert_eq!(
         ours["surface_leads"],

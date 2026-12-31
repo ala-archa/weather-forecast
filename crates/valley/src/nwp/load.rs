@@ -313,9 +313,11 @@ impl Loader {
             // damaged values the provider may have others.
             .filter(|record| record.parser == PARSER && record.rejection.is_none())
             .collect();
-        let surface = known
-            .iter()
-            .find(|record| record.key.variable == gfs::SURFACE.name);
+        let surface = known.iter().find(|record| {
+            // The levels of pressure have heights of the same name.
+            let (name, level) = (gfs::SURFACE.name, gfs::SURFACE.level());
+            record.key.variable == name && record.key.level == level
+        });
         let geometry = match surface {
             Some(record) => lock(&self.keeper).catalog.geometry(record.geometry)?,
             None => self.surface(start).await?,
@@ -395,7 +397,7 @@ impl Loader {
     fn wishes(&self, run: &Run, lead_h: u32) -> Result<(usize, Vec<Wish>), LoadError> {
         let mut known = 0;
         let mut wishes = Vec::new();
-        for variable in &gfs::VARIABLES {
+        for variable in gfs::VARIABLES.iter() {
             for periods in variable.wanted(lead_h) {
                 let times = periods
                     .iter()
@@ -425,9 +427,9 @@ impl Loader {
         wishes: &[Wish],
         report: &mut Report,
     ) -> Result<(), LoadError> {
-        let failure = |field: &str, reason: &dyn Display| Failure {
+        let failure = |field: &dyn Display, reason: &dyn Display| Failure {
             lead_h,
-            field: field.to_owned(),
+            field: field.to_string(),
             reason: reason.to_string(),
         };
         let url = self.url(run.start, lead_h);
@@ -442,7 +444,7 @@ impl Loader {
                 }
                 Err(FieldError::Stop(error)) => return Err(error),
                 Err(error) => {
-                    report.failures.push(failure("index", &error));
+                    report.failures.push(failure(&"index", &error));
                     return Ok(());
                 }
             };
@@ -452,7 +454,7 @@ impl Loader {
             let mut is_changed = false;
             let mut broken = 0;
             for wish in wishes {
-                let name = wish.variable.name;
+                let name = wish.variable;
                 let (range, period) = match find(&index, wish, run.start) {
                     Ok(found) => found,
                     Err(error) => {
