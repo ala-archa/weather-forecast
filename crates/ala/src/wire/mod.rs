@@ -19,6 +19,6 @@ pub use self::object::{
     ObjectIdError, PackError, Packed,
 };
 pub use self::planes::{Hour, MISSING, PlaneError, Planes, Static, ValueError};
-pub use self::point::Point;
+pub use self::point::{CellHour, Point};
 pub use self::status::{Freshness, Moment, PublicStatus, ReleaseState, Window};
 pub use self::verify::{VerifiedRelease, VerifyError};

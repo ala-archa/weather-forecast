@@ -7,11 +7,13 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::ops::Range;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use common::map::{Map, schema};
-use common::{fixtures, renumbered};
+use common::{fixtures, marked, renumbered};
 
 /// Fields and divisors in the order of the format, written down once more.
 const FIELDS: [(&str, f64); 18] = [
@@ -214,6 +216,7 @@ fn damaged_hour_is_never_left_out() {
         point(&map, &hours(1, 0..5));
         point(&map, &hours(1, 6..8));
     }
+    wait_for(&map, "release 1 is answered from its files only");
     assert_eq!(map.log().matches("h005").count(), 1, "{}", map.log());
 
     map.edit("lab", "demo-compact-v1", "other-stream-v1");
@@ -270,4 +273,81 @@ fn series_stays_whole_while_releases_change() {
     }
     assert!(import.wait().unwrap().success());
     assert_eq!(point(&map, &hours(2, 0..24))["seq"], 2);
+}
+
+/// Waits until the release is rearranged in memory, or found impossible to be.
+fn wait_for(map: &Map, message: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !map.log().contains(message) {
+        assert!(Instant::now() < deadline, "{message}: {}", map.log());
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn fast_answers_are_the_same() {
+    let map = installed("point-fast");
+    let paths: Vec<_> = [
+        (17, 25),
+        (0, 0),
+        (0, 166),
+        (41, 3),
+        (42, 3),
+        (166, 0),
+        (166, 166),
+    ]
+    .into_iter()
+    .flat_map(|cell| [path(1, cell, 0, 72), path(1, cell, 7, 2)])
+    .collect();
+    let all = |map: &Map| -> Vec<_> {
+        paths
+            .iter()
+            .map(|path| map.request("GET", path).body)
+            .collect()
+    };
+    // Another process that has no room to keep anything.
+    let mut small = Map::start("point-slow");
+    install(&small, 1);
+    small.edit("edge", "cache_mib: 32", "cache_mib: 1");
+    small.restart();
+    let slow = all(&small);
+    wait_for(&small, "release 1 is answered from its files only");
+    assert!(slow.iter().all(|body| body.starts_with("{\"seq\":1,")));
+    assert_eq!(all(&small), slow);
+
+    point(&map, &paths[0]);
+    wait_for(&map, "release 1 is ready for fast answers");
+    assert_eq!(all(&map), slow);
+
+    // The rules stay the same: hours of the window only, and until the removal.
+    map.advance(3600);
+    let outside = (422, "outside_window".to_owned());
+    assert_eq!(map.refusal("GET", &hours(1, 0..1)), outside);
+    map.set_clock_back(1800);
+    let unknown = (503, "clock_unknown".to_owned());
+    assert_eq!(map.refusal("GET", &hours(1, 1..2)), unknown);
+    map.set_clock_back(-1800);
+    install(&map, 2);
+    install(&map, 3);
+    let gone = (410, "release_gone".to_owned());
+    assert_eq!(map.refusal("GET", &hours(1, 1..2)), gone);
+}
+
+#[test]
+fn every_release_has_its_own_fast_answers() {
+    let map = Map::start("point-fast-versions");
+    for seq in 1..=3 {
+        let release = map.edge.dir.join(format!("release-{seq}"));
+        marked(&release, seq);
+        assert!(map.edge.import(&release).status.success());
+        point(&map, &hours(seq, 0..1));
+        wait_for(&map, &format!("release {seq} is ready for fast answers"));
+        for seq in seq.max(2) - 1..=seq {
+            let point = point(&map, &hours(seq, 0..72));
+            assert_eq!((&point["seq"], &point["z_m"]), (&seq.into(), &seq.into()));
+            for hour in point["series"].as_array().unwrap() {
+                assert_eq!(hour["t2"].as_f64(), Some(seq as f64));
+            }
+        }
+    }
 }

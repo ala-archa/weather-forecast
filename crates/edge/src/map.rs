@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::error::Error;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -24,11 +24,12 @@ use ala::geo::Cell;
 use ala::node::{READY, TrustedClock, log};
 use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
 use ala::wire::{
-    Freshness, HourField, MAX_HOURS, MIN_HOURS, Moment, Object, ObjectId, PlaneField, Point,
-    PublicStatus, ReleaseState,
+    Freshness, Hour, HourField, MAX_HOURS, MIN_HOURS, Moment, Object, ObjectId, PlaneField, Point,
+    PublicStatus, ReleaseState, Static,
 };
 
 use crate::http::{BINARY, JSON, Limits, Refusal, Tag, Tagged, changing_json, serve};
+use crate::series::{Cache, Series};
 
 const LIMITS: Limits = Limits {
     connections: 64,
@@ -194,6 +195,7 @@ struct Map {
     problem: Mutex<Option<String>>,
     /// Damaged parts of releases that are already in the log.
     noticed: Mutex<BTreeSet<String>>,
+    cache: Mutex<Cache>,
 }
 
 impl Map {
@@ -211,6 +213,7 @@ impl Map {
             clock: Mutex::new(TrustedClock::open(config)?),
             problem: Mutex::new(None),
             noticed: Mutex::new(BTreeSet::new()),
+            cache: Mutex::new(Cache::new((config.node.map.cache_mib as usize) << 20)),
         })
     }
 
@@ -312,38 +315,102 @@ impl Map {
     }
 
     fn read(&self, release: &StoredRelease, part: Part) -> Result<Vec<u8>, Refusal> {
-        let (id, field) = match part {
-            Part::Manifest => return Ok(release.manifest().body().to_vec()),
-            Part::Static => (ObjectId::Static, None),
-            Part::Layer(hour, field) => (ObjectId::hour(hour).ok_or(OUTSIDE)?, Some(field)),
-        };
-        match (self.object(release, id)?, field) {
-            (Object::Static(terrain), None) => Ok(terrain.as_bytes().to_vec()),
-            (Object::Hour(hour), Some(field)) => Ok(hour.plane(field).to_vec()),
-            _ => Err(DAMAGED),
-        }
+        Ok(match part {
+            Part::Manifest => release.manifest().body().to_vec(),
+            Part::Static => self.terrain(release)?.as_bytes().to_vec(),
+            Part::Layer(hour, field) => self.hour(release, hour)?.plane(field).to_vec(),
+        })
     }
 
     /// Series of one cell. All of it comes from one release, or there is no answer.
-    fn point(&self, seq: Seq, cell: Cell, first: u32, count: u32) -> Result<Point, Refusal> {
+    fn point(
+        self: &Arc<Self>,
+        seq: Seq,
+        cell: Cell,
+        first: u32,
+        count: u32,
+    ) -> Result<Point, Refusal> {
         let release = self.numbered(seq)?;
         self.require_hours(&release, first, count)?;
-        let Object::Static(terrain) = self.object(&release, ObjectId::Static)? else {
-            return Err(DAMAGED);
-        };
-        let mut point = Point::new(seq, cell, &terrain);
         let anchor = release.manifest().release().anchor;
-        for offset in first..first + count {
-            let id = ObjectId::hour(offset).ok_or(OUTSIDE)?;
-            let start = anchor
+        let start = |offset: u32| {
+            anchor
                 .checked_add(i64::from(offset))
-                .map_err(|_| Refusal::INTERNAL)?;
-            let Object::Hour(hour) = self.object(&release, id)? else {
-                return Err(DAMAGED);
-            };
-            point.push(start, &hour);
+                .map_err(|_| Refusal::INTERNAL)
+        };
+        let hours = first..first + count;
+        if let Some(series) = self.prepared(&release)
+            && let Some(all) = series.cell(cell)
+        {
+            let mut point = Point::new(seq, cell, &series.terrain);
+            for offset in hours {
+                let hour = all.get(offset as usize).ok_or(DAMAGED)?;
+                point.push(start(offset)?, hour);
+            }
+            return Ok(point);
+        }
+        let mut point = Point::new(seq, cell, &self.terrain(&release)?);
+        for offset in hours {
+            let hour = self.hour(&release, offset)?;
+            point.push(start(offset)?, &hour.cell(cell));
         }
         Ok(point)
+    }
+
+    /// Rearranged release. The first request for it starts the work and is answered
+    /// from the files like all others until the end of it.
+    fn prepared(self: &Arc<Self>, release: &StoredRelease) -> Option<Arc<Series>> {
+        let digest = release.manifest().sha256();
+        let mut cache = self.cache();
+        if let Some(series) = cache.get(digest) {
+            return Some(series);
+        }
+        if cache.begin(digest) {
+            let (map, release) = (Arc::clone(self), release.clone());
+            let started = thread::Builder::new().spawn(move || map.prepare(&release));
+            if let Err(error) = started {
+                log("map", format_args!("cannot prepare a release: {error}"));
+                cache.end(digest, None);
+            }
+        }
+        None
+    }
+
+    fn prepare(&self, release: &StoredRelease) {
+        let manifest = release.manifest();
+        let (seq, digest) = (manifest.release().seq, manifest.sha256());
+        let hours = u32::try_from(manifest.hours()).unwrap_or(0);
+        let series = self
+            .terrain(release)
+            .and_then(|terrain| {
+                Series::build(digest, terrain, hours, |offset| self.hour(release, offset))
+            })
+            .ok()
+            .flatten();
+        let message = if self.cache().end(digest, series) {
+            "is ready for fast answers"
+        } else {
+            "is answered from its files only"
+        };
+        log("map", format_args!("release {seq} {message}"));
+    }
+
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn terrain(&self, release: &StoredRelease) -> Result<Static, Refusal> {
+        match self.object(release, ObjectId::Static)? {
+            Object::Static(terrain) => Ok(terrain),
+            Object::Hour(_) => Err(DAMAGED),
+        }
+    }
+
+    fn hour(&self, release: &StoredRelease, offset: u32) -> Result<Hour, Refusal> {
+        match self.object(release, ObjectId::hour(offset).ok_or(OUTSIDE)?)? {
+            Object::Hour(hour) => Ok(hour),
+            Object::Static(_) => Err(DAMAGED),
+        }
     }
 
     fn object(&self, release: &StoredRelease, id: ObjectId) -> Result<Object, Refusal> {

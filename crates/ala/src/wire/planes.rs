@@ -99,9 +99,8 @@ impl<F: PlaneField> Planes<F> {
 
     /// Value in the unit of the field.
     pub fn get(&self, field: F, cell: Cell) -> Option<f64> {
-        // Division gives the number closest to the decimal fraction.
         self.stored(field, cell)
-            .map(|stored| f64::from(stored) / f64::from(field.spec().scale))
+            .map(|stored| field.spec().physical(stored))
     }
 
     pub(super) fn stored(&self, field: F, cell: Cell) -> Option<i16> {

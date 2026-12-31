@@ -42,6 +42,14 @@ pub struct FieldSpec {
     pub allowed: Allowed,
 }
 
+impl FieldSpec {
+    /// Turns a stored number into the unit of the field.
+    pub(super) fn physical(&self, stored: i16) -> f64 {
+        // Division gives the number closest to the decimal fraction.
+        f64::from(stored) / f64::from(self.scale)
+    }
+}
+
 const fn spec(id: &'static str, unit: &'static str, scale: u16, allowed: Allowed) -> FieldSpec {
     FieldSpec {
         id,

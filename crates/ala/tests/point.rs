@@ -22,7 +22,7 @@ fn answer(values: &[(HourField, f64)]) -> Value {
         hour.set(field, cell(), Some(value)).unwrap();
     }
     let mut point = Point::new(Seq::FIRST, cell(), &terrain);
-    point.push("2026-01-01T23:00:00Z".parse().unwrap(), &hour);
+    point.push("2026-01-01T23:00:00Z".parse().unwrap(), &hour.cell(cell()));
     serde_json::to_value(&point).unwrap()
 }
 
@@ -96,7 +96,10 @@ fn missing_value_is_null_and_zero_is_zero() {
 #[test]
 fn cell_without_a_height_is_empty() {
     let mut point = Point::new(Seq::FIRST, cell(), &Static::missing());
-    point.push("2026-01-01T00:00:00Z".parse().unwrap(), &Hour::missing());
+    point.push(
+        "2026-01-01T00:00:00Z".parse().unwrap(),
+        &Hour::missing().cell(cell()),
+    );
     let point = serde_json::to_value(&point).unwrap();
     assert!(point["z_m"].is_null() && point["ice_percent"].is_null());
     let hour = point["series"][0].as_object().unwrap();
