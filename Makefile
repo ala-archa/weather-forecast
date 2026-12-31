@@ -4,7 +4,7 @@ WINDOWS := doc/ala-archa-spec-v1.3.1-weather-windows
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline check-page page-tests page-stand geo-check spec-check plan-status lab-prepare lab-test lab-chaos lab-up lab-status lab-down
+.PHONY: check check-offline check-page page-tests page-stand basemap geo-check spec-check plan-status lab-prepare lab-test lab-chaos lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -39,6 +39,12 @@ page-stand:
 	cargo test --offline --locked -p lab --test stand --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
 		exec cargo test --offline --locked -p lab --test stand -- --ignored --nocapture'
+
+# Makes the background of the map anew: make basemap OSM=<answer of Overpass>. Needs Python with
+# GDAL and NumPy, see crates/edge/web/terrain/README.md.
+basemap:
+	@test -f "$(OSM)" || { echo 'set OSM to the saved answer of Overpass' >&2; exit 1; }
+	python3 -B tools/basemap.py "$(OSM)" $(SPEC)/geo/data/cop_all.tif crates/edge/web/terrain
 
 # Repeats the preparation of the reference rasters. Needs Python with GDAL and NumPy.
 geo-check:
