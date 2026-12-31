@@ -3,6 +3,7 @@
 mod gefs;
 mod gfs;
 mod ifs;
+mod ifs_ens;
 
 use std::fmt;
 
@@ -13,9 +14,10 @@ use ala::domain::{self, Interval, SourceUnit, TimeError, Timing, UtcSecond};
 pub use self::gefs::GEFS025;
 pub use self::gfs::GFS025;
 pub use self::ifs::IFS025;
+pub use self::ifs_ens::IFS_ENS025;
 use super::Statistic;
 use super::grib::{Area, Field, Level, Parameter};
-use super::index::{EcmwfKey, NoaaKey, Period};
+use super::index::{CONTROL, EcmwfKey, NoaaKey, Period};
 
 /// Between the starts of two runs.
 pub const RUN_PERIOD_H: u8 = 6;
@@ -67,8 +69,8 @@ pub fn product(source: &str) -> Option<&'static Product> {
     all().into_iter().find(|one| one.source == source)
 }
 
-pub fn all() -> [&'static Product; 3] {
-    [&GFS025, &IFS025, &GEFS025]
+pub fn all() -> [&'static Product; 4] {
+    [&GFS025, &IFS025, &GEFS025, &IFS_ENS025]
 }
 
 /// The message is not the one that the index has promised.
@@ -95,14 +97,24 @@ pub enum Members {
     None,
     /// Every member has files of its own.
     Apart(u8),
+    /// One file has all of them.
+    Together(u8),
 }
 
 impl Members {
     /// Whose files there are for every lead.
     pub fn files(self) -> Vec<Option<u8>> {
         match self {
-            Self::None => vec![None],
+            Self::None | Self::Together(_) => vec![None],
             Self::Apart(last) => (0..=last).map(Some).collect(),
+        }
+    }
+
+    /// Who is wanted in one of these files.
+    pub fn of_file(self, file: Option<u8>) -> Vec<Option<u8>> {
+        match self {
+            Self::None | Self::Apart(_) => vec![file],
+            Self::Together(last) => (0..=last).map(Some).collect(),
         }
     }
 }
@@ -118,6 +130,9 @@ pub struct Product {
     pub provider: &'static str,
     pub publisher: Publisher,
     pub members: Members,
+    /// The deterministic product of the same model. Its surface is that of the members,
+    /// and it is their control unless their own files have one.
+    pub control: Option<&'static Product>,
     /// Between the starts of two runs.
     pub run_period_h: u8,
     /// Version of everything that makes the kept bytes from the received ones.
@@ -145,13 +160,25 @@ impl Product {
 
     /// Keys of a field in an index of ECMWF, one for every name. None when the publisher
     /// is another one.
-    pub fn ecmwf_keys(&self, variable: &Variable, run: UtcSecond, step_h: u32) -> Vec<EcmwfKey> {
+    pub fn ecmwf_keys(
+        &self,
+        variable: &Variable,
+        member: Option<u8>,
+        run: UtcSecond,
+        step_h: u32,
+    ) -> Vec<EcmwfKey> {
         let Publisher::Ecmwf { class, stream } = self.publisher else {
             return Vec::new();
         };
         let (level_type, level) = match variable.level {
             domain::Level::PressureHpa(pressure) => ("pl", Some(pressure.into())),
             _ => ("sfc", None),
+        };
+        // The control has a type of its own and no number.
+        let (kind, member) = match member {
+            None => ("fc", None),
+            Some(0) => (CONTROL, None),
+            member => ("pf", member),
         };
         let names = [Some(variable.name), variable.alias].into_iter().flatten();
         names
@@ -160,11 +187,11 @@ impl Product {
                 step_h,
                 class: class.to_owned(),
                 stream: stream.to_owned(),
-                kind: "fc".to_owned(),
+                kind: kind.to_owned(),
                 parameter: name.to_owned(),
                 level_type: level_type.to_owned(),
                 level,
-                member: None,
+                member,
             })
             .collect()
     }

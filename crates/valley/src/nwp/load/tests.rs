@@ -19,6 +19,7 @@ use super::*;
 
 mod gefs;
 mod ifs;
+mod ifs_ens;
 
 const RUN: &str = "2026-12-29T00:00:00Z";
 const FIXTURES: &str = concat!(
@@ -503,11 +504,16 @@ fn specified(product: &Product, member: Option<u8>) -> serde_json::Value {
     ours.clone()
 }
 
+fn names(all: &[Variable]) -> serde_json::Value {
+    all.iter().map(|one| one.name).collect()
+}
+
 fn wish_of(variable: &'static Variable, member: Option<u8>, periods: Vec<Period>) -> Wish {
     Wish {
         variable,
         member,
         periods,
+        is_borrowed: false,
     }
 }
 

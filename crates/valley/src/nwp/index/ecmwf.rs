@@ -6,6 +6,9 @@ use ala::domain::UtcSecond;
 
 use super::{ByteRange, Index, IndexError, decimal, lines, start};
 
+/// Type of the control of an ensemble.
+pub const CONTROL: &str = "cf";
+
 /// Names are those of the index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EcmwfKey {
@@ -56,6 +59,16 @@ impl<'de> Deserialize<'de> for Text {
 }
 
 impl Index<EcmwfKey> {
+    /// Every field is there once, of two controls or members nobody knows the right one.
+    pub fn find(&self, key: &EcmwfKey) -> Result<ByteRange, IndexError> {
+        self.only(key, |_, _| false)
+    }
+
+    /// Whether the ensemble has a control of its own.
+    pub fn has_control(&self) -> bool {
+        self.records.iter().any(|(key, _)| key.kind == CONTROL)
+    }
+
     /// Reads a whole `.index`. Without the size of the file only impossible places in it
     /// are refused.
     pub fn ecmwf(bytes: &[u8], file_bytes: Option<u64>) -> Result<Self, IndexError> {

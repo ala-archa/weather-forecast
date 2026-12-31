@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use ala::domain::UtcSecond;
 
-pub use self::ecmwf::EcmwfKey;
+pub use self::ecmwf::{CONTROL, EcmwfKey};
 use super::Statistic;
 
 #[derive(Debug, Error)]
@@ -51,16 +51,18 @@ pub struct Index<K> {
 }
 
 impl<K: PartialEq + Debug> Index<K> {
-    /// Finds the field with exactly this key.
-    ///
-    /// NOAA writes the sum from the start of a run twice while its six hours last. Both
-    /// messages are the same, so repeats of one length are not a contradiction.
-    pub fn find(&self, key: &K) -> Result<ByteRange, IndexError> {
+    /// Finds the field with exactly this key. The other ones that have it too must pass
+    /// for its repeats.
+    fn only(
+        &self,
+        key: &K,
+        is_repeat: impl Fn(ByteRange, ByteRange) -> bool,
+    ) -> Result<ByteRange, IndexError> {
         let mut found = self.records.iter().filter(|(one, _)| one == key);
         let Some((_, range)) = found.next() else {
             return Err(IndexError::Missing(format!("{key:?}")));
         };
-        if found.all(|(_, other)| other.length == range.length) {
+        if found.all(|(_, other)| is_repeat(*range, *other)) {
             Ok(*range)
         } else {
             Err(IndexError::Ambiguous(format!("{key:?}")))
@@ -89,6 +91,12 @@ pub struct NoaaKey {
 }
 
 impl Index<NoaaKey> {
+    /// The sum from the start of a run is written twice while its six hours last. Both
+    /// messages are the same, so repeats of one length are not a contradiction.
+    pub fn find(&self, key: &NoaaKey) -> Result<ByteRange, IndexError> {
+        self.only(key, |one, other| one.length == other.length)
+    }
+
     /// Reads a whole `.idx`. A field that is described in an unknown way cannot be found,
     /// just as those of the last message while the size of the file is not known.
     pub fn noaa(bytes: &[u8], file_bytes: Option<u64>) -> Result<Self, IndexError> {

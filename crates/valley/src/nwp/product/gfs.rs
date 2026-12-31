@@ -13,6 +13,7 @@ pub static GFS025: LazyLock<Product> = LazyLock::new(|| Product {
     provider: "aws_noaa",
     publisher: Publisher::Noaa,
     members: Members::None,
+    control: None,
     run_period_h: RUN_PERIOD_H,
     parser: "gfs-1",
     centre: NCEP,

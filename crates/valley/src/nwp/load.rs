@@ -30,7 +30,8 @@ use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
 use super::product::{self, Product, Publisher, Unlike, Variable};
 use crate::download::{Answer, Ask, DownloadError, Downloader, Failed, Part, Provider};
 
-pub(super) const INDEX_MAX_BYTES: u64 = 1_000_000;
+/// That of an ensemble has 2 MB.
+pub(super) const INDEX_MAX_BYTES: u64 = 4_000_000;
 pub(super) const MESSAGE_MAX_BYTES: u64 = 32_000_000;
 /// Limits of a provider, NOAA and ECMWF have the same ones.
 const IN_FLIGHT: usize = 4;
@@ -162,6 +163,12 @@ enum Listing {
     Ecmwf(Index<EcmwfKey>),
 }
 
+impl Listing {
+    fn has_own_control(&self) -> bool {
+        matches!(self, Self::Ecmwf(index) if index.has_control())
+    }
+}
+
 /// With the digest of its bytes and the time when it came.
 type ReadIndex = (Listing, Sha256Digest, UtcInstant);
 
@@ -182,6 +189,8 @@ struct Run {
     place: Sha256Digest,
     /// Fields that were kept before.
     known: Vec<FieldKey>,
+    /// The same of the deterministic run that is the control of this ensemble.
+    control: Vec<FieldKey>,
 }
 
 /// One field that is looked for in one file.
@@ -190,6 +199,9 @@ struct Wish {
     member: Option<u8>,
     /// From the best to the last resort.
     periods: Vec<Period>,
+    /// The deterministic run already has it, but the file may show that it is not the
+    /// control.
+    is_borrowed: bool,
 }
 
 impl Display for Wish {
@@ -380,6 +392,7 @@ impl Loader {
             let useless = progress.useless;
             let report = &mut progress.report;
             report.new += file.new;
+            report.known += file.known;
             report.rejected += file.rejected;
             report.failures.append(&mut file.failures);
             match result {
@@ -400,30 +413,51 @@ impl Loader {
 
     /// Finds out what is here already and where the model surface is.
     async fn prepare(self: &Arc<Self>, start: UtcSecond) -> Result<Run, LoadError> {
-        let known = lock(&self.keeper).catalog.loaded(&self.source, start)?;
-        let known: Vec<FieldRecord> = known
-            .into_iter()
-            .map(|one| one.record)
-            // A new version of the code has to read the messages again, and instead of
-            // damaged values the provider may have others.
-            .filter(|record| record.parser == self.product.parser && record.rejection.is_none())
-            .collect();
-        let surface = known.iter().find(|record| {
+        let known = self.known(self.product, start)?;
+        let control = match self.product.control {
+            Some(control) => self.known(control, start)?,
+            None => Vec::new(),
+        };
+        let mut owners = if self.product.control.is_some() {
+            control.iter()
+        } else {
+            known.iter()
+        };
+        let surface = owners.find(|record| {
             // The levels of pressure have fields of the same name.
             let wanted = &self.product.surface;
             record.key.variable == wanted.name && record.key.level == wanted.level()
         });
-        let geometry = match surface {
-            Some(record) => lock(&self.keeper).catalog.geometry(record.geometry)?,
-            None => self.surface(start).await?,
+        let geometry = match (surface, self.product.control) {
+            (Some(record), _) => lock(&self.keeper).catalog.geometry(record.geometry)?,
+            (None, None) => self.surface(start).await?,
+            (None, Some(control)) => {
+                let reason = format!("{} of the same run has to be loaded first", control.source);
+                return Err(LoadError::NoSurface(reason));
+            }
         };
+        let keys = |records: Vec<FieldRecord>| records.into_iter().map(|one| one.key).collect();
         Ok(Run {
             start,
             id: geometry.id(),
             place: geometry.place(),
             geometry,
-            known: known.into_iter().map(|record| record.key).collect(),
+            known: keys(known),
+            control: keys(control),
         })
+    }
+
+    /// Fields of a run that need not be loaded again.
+    fn known(&self, product: &Product, start: UtcSecond) -> Result<Vec<FieldRecord>, LoadError> {
+        let source = product.source.parse()?;
+        let known = lock(&self.keeper).catalog.loaded(&source, start)?;
+        Ok(known
+            .into_iter()
+            .map(|one| one.record)
+            // A new version of the code has to read the messages again, and instead of
+            // damaged values the provider may have others.
+            .filter(|record| record.parser == product.parser && record.rejection.is_none())
+            .collect())
     }
 
     async fn surface(self: &Arc<Self>, start: UtcSecond) -> Result<Geometry, LoadError> {
@@ -434,6 +468,7 @@ impl Loader {
             variable,
             member,
             periods,
+            is_borrowed: false,
         };
         let no_surface = |error: FieldError| match error {
             FieldError::Stop(error) => error,
@@ -480,6 +515,7 @@ impl Loader {
             place: geometry.place(),
             geometry,
             known: Vec::new(),
+            control: Vec::new(),
         };
         let taken = self
             .describe(
@@ -500,8 +536,12 @@ impl Loader {
         &self,
         run: &Run,
         lead_h: u32,
-        member: Option<u8>,
+        file: Option<u8>,
     ) -> Result<(usize, Vec<Wish>), LoadError> {
+        let members = self.product.members.of_file(file);
+        // One run has one control: its own one, or else the deterministic run.
+        let is_control = |key: &FieldKey| key.member == Some(0);
+        let may_borrow = self.product.control.is_some() && !run.known.iter().any(is_control);
         let mut known = 0;
         let mut wishes = Vec::new();
         for variable in &self.product.variables {
@@ -510,23 +550,35 @@ impl Loader {
                     .iter()
                     .map(|period| product::timing(run.start, *period))
                     .collect::<Result<Vec<Timing>, _>>()?;
-                let is_known = run.known.iter().any(|key| {
-                    key.member == member.map(u16::from)
-                        && key.variable == variable.name
-                        && key.level == variable.level()
-                        && key.place == run.place
-                        && times.contains(&key.timing)
-                });
-                if is_known {
-                    known += 1;
-                } else {
+                let is_here = |keys: &[FieldKey], member: Option<u8>| {
+                    keys.iter().any(|key| {
+                        key.member == member.map(u16::from)
+                            && key.variable == variable.name
+                            && key.level == variable.level()
+                            && key.place == run.place
+                            && times.contains(&key.timing)
+                    })
+                };
+                for member in &members {
+                    if is_here(&run.known, *member) {
+                        known += 1;
+                        continue;
+                    }
                     wishes.push(Wish {
                         variable,
-                        member,
-                        periods,
+                        member: *member,
+                        periods: periods.clone(),
+                        is_borrowed: may_borrow
+                            && *member == Some(0)
+                            && is_here(&run.control, None),
                     });
                 }
             }
+        }
+        // The file is not read only to see whether it has a control of its own.
+        if wishes.iter().all(|wish| wish.is_borrowed) {
+            known += wishes.len();
+            wishes.clear();
         }
         Ok((known, wishes))
     }
@@ -548,6 +600,7 @@ impl Loader {
         // A file may be replaced while it is read, then everything starts again.
         for is_last in [false, true] {
             report.failures.clear();
+            report.known = 0;
             let (index, digest, first_seen) = match self.index(&index_url).await {
                 Ok(Some(index)) => index,
                 Ok(None) => {
@@ -568,6 +621,19 @@ impl Loader {
             for wish in wishes {
                 let (range, periods) = match find(self.product, &index, wish, run.start) {
                     Ok(found) => found,
+                    Err(IndexError::Missing(_))
+                        if self.product.control.is_some()
+                            && wish.member == Some(0)
+                            && !index.has_own_control() =>
+                    {
+                        if wish.is_borrowed {
+                            report.known += 1;
+                        } else {
+                            let reason = "neither this file nor the deterministic run has it";
+                            report.failures.push(failure(wish, &reason));
+                        }
+                        continue;
+                    }
                     Err(error) => {
                         report.failures.push(failure(wish, &error));
                         continue;
@@ -788,7 +854,7 @@ fn find(
             let lead_h = wish.periods.first().map(|period| period.end_h);
             for key in lead_h
                 .into_iter()
-                .flat_map(|h| product.ecmwf_keys(wish.variable, run, h))
+                .flat_map(|h| product.ecmwf_keys(wish.variable, wish.member, run, h))
             {
                 match index.find(&key) {
                     Ok(range) => return Ok((range, wish.periods.clone())),

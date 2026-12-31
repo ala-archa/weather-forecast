@@ -7,7 +7,7 @@ use super::super::grib::ECMWF;
 use super::*;
 
 /// Between two files up to our last lead.
-const STEP_H: u32 = 3;
+pub(super) const STEP_H: u32 = 3;
 /// WMO table 4.5: the top of the atmosphere and the most unstable parcel of air.
 const TOP: Level = Level::Other(8);
 const UNSTABLE_PARCEL: Level = Level::Other(17);
@@ -22,22 +22,27 @@ pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {
         stream: "oper",
     },
     members: Members::None,
+    control: None,
     run_period_h: RUN_PERIOD_H,
     parser: "ifs-1",
     centre: ECMWF,
     step_h: STEP_H,
     path,
-    // The levels of pressure have a geopotential of the same name.
-    surface: variable(
+    surface: geopotential_of_ground(),
+    variables: variables(),
+});
+
+/// The levels of pressure have a geopotential of the same name.
+pub(super) fn geopotential_of_ground() -> Variable {
+    variable(
         "z",
         GROUND,
         Kind::Static,
         (0, 3, 4),
         Unit::SquareMetrePerSquareSecond,
         (-5e3, 8.8e4),
-    ),
-    variables: variables(),
-});
+    )
+}
 
 fn variables() -> Vec<Variable> {
     use Kind::{Instant, Max, Total};
