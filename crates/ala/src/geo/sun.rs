@@ -20,10 +20,8 @@ impl Sun {
         let seconds = time.second().unix() as f64 - EPOCH_S;
         let days = seconds / 86_400.0;
         let anomaly = (357.528 + 0.985_600_3 * days).to_radians();
-        let longitude = 280.460
-            + 0.985_647_4 * days
-            + 1.915 * anomaly.sin()
-            + 0.020 * (2.0 * anomaly).sin();
+        let longitude =
+            280.460 + 0.985_647_4 * days + 1.915 * anomaly.sin() + 0.020 * (2.0 * anomaly).sin();
         let longitude = longitude.to_radians();
         let tilt = (23.439 - 4e-7 * days).to_radians();
         let ascension = (tilt.cos() * longitude.sin()).atan2(longitude.cos());

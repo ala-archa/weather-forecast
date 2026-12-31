@@ -20,7 +20,10 @@ const DOWN_M: u32 = 300;
 pub enum Slope {
     /// It has no direction, and north is not put in its place.
     Flat,
-    Tilted { slope_deg: f64, aspect_deg: f64 },
+    Tilted {
+        slope_deg: f64,
+        aspect_deg: f64,
+    },
 }
 
 /// Share of the direct sunlight that falls on the slope, without clouds: 1 when the sun is
