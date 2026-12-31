@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::rain_fits::{Entry, FitKey};
-use crate::core::{RainDay, RainTrainingError, train_rain};
+use crate::config::is_fit_set_name;
+use crate::core::{RainDay, RainTrainingError, TrainedRain, train_rain};
 use crate::domain::{Sha256Digest, UtcInstant, UtcSecond};
 
 /// Changes with anything that can give other coefficients out of the same rows.
@@ -76,6 +77,10 @@ pub enum RainTrialError {
     OtherRules,
     #[error("the periods are not in order or are too close to each other")]
     Periods,
+    #[error("the settings could not name a set of calibrations like this trial")]
+    Name,
+    #[error("the trial was registered before the last mark of its training was taken")]
+    RegisteredEarly,
     #[error("the trial was registered after its test had begun")]
     RegisteredLate,
     #[error("the outing at {0} is of another kind")]
@@ -116,7 +121,7 @@ impl RainTrial {
         test: &[RainRow],
         now: UtcInstant,
     ) -> Result<RainTrialResult, RainTrialError> {
-        self.check(train)?;
+        let found = self.check(train)?;
         let end = self.known_at(self.test[1]).ok_or(RainTrialError::Periods)?;
         if now < end {
             return Err(RainTrialError::NotOver);
@@ -126,8 +131,6 @@ impl RainTrial {
             return Err(RainTrialError::NoTest);
         }
 
-        let days: Vec<_> = train.iter().map(RainRow::day).collect();
-        let found = train_rain(&days)?;
         let usual = found.marked as f64 / found.days as f64;
         let [_, last] = self.train;
         Ok(RainTrialResult {
@@ -150,8 +153,12 @@ impl RainTrial {
         })
     }
 
-    /// Everything that can be told before the test.
-    pub fn check(&self, train: &[RainRow]) -> Result<(), RainTrialError> {
+    /// Everything that can be told before the test. A training that fails would fail again
+    /// after it, when the time is lost.
+    pub fn check(&self, train: &[RainRow]) -> Result<TrainedRain, RainTrialError> {
+        if !is_fit_set_name(&self.id) {
+            return Err(RainTrialError::Name);
+        }
         if self.algorithm != ALGORITHM || self.control != CONTROL {
             return Err(RainTrialError::OtherRules);
         }
@@ -160,7 +167,8 @@ impl RainTrial {
         if rows_digest(train)? != self.train_sha256 {
             return Err(RainTrialError::OtherRows);
         }
-        Ok(())
+        let days: Vec<_> = train.iter().map(RainRow::day).collect();
+        Ok(train_rain(&days)?)
     }
 
     /// When the mark of an outing is taken.
@@ -172,16 +180,18 @@ impl RainTrial {
     fn check_periods(&self) -> Result<(), RainTrialError> {
         let ([first, last], [from, to]) = (self.train, self.test);
         let gap = i64::from(GAP_H) * HOUR_S;
-        let free = self
-            .known_at(last)
-            .and_then(|known| known.shifted(gap).ok())
-            .ok_or(RainTrialError::Periods)?;
+        let known = self.known_at(last).ok_or(RainTrialError::Periods)?;
+        let free = known.shifted(gap).map_err(|_| RainTrialError::Periods)?;
         let hour = i64::from(self.key.start_utc_hour) * HOUR_S;
         let edges = [first, last, from, to];
         let is_start = |time: &UtcSecond| time.unix().rem_euclid(DAY_S) == hour;
         if first > last || from > to || UtcInstant::from(from) < free || !edges.iter().all(is_start)
         {
             return Err(RainTrialError::Periods);
+        }
+        // Later rows would not be those that are registered.
+        if self.registered_at < known {
+            return Err(RainTrialError::RegisteredEarly);
         }
         // The forecasts of the test are made before it, and so is its registration.
         let lead = (i64::from(self.key.days) + 1) * DAY_S;

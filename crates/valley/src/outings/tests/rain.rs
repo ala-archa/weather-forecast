@@ -21,6 +21,8 @@ const LOST: i64 = 4;
 const LATE: i64 = 5;
 /// One of its reports has never come, the others are dry.
 const UNKNOWN: i64 = 7;
+/// The same of a day that has a mark.
+const PARTLY: i64 = 6;
 
 /// Every second day is wet, both for the ensemble and for the observers.
 fn is_wet(day: i64) -> bool {
@@ -96,7 +98,11 @@ impl Stand {
                 stand.put_part(evening, &weather, 0..MEMBERS, &|name| name == "tp", ready);
             }
             let hours = [15, 18, 21, 24];
-            let told = if day == UNKNOWN { &hours[..3] } else { &hours };
+            let told = if [UNKNOWN, PARTLY].contains(&day) {
+                &hours[..3]
+            } else {
+                &hours
+            };
             stand.observe(evening, is_wet(day), told);
         }
         for &day in &days {
@@ -144,20 +150,20 @@ fn j15_calibration_is_trained_on_the_kept_evenings_and_stays_out_of_force() {
     let registered = at(days_after(hour(FIRST), 12), 0);
     assert_eq!(
         stand.register("trial.json", registered).unwrap(),
-        "registered rain-1 with 6 outings"
+        "registered rain-1 with 5 outings"
     );
     // A trial is written once.
     assert!(stand.register("trial.json", registered).is_err());
 
     let before = stand.entries(days_after(hour(FIRST), TEST.start));
     let told = stand.run("trial.json", "result").unwrap();
-    assert!(told.starts_with("rain-1: 6 outings, 3 absent; test 3 outings, 0 absent"));
+    assert!(told.starts_with("rain-1: 5 outings, 4 absent; test 3 outings, 0 absent"));
     assert!(told.ends_with("Nothing is in force"));
     let read = |name: &str| fs::read(stand.path("result").join(name)).unwrap();
     let rows: Vec<RainRow> = serde_json::from_slice(&read("train.json")).unwrap();
     let found: Vec<_> = rows.iter().map(|one| (one.water, one.is_marked)).collect();
     let (wet, dry) = ((8.0, true), (0.0, false));
-    for (found, wanted) in found.iter().zip([wet, dry, wet, dry, wet, wet]) {
+    for (found, wanted) in found.iter().zip([wet, dry, wet, dry, wet]) {
         assert!((found.0 - wanted.0).abs() < 1e-5 && found.1 == wanted.1);
     }
     let trial: RainTrial = serde_json::from_slice(&read("trial.json")).unwrap();
@@ -167,7 +173,7 @@ fn j15_calibration_is_trained_on_the_kept_evenings_and_stays_out_of_force() {
     assert!(fit.probability(8.0).unwrap() > 0.5 && fit.probability(0.0).unwrap() < 0.5);
     let result: Value = serde_json::from_slice(&read("result.json")).unwrap();
     assert_eq!(result["is_in_force"], false);
-    assert_eq!(result["result"]["absent"], serde_json::json!([3, 0]));
+    assert_eq!(result["result"]["absent"], serde_json::json!([4, 0]));
     // Neither the evenings nor an earlier result are touched.
     assert_eq!(stand.entries(days_after(hour(FIRST), TEST.start)), before);
     assert!(stand.run("trial.json", "result").is_err());
@@ -194,4 +200,12 @@ fn j21_trial_registered_late_or_changed_is_refused() {
     let error = stand.run("other.json", "other").unwrap_err();
     assert!(error.contains("not those that were registered"), "{error}");
     assert!(!stand.path("other").exists());
+
+    // Without the delay the last report of every outing is not here yet.
+    let mut trial: RainTrial = serde_json::from_str(&text).unwrap();
+    trial.truth_delay_h = 0;
+    let trial = serde_json::to_vec(&trial).unwrap();
+    fs::write(stand.path("hasty.json"), trial).unwrap();
+    let error = stand.run("hasty.json", "hasty").unwrap_err();
+    assert!(error.contains("not those that were registered"), "{error}");
 }

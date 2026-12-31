@@ -149,11 +149,34 @@ fn j21_trial_is_registered_before_its_test_and_ends_after_it() {
     case.trial.registered_at = at("2026-06-18T01:00:00Z").into();
     assert_eq!(case.run(), Err(RainTrialError::RegisteredLate));
 
+    // The mark of the last outing of the training is taken on the 3rd at 18.
+    case.trial.registered_at = at("2026-06-03T18:00:00Z").into();
+    assert!(case.run().is_ok());
+    case.trial.registered_at = at("2026-06-03T17:00:00Z").into();
+    assert_eq!(case.run(), Err(RainTrialError::RegisteredEarly));
+
     let mut case = Case::new();
     case.now = at("2026-07-19T18:00:00Z").into();
     assert!(case.run().is_ok());
     case.now = at("2026-07-19T17:00:00Z").into();
     assert_eq!(case.run(), Err(RainTrialError::NotOver));
+}
+
+#[test]
+fn j21_trial_that_cannot_end_well_is_not_registered() {
+    let mut case = Case::new();
+    assert!(case.trial.check(&case.train).is_ok());
+    for name in ["", "rain 1", "дождь", &"x".repeat(65)] {
+        case.trial.id = name.to_owned();
+        assert_eq!(case.trial.check(&case.train), Err(RainTrialError::Name));
+    }
+    let mut case = Case::new();
+    for row in &mut case.train {
+        row.is_marked = true;
+    }
+    case.trial.train_sha256 = rows_digest(&case.train).unwrap();
+    let one = RainTrialError::Training(RainTrainingError::OneOutcome);
+    assert_eq!(case.trial.check(&case.train), Err(one));
 }
 
 #[test]

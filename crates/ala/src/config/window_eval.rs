@@ -75,14 +75,15 @@ pub(super) fn check(file: &Path, raw: WindowEval) -> Result<WindowEval, Vec<Prob
         check.range(&format!("experiment.{field}"), value, 0.0..=1.0);
     }
     check.ensure(
-        one.region_fit_id.as_deref().is_none_or(is_name),
+        one.region_fit_id.as_deref().is_none_or(is_fit_set_name),
         "experiment.region_fit_id",
         "must be null or 1-64 letters, digits, '_', '.' and '-'",
     );
     check.finish(Some(raw))
 }
 
-fn is_name(text: &str) -> bool {
+/// Whether the settings can name a set of calibrations so.
+pub fn is_fit_set_name(text: &str) -> bool {
     let is_allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte);
     (1..=64).contains(&text.len()) && text.bytes().all(is_allowed)
 }

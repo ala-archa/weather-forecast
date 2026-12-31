@@ -26,7 +26,7 @@ pub use self::project::{
 };
 pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
 pub use self::valley::{ValleyLink, ValleyNetwork, ValleySettings, ValleySources};
-pub use self::window_eval::{WindowEval, WindowExperiment};
+pub use self::window_eval::{WindowEval, WindowExperiment, is_fit_set_name};
 
 use crate::domain::{Mode, Sha256Digest, SnapshotContext, StreamId};
 

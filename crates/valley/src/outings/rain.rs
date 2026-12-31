@@ -107,7 +107,7 @@ pub(super) fn make(
             evenings,
             file,
         } => {
-            let source = Source::open(config, settings, (days, hours))?;
+            let source = Source::open(config, settings, (days, hours), TRUTH_DELAY_H)?;
             let [from, to, test_from, test_to] = evenings;
             let start = |cutoff| Ok::<_, Box<dyn Error>>(source.window(cutoff)?.interval().start());
             let train = [start(from)?, start(to)?];
@@ -138,7 +138,8 @@ pub(super) fn make(
         Step::Run { file, dir } => {
             let text = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
             let trial: RainTrial = serde_json::from_slice(&text)?;
-            let source = Source::open(config, settings, (trial.key.days, trial.key.hours))?;
+            let outing = (trial.key.days, trial.key.hours);
+            let source = Source::open(config, settings, outing, trial.truth_delay_h)?;
             let (train, test) = (source.rows(trial.train)?, source.rows(trial.test)?);
             let found = trial.run(&train, &test, now)?;
             let fits = FitSet::write(&trial.id, vec![found.entry.clone()])?;
@@ -189,6 +190,7 @@ struct Source<'a> {
     settings: &'a WindowEval,
     days: u32,
     hours: u32,
+    truth_delay_h: u32,
     log: ForecastLog,
     stations: Stations,
 }
@@ -198,6 +200,7 @@ impl<'a> Source<'a> {
         config: &Loaded<ValleySettings>,
         settings: &'a WindowEval,
         (days, hours): (u32, u32),
+        truth_delay_h: u32,
     ) -> Result<Self, Box<dyn Error>> {
         let root = &config.node.root;
         // The stores create themselves, a mistake in the path must not leave empty ones.
@@ -211,6 +214,7 @@ impl<'a> Source<'a> {
             settings,
             days,
             hours,
+            truth_delay_h,
             log: ForecastLog::open(&root.join(DIRECTORY))?,
             stations: Stations::open(root, config.node.mode)?,
         })
@@ -272,19 +276,21 @@ impl<'a> Source<'a> {
 
     /// Whether any part of the outing had the mark, as it was known some time after it.
     fn mark(&self, hours: Interval) -> Result<Option<(bool, UtcInstant)>, Box<dyn Error>> {
-        let known_at = UtcHour::try_from(hours.end())?.checked_add(i64::from(TRUTH_DELAY_H))?;
+        let known_at =
+            UtcHour::try_from(hours.end())?.checked_add(i64::from(self.truth_delay_h))?;
         let range = (hours.start().into(), hours.end().into());
         let known = self.stations.known_at(known_at, &WIS2.parse()?, range)?;
         let reports = weather_reports(known_at, &known)?;
         let Some(blocks) = block_marks(hours, &reports) else {
             return Ok(None);
         };
-        let outcomes: Vec<_> = blocks.iter().map(|one| one.outcome()).collect();
-        let is_marked = outcomes.contains(&Some(true));
-        // A gap may hide a mark, so without any mark every part has to be known.
-        if !is_marked && outcomes.contains(&None) {
+        // Only whole outings, as the specification has it. To take those with a gap when
+        // they have a mark, and to leave them out when they have none, would make the mark
+        // more frequent than it is.
+        if !blocks.iter().all(|one| one.is_complete) {
             return Ok(None);
         }
+        let is_marked = blocks.iter().any(|one| one.outcome() == Some(true));
         let ready_at = blocks.iter().filter_map(|one| one.ready_at).max();
         Ok(ready_at.map(|ready_at| (is_marked, ready_at)))
     }
