@@ -16,10 +16,12 @@ mod fading;
 mod forecast;
 mod ground;
 mod humidity;
+mod imerg;
 mod interval;
 mod learned;
 mod limits;
 mod moment;
+mod place;
 mod profile;
 mod rain;
 mod scenarios;
@@ -53,12 +55,14 @@ pub use self::forecast::{
 };
 pub use self::ground::{Areas, CLASSES, ClassError, ClassMap, Ground, GroundState, Seen};
 pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
+pub use self::imerg::{HalfHour, ImergSeries, Water, water_of_hour};
 pub use self::interval::{
     NoPart, Part, Total, amount_over, gust_of_hour, round_together, share, spread,
 };
 pub use self::learned::{Correction, Learned, Outcome, PastPair, learned};
 pub use self::limits::is_signal;
 pub use self::moment::{Interpolated, Moment, Series, value_at};
+pub use self::place::{Control, Outline, PlaceFacts, Slope, Variant, drop_m, light, upwind_ice};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
 pub use self::rain::{RainFit, RegionChances, mark_weight};
 pub use self::scenarios::{

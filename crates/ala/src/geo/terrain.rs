@@ -2,6 +2,8 @@
 //!
 //! All bearings are in degrees from the true north, clockwise.
 
+use std::ops::RangeInclusive;
+
 use thiserror::Error;
 
 use super::{Cell, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
@@ -147,6 +149,30 @@ impl Terrain {
     pub fn shape(&self, cell: Cell) -> Result<Shape, ProjectionError> {
         let north = north_on_grid(self.heights.grid.center(cell))?;
         Ok(shape(&self.heights, &self.sums, cell, north))
+    }
+
+    /// Places of [`Heights::values`] on the way from a cell, between two distances from it.
+    /// Absent when the way leaves the known surroundings or the bearing is not a number.
+    pub fn way(
+        &self,
+        cell: Cell,
+        bearing_deg: f64,
+        metres: RangeInclusive<u32>,
+    ) -> Result<Option<Vec<usize>>, ProjectionError> {
+        let north = north_on_grid(self.heights.grid.center(cell))?;
+        let (east, north) = (north + bearing_deg).to_radians().sin_cos();
+        let (row, col) = self.heights.place(cell);
+        let side = self.heights.side as f64;
+        let index = |cells: u32| {
+            let distance = f64::from(cells);
+            let row = (row as f64 - north * distance).round();
+            let col = (col as f64 + east * distance).round();
+            let is_inside = |place: f64| (0.0..side).contains(&place);
+            (is_inside(row) && is_inside(col))
+                .then(|| row as usize * self.heights.side + col as usize)
+        };
+        let steps = metres.start().div_ceil(PIXEL_M)..=metres.end() / PIXEL_M;
+        Ok(steps.map(index).collect())
     }
 
     /// Looks around from a cell, absent when its own height is not known.

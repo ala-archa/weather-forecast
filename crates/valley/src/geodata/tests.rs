@@ -8,6 +8,9 @@ use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
 
 use ala::config::{Loaded, ValleySettings, load_valley};
+use ala::core::{Slope, drop_m, light, upwind_ice};
+use ala::domain::WindVector;
+use ala::geo::Sun;
 
 use super::*;
 
@@ -321,4 +324,38 @@ fn wrong_outlines_are_refused() {
     let crossed = "[[74.5,42.5],[74.6,42.6],[74.6,42.5],[74.5,42.6],[74.5,42.5]]";
     write(&[good, glacier(r#""b""#, "2002-07-10", crossed)]);
     assert!(refusal(&dir).contains("outline of b is broken"));
+}
+
+/// Shares of the ice and the drop agree with a calculation by the plain arrays of the
+/// specification, the hours of the sun are only kept as they are.
+#[test]
+fn hut_has_ice_to_the_south_and_little_winter_sun() {
+    let config = config();
+    let data = Geodata::open(Path::new(DATA), &config.project).unwrap();
+    let area = &config.project.area;
+    let around = Ice::cover(area.grid(), area.halo_cells, &data.glaciers).shares;
+    let place = config.project.station.location();
+    let cell = area.grid().locate(place.try_into().unwrap()).unwrap();
+    let mut shares = Vec::new();
+    for from in [0.0_f64, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        let (east, north) = from.to_radians().sin_cos();
+        let wind = WindVector::new(-5.0 * east, -5.0 * north).unwrap();
+        let share = upwind_ice(&data.terrain, &around, cell, wind).unwrap();
+        shares.push(share.unwrap().round());
+    }
+    assert_eq!(shares, [0.0, 0.0, 0.0, 21.0, 21.0, 7.0, 0.0, 0.0]);
+    // From 03 to 11 UTC the ridges hide the sun all the time but two hours.
+    let shape = data.terrain.shape(cell).unwrap();
+    let slope = Slope::Tilted {
+        slope_deg: shape.slope_deg.unwrap().into(),
+        aspect_deg: shape.aspect_deg.unwrap().into(),
+    };
+    let view = data.terrain.view(cell).unwrap().unwrap();
+    let lit = |time: &str| light(slope, &view, Sun::at(time.parse().unwrap(), place)).unwrap();
+    let hours: Vec<_> = (3..12)
+        .map(|hour| (100.0 * lit(&format!("2026-12-21T{hour:02}:00:00Z"))).round())
+        .collect();
+    assert_eq!(hours, [0.0, 0.0, 32.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let drop = drop_m(&data.terrain, cell, slope).unwrap().unwrap();
+    assert_eq!(drop.round(), -83.0);
 }
