@@ -192,6 +192,14 @@ mod tests {
     /// Forecasts of so many days, too cold by the given errors of the method and the
     /// control.
     fn trial(days: i64, errors: impl Fn(i64) -> (f64, f64)) -> Judged {
+        trial_of(days, truth, errors)
+    }
+
+    fn trial_of(
+        days: i64,
+        truth: impl Fn(i64) -> f64,
+        errors: impl Fn(i64) -> (f64, f64),
+    ) -> Judged {
         let measured = (-1..=days * 24).map(|one| (hour(one), truth(one)));
         let duel = |one: i64| {
             let (method, control) = errors(one);
@@ -217,6 +225,20 @@ mod tests {
         assert_eq!(found.decision, Decision::Passed);
         assert_eq!(trial(29, |_| (0.5, 1.0)).decision, Decision::Insufficient);
         assert_eq!(judge(hour(0), &[], &BTreeMap::new()).mae, None);
+    }
+
+    #[test]
+    fn dates_and_cold_spells_are_both_needed() {
+        let of = |days, truth: fn(i64) -> f64| {
+            let found = trial_of(days, truth, |_| (0.5, 1.0));
+            (found.dates, found.spells, found.decision)
+        };
+        // Cold twice a day.
+        let twice = |one: i64| truth(one.rem_euclid(12));
+        assert_eq!(of(29, twice), (29, 58, Decision::Insufficient));
+        assert_eq!(of(30, twice), (30, 60, Decision::Passed));
+        let rarely = |one: i64| if one < 29 * 24 { truth(one) } else { -4.0 };
+        assert_eq!(of(40, rarely), (40, 29, Decision::Insufficient));
     }
 
     #[test]

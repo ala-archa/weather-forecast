@@ -69,8 +69,7 @@ pub fn learn(hut: &Site, near: &Site, usual: &[Own], split: Split) -> Factors {
             [one.fresh?.value, near.value, rest],
         ))
     };
-    let before = usual.iter().filter(|one| one.cutoff < split.until);
-    let rows: Vec<_> = before.filter_map(row).collect();
+    let rows: Vec<_> = usual.iter().filter_map(row).collect();
     let instrument = rows.last().map(|(_, instrument, _)| *instrument);
     let rows = rows.iter().filter(|(_, one, _)| Some(*one) == instrument);
     let (mut own, mut other, mut cross) = (0.0, 0.0, 0.0);
@@ -416,6 +415,20 @@ mod tests {
         );
         assert_eq!(usual[..600], cut_off[..600]);
         assert_eq!(usual[776..], cut_off[776..]);
+
+        // What was corrected in the meantime waits too, however old the hours are.
+        for valid in 0..500 {
+            let measured = Some(Measured {
+                observed_at: hour(valid).start().into(),
+                value: 2.0,
+                instrument: 1,
+            });
+            let since = hour(650);
+            hut.learn(hour(valid), Version { since, measured });
+        }
+        let of = |outages: &Outages| own(&hut, LEAD, &cutoffs(), outages)[700].control;
+        assert_eq!(of(&Outages::default()), Some(2.0));
+        assert_eq!(of(&outages), Some(1.0));
     }
 
     #[test]

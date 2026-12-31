@@ -1351,17 +1351,19 @@ fn with_stations(name: &str) -> Valley {
     let snapshot = Sha256Digest::of(b"snapshot");
     for number in -600..=0 {
         for (place, point) in (0..).zip(&points[..4]) {
-            // Only Golubin and the hut share a node of the first source.
+            // The hut and Big Ala-Archa share one node of two, only in the first source.
             let run = |source: u32| {
-                let index = if source == 0 && place < 2 {
-                    0
+                let of_both = if source == 0 && place % 2 == 0 {
+                    9
                 } else {
-                    10 * source + place
+                    place
                 };
+                let nodes = [10 * source + of_both, 10 * source + 4 + place];
+                let nodes = nodes.map(|index| serde_json::json!({ "index": index }));
                 serde_json::json!({"runs": [{
                     "source": "one", "access": "native_grib", "grid": "test",
                     "geometry": format!("geometry {source}"), "fit": "nearest",
-                    "nodes": [{"index": index}],
+                    "nodes": nodes,
                 }]})
             };
             let details = serde_json::json!({"sources": [run(0), run(1), run(2)]}).to_string();
@@ -1466,9 +1468,9 @@ fn t15_stations_are_compared_out_of_the_journal() {
     assert_eq!(
         found,
         [
-            row("isoc/Big Ala-Archa", "nearest", "0"),
-            row("isoc/Big Ala-Archa", "nearest_common", "0"),
-            row("isoc/Big Ala-Archa", "between_common", "0"),
+            row("isoc/Big Ala-Archa", "nearest", "1"),
+            row("isoc/Big Ala-Archa", "nearest_common", "1"),
+            row("isoc/Big Ala-Archa", "between_common", "1"),
             row("isoc/Adygene", "nearest", "0"),
         ]
     );

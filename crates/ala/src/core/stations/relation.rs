@@ -146,5 +146,10 @@ mod tests {
         let found = without_cycle(&values);
         assert_eq!(found.len(), 49);
         assert!(found.values().all(|one| one.abs() < 1e-12));
+        // The next one begins December, so it belongs to the same hour a day later.
+        let values = hourly(0..49, |one| if one == 25 { 3.0 } else { 1.0 });
+        let found = without_cycle(&values);
+        let of = |one| found.get(&hour(one)).copied();
+        assert_eq!((of(1), of(25)), (Some(-1.0), Some(1.0)));
     }
 }
