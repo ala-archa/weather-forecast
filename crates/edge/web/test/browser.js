@@ -340,6 +340,14 @@ try {
   const closed = new Promise((done) => { browser.once('exit', done); });
   browser.kill();
   await closed;
-  rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  // Processes of Chrome outlive the main one for a moment and still write to the profile.
+  await until('removal of the profile', () => {
+    try {
+      rmSync(profile, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  });
   process.stdin.destroy();
 }
