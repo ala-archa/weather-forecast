@@ -5,6 +5,7 @@
 
 mod blend;
 mod column;
+mod facts;
 mod forecast;
 mod ground;
 mod humidity;
@@ -22,6 +23,7 @@ pub use self::blend::{Absent, Blend, Voice};
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
+pub use self::facts::at_least;
 pub use self::forecast::{
     GustVoice, HourAir, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
 };

@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex};
 use flate2::read::{DeflateDecoder, GzDecoder};
 use serde_json::{Value, json};
 
-use ala::domain::{Gap, Quality, StationSample, StationSeries, UtcHour, UtcSecond};
+use ala::core::at_least;
+use ala::domain::{Gap, Interval, Quality, StationSample, StationSeries, UtcHour, UtcSecond};
 use ala::geo::LonLat;
-use ala::ingest::wis2::{Amount, PeriodReason, Precipitation, weather_reports};
+use ala::ingest::wis2::{
+    Amount, PeriodReason, Precipitation, WeatherReport, block_marks, weather_reports,
+};
 use ala::ingest::{ControlPoint, Refusal, availability, control_points, temperatures, waters};
 
 use super::*;
@@ -409,10 +412,42 @@ fn weather_agrees_with_the_original_reports() {
         }
     }
     assert_eq!((coded, only_words), (69, 12));
+    marks_agree_with_the_archive(&reports);
     // Nothing to report and nobody has looked are the same in WIS2.
     assert_eq!(silent, [("2", 479), ("3", 132)].into());
     let sums = reports.iter().map(|one| one.amounts.len()).sum::<usize>();
     assert_eq!(sums, 32);
+}
+
+/// The archive knows the group iX, the node does not give it: every no is lost here, but
+/// none of them turns into a yes.
+fn marks_agree_with_the_archive(reports: &[WeatherReport]) {
+    let (whole, short) = (synop("mark"), synop("now_recent"));
+    let days = Interval::new(
+        second(unix("2026-09-22T00:00:00Z")),
+        second(unix("2026-12-30T00:00:00Z")),
+    );
+    let marks = block_marks(days.unwrap(), reports).unwrap();
+    assert_eq!(marks.len(), 4 * 99);
+    let mut counts = BTreeMap::<_, usize>::new();
+    for one in &marks {
+        let end = one.block.end();
+        let middle = end.checked_add(-3 * HOUR).unwrap();
+        let cell = |table: &BTreeMap<String, String>, time: UtcSecond| {
+            let cell = table.get(&time.to_string()).map_or("", String::as_str);
+            (!cell.is_empty()).then(|| cell == "1.0")
+        };
+        let expected = at_least(1, &[cell(&short, middle), cell(&whole, end)]);
+        *counts.entry((expected, one.outcome())).or_default() += 1;
+    }
+    let expected = [
+        ((None, None), 83),
+        ((Some(false), None), 268),
+        // The node has none of the three reports with these marks, all of 5 December.
+        ((Some(true), None), 2),
+        ((Some(true), Some(true)), 43),
+    ];
+    assert_eq!(counts, expected.into());
 }
 
 #[test]

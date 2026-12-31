@@ -3,10 +3,14 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ala::domain::{Gap, Quality, Reading, Sha256Digest, StationSample, StationSeries, UtcInstant};
+use ala::core::at_least;
+use ala::domain::{
+    Gap, Interval, Quality, Reading, Sha256Digest, StationSample, StationSeries, UtcInstant,
+};
 use ala::ingest::LabelError;
 use ala::ingest::wis2::{
-    Amount, PastWeather, PeriodReason, Precipitation, WIS2, WeatherReport, weather_reports,
+    Amount, BlockMark, Evidence, PastWeather, PeriodReason, Precipitation, WIS2, WeatherReport,
+    block_marks, measured_amount, weather_reports,
 };
 use ala::store::{KnownSample, KnownSeries};
 
@@ -263,4 +267,146 @@ fn j05_report_knows_its_last_change_and_keeps_to_the_cutoff() {
     let early = "2026-12-29T13:00:00Z".parse().unwrap();
     let error = weather_reports(early, &reports.known).unwrap_err();
     assert_eq!(error, LabelError::AfterCutoff);
+}
+
+const SKY: &str = "STATE OF SKY ON THE WHOLE UNCHANGED";
+
+fn window(from: &str, to: &str) -> Interval {
+    Interval::new(at(from).second(), at(to).second()).unwrap()
+}
+
+/// The first outing half, 06-12 at the hut.
+fn morning(reports: &Reports) -> BlockMark {
+    let marks = block_marks(window("00:00", "06:00"), &reports.read()).unwrap();
+    let [mark] = marks.try_into().unwrap();
+    mark
+}
+
+/// Both reports of the morning tell of a dry time.
+fn dry_morning() -> Reports {
+    let mut reports = Reports::default();
+    reports.code(PRESENT, "03:00", None, SKY);
+    reports.code(PRESENT, "06:00", None, SKY);
+    reports.code("past_weather1", "06:00", Some("05:00"), CLOUDS);
+    reports.code("past_weather2", "06:00", Some("05:00"), CLOUDS);
+    reports
+}
+
+#[test]
+fn j05_one_mark_is_a_yes_even_when_the_other_report_is_absent() {
+    let mut reports = Reports::default();
+    reports.code(PRESENT, "03:00", None, SNOWFALL);
+    let mark = morning(&reports);
+    assert_eq!(mark.marks, [(at("03:00").second(), Evidence::Now)]);
+    assert_eq!((mark.outcome(), mark.is_complete), (Some(true), false));
+    assert_eq!((mark.revision, mark.ready_at), (Some(1), Some(at("13:00"))));
+
+    let mut past = Reports::default();
+    past.code("past_weather1", "06:00", Some("05:00"), SNOW);
+    let mark = morning(&past);
+    // Neither the hour nor the snow of now.
+    assert_eq!(mark.marks, [(at("06:00").second(), Evidence::Past)]);
+    assert_eq!((mark.outcome(), mark.is_complete), (Some(true), false));
+}
+
+#[test]
+fn j05_no_needs_both_reports_and_all_their_codes() {
+    let whole = morning(&dry_morning());
+    assert_eq!((whole.outcome(), whole.is_complete), (Some(false), true));
+    let parts = [
+        (PRESENT, "03:00"),
+        (PRESENT, "06:00"),
+        ("past_weather1", "06:00"),
+        ("past_weather2", "06:00"),
+    ];
+    for (field, time) in parts {
+        // Silent, then with words that nobody knows.
+        for text in [None, Some("PRECIPITATION")] {
+            let mut reports = dry_morning();
+            for (series, samples) in &mut reports.known {
+                for one in samples.iter_mut() {
+                    if series.field == field && one.sample.observed_at == at(time) {
+                        one.sample.text = text.map(str::to_owned);
+                        if text.is_none() {
+                            one.sample.qc = Quality::Missing;
+                        }
+                    }
+                }
+            }
+            let mark = morning(&reports);
+            assert_eq!(mark.outcome(), None, "{field} {time} {text:?}");
+        }
+    }
+    assert_eq!(morning(&Reports::default()).outcome(), None);
+}
+
+#[test]
+fn j05_recent_weather_counts_and_stays_apart() {
+    let mut reports = dry_morning();
+    reports.code(PRESENT, "09:00", None, "SNOW");
+    reports.code(PRESENT, "12:00", None, SNOWFALL);
+    reports.code("past_weather1", "12:00", Some("11:00"), SNOW);
+    let marks = block_marks(window("00:00", "12:00"), &reports.read()).unwrap();
+    let outcomes = marks.iter().map(BlockMark::outcome).collect::<Vec<_>>();
+    assert_eq!(outcomes, [Some(false), Some(true)]);
+    let noon = at("12:00").second();
+    assert_eq!(
+        marks[1].marks,
+        [
+            (at("09:00").second(), Evidence::Recent),
+            (noon, Evidence::Now),
+            (noon, Evidence::Past),
+        ]
+    );
+    assert_eq!(at_least(1, &outcomes), Some(true));
+    // The report at the very beginning belongs to the block before it.
+    let mut before = Reports::default();
+    before.code(PRESENT, "00:00", None, SNOWFALL);
+    assert_eq!(morning(&before).marks, []);
+}
+
+#[test]
+fn j13_dry_morning_does_not_tell_of_the_day() {
+    let marks = block_marks(window("00:00", "12:00"), &dry_morning().read()).unwrap();
+    let outcomes = marks.iter().map(BlockMark::outcome).collect::<Vec<_>>();
+    assert_eq!(outcomes, [Some(false), None]);
+    assert_eq!(at_least(1, &outcomes), None);
+}
+
+#[test]
+fn blocks_end_at_the_main_times() {
+    let blocks = |from, to| Some(block_marks(window(from, to), &[])?.len());
+    assert_eq!(blocks("00:00", "18:00"), Some(3));
+    assert_eq!(blocks("06:00", "12:00"), Some(1));
+    assert_eq!(blocks("03:00", "09:00"), None);
+    assert_eq!(blocks("00:00", "09:00"), None);
+}
+
+#[test]
+fn j05_amount_needs_the_same_ends_and_says_nothing_of_the_mark() {
+    let measured = |since, value| {
+        let mut reports = Reports::default();
+        reports.amount("12:00", since, value);
+        let read = reports.read();
+        let marks = block_marks(window("00:00", "12:00"), &read).unwrap();
+        assert!(marks.iter().all(|one| one.outcome().is_none()));
+        measured_amount(window("00:00", "12:00"), &read)
+    };
+    let (absent, invalid) = (Reading::Missing(ABSENT), Reading::Missing(Gap::Invalid));
+    assert_eq!(measured(Some("00:00"), 3.0), Reading::Valid(3.0));
+    assert_eq!(measured(Some("03:00"), 3.0), absent);
+    assert_eq!(measured(None, 3.0), absent);
+    // Nothing or a trace, it is not told which.
+    assert_eq!(measured(Some("00:00"), 0.0), invalid);
+    assert_eq!(measured(Some("00:00"), -0.1), invalid);
+
+    let mut later = Reports::default();
+    later.amount("13:00", Some("00:00"), 3.0);
+    let read = later.read();
+    assert_eq!(measured_amount(window("00:00", "12:00"), &read), absent);
+    let mut twice = Reports::default();
+    twice.amount("12:00", Some("00:00"), 3.0);
+    twice.amount("12:00", Some("00:00"), 4.0);
+    let read = twice.read();
+    assert_eq!(measured_amount(window("00:00", "12:00"), &read), invalid);
 }

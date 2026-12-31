@@ -1,6 +1,7 @@
 //! Reports of Kyrgyzhydromet, the national weather service, in WIS2: which stations are
 //! asked and what their numbers mean.
 
+mod mark;
 mod weather;
 
 use std::collections::BTreeSet;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use super::isoc::Site;
 use crate::domain::{Gap, Quality, Reading, StationSample, StationSeries, UtcInstant};
 
+pub use self::mark::{BlockMark, Evidence, MARK_VERSION, block_marks, measured_amount};
 pub use self::weather::{
     PastWeather, PeriodReason, Precipitation, PresentWeather, WEATHER_VERSION, WeatherReport,
     weather_reports,
