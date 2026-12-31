@@ -1,0 +1,14 @@
+//! Pure calculations of the forecast. No OS clock, network or SQL here.
+//!
+//! Heights are in metres above sea level, temperatures in °C, vapour pressure
+//! in hPa. What is not known is `None`, it is never replaced by a number.
+
+mod column;
+mod humidity;
+mod snow;
+mod wind;
+
+pub use self::column::{Column, ColumnError, Estimate, Level, Surface, Vapour};
+pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
+pub use self::snow::{Crossing, phase};
+pub use self::wind::{Gust, GustKind, chill, published_gust};
