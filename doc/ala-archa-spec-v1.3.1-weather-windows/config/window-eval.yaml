@@ -1,0 +1,21 @@
+# Пример отдельного профиля обработчика. Никогда не включать в project.yaml.
+schema_version: 1
+mode: "off"
+experiment_id: "window-w1"
+native_retention_days: 45
+experiment:
+  anchor_utc_hour: 12
+  init_utc_hour: 0
+  start_local_hour: 6
+  duration_hours: 12
+  split_after_hours: 6
+  reserve_hours: 6
+  min_gust_ms: 15
+  max_cold_c: -10
+  min_water_mm: 1.0
+  alert_cut: 0.20
+  move_margin: 0.10
+  abstain_limit: 0.20
+  history_days: 21
+  min_history_dates: 8
+  region_fit_id: null

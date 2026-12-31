@@ -1,0 +1,17 @@
+scope,policy,total,moved,known_win,known_loss,unknown_change,lower,upper,common,start1,final,moved_common,identical
+local,d1,128,0,0,0,0,0,0,105,40,40,0,105
+local,best,128,40,11,4,0,7,7,105,40,35,36,80
+local,wind,128,38,7,5,1,1,2,105,40,40,33,82
+local,margin05,128,35,11,3,0,8,8,105,40,34,31,84
+local,margin10,128,32,9,3,0,6,6,105,40,35,29,85
+local,margin15,128,29,8,3,0,5,5,105,40,36,26,86
+local,margin20,128,25,7,3,0,4,4,105,40,37,22,86
+local,margin30,128,22,7,3,0,4,4,105,40,37,19,89
+regional,d1,128,0,0,0,0,0,0,86,31,31,0,86
+regional,best,128,62,17,3,4,14,16,86,31,19,53,56
+regional,wind,128,38,8,5,0,3,3,86,31,29,27,69
+regional,margin05,128,54,17,1,3,15,18,86,31,17,46,55
+regional,margin10,128,44,15,0,2,14,16,86,31,17,39,60
+regional,margin15,128,38,13,0,2,12,14,86,31,19,33,59
+regional,margin20,128,35,11,0,2,10,12,86,31,21,30,60
+regional,margin30,128,26,9,0,0,9,9,86,31,23,23,66

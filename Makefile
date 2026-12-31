@@ -1,5 +1,6 @@
 SPEC := doc/ala-archa-rust-spec-v1.0
 ADDENDUM := doc/ala-archa-spec-v1.2-temperature-addendum
+WINDOWS := doc/ala-archa-spec-v1.3.1-weather-windows
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
@@ -40,10 +41,18 @@ spec-check:
 		--manifest-path $(ADDENDUM)/rust-reference/Cargo.toml
 	CARGO_TARGET_DIR=$(CURDIR)/target/spec-addendum cargo run --quiet --release --offline --locked \
 		--manifest-path $(ADDENDUM)/rust-reference/Cargo.toml --example replay
+	cd $(WINDOWS) && sha256sum -c SHA256SUMS --quiet
+	python3 -B $(WINDOWS)/tools/check.py
+	python3 -B $(WINDOWS)/tools/audit_evidence.py
+	node $(WINDOWS)/client/test.mjs
+	CARGO_TARGET_DIR=$(CURDIR)/target/spec-windows cargo test --quiet --offline --locked \
+		--manifest-path $(WINDOWS)/kernel/Cargo.toml
 
 # Shows which steps of PLAN.md and STEPS.md can be started.
 plan-status:
 	python3 -B $(ADDENDUM)/tools/status.py PLAN.md --steps STEPS.md --all
+	@echo
+	python3 -B $(WINDOWS)/tools/status.py PLAN.md STEPS.md --steps WINDOWS.md --all
 
 # The only lab target that may use the network, to fetch crates.
 lab-prepare:
