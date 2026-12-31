@@ -466,7 +466,7 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(stand.lab("advance", &["3600"]).status.success());
     // The server writes to its log after it has saved the snapshot.
     wait_until("second snapshot", || {
-        stand.log("valley").matches("Z closed,").count() == 2
+        stand.log("valley").matches("Z closed\n").count() == 2
     });
     let before = stand.snapshots();
     assert_eq!(before[1].0, "20260101T01Z.json");
@@ -501,12 +501,12 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     thread::sleep(Duration::from_millis(1200));
     assert_eq!(stand.snapshots(), before);
     assert!(!stand.log("valley").contains("time is unknown"));
-    assert_eq!(stand.log("valley").matches("Z closed,").count(), 2);
+    assert_eq!(stand.log("valley").matches("Z closed\n").count(), 2);
     assert!(stand.log("valley").contains("reports will have a gap"));
     assert!(stand.log("valley").contains("no forecast of the hut for "));
     assert!(stand.lab("advance", &["3600"]).status.success());
     wait_until("third hour", || {
-        stand.log("valley").matches("Z closed,").count() == 3
+        stand.log("valley").matches("Z closed\n").count() == 3
     });
     stand.down();
     // A damaged snapshot is of no use for the reports, but the server still starts.
@@ -520,7 +520,7 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     });
     assert!(stand.lab("advance", &["3600"]).status.success());
     wait_until("fourth hour", || {
-        stand.log("valley").matches("Z closed,").count() == 4
+        stand.log("valley").matches("Z closed\n").count() == 4
     });
 }
 

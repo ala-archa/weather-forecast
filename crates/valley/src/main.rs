@@ -467,11 +467,7 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
             };
             diary.note(event, now);
             due = Some((cutoff, digest));
-            let count = snapshot.inputs.len();
-            log(
-                "valley",
-                format_args!("cutoff {cutoff} closed, {count} inputs"),
-            );
+            log("valley", format_args!("cutoff {cutoff} closed"));
         }
         if let Some(inputs) = &mut inputs {
             inputs.receive(clock, &store, &mut ledger)?;
