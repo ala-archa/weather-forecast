@@ -7,6 +7,7 @@ mod excerpt;
 pub mod isoc;
 mod label;
 mod local;
+mod outing;
 mod profile;
 pub mod wis2;
 
@@ -19,6 +20,10 @@ pub use self::label::{
     hourly_label, label_window,
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
+pub use self::outing::{
+    Absence, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs, Quantity, Role,
+    Row, Support,
+};
 pub use self::profile::{
     AIFS_COLUMN, ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile,
 };

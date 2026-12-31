@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use ala::domain::{SourceUnit as Unit, UtcSecond};
-use ala::ingest::IFS_COLUMN;
+use ala::ingest::{IFS_COLUMN, IFS_GRID};
 
 use super::super::grib::ECMWF;
 use super::*;
@@ -14,7 +14,7 @@ const UNSTABLE_PARCEL: Level = Level::Other(17);
 
 pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: IFS_COLUMN.source,
-    grid: "0p25",
+    grid: IFS_GRID,
     host: "https://data.ecmwf.int/",
     provider: "ecmwf",
     publisher: Publisher::Ecmwf {

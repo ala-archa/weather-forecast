@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use ala::domain::UtcSecond;
+use ala::ingest::IFS_ENSEMBLE;
 
 use super::super::grib::ECMWF;
 use super::ifs::{STEP_H, geopotential_of_ground};
@@ -9,7 +10,7 @@ use super::*;
 /// The ensemble of IFS. Its files had a control of their own until the spring of 2026,
 /// now it is the deterministic run.
 pub static IFS_ENS025: LazyLock<Product> = LazyLock::new(|| Product {
-    source: "ifs_ens025",
+    source: IFS_ENSEMBLE,
     grid: IFS025.grid,
     host: IFS025.host,
     provider: IFS025.provider,

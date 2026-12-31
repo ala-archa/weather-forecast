@@ -141,7 +141,6 @@ impl Message {
             numbers.iter().flat_map(|one| one.to_be_bytes()).collect()
         };
         let date = [0x07, 0xEA, 12, 29];
-        let time = |hour: u32| [u8::try_from(hour).unwrap(), 0, 0];
         let (start, end, statistic) = self.period;
         let identification = section(
             1,
@@ -186,8 +185,11 @@ impl Message {
             product.extend([3, member, 30]);
         }
         if let Some(statistic) = statistic {
-            product.extend(date);
-            product.extend(time(u32::from(self.hour) + end));
+            let hours = u8::try_from(u32::from(self.hour) + end).unwrap();
+            let [century, year, month, day] = date;
+            let day = day + hours / 24;
+            assert!(day <= 31, "the next month is not needed yet");
+            product.extend([century, year, month, day, hours % 24, 0, 0]);
             product.push(1);
             product.extend(whole(&[0]));
             product.extend([statistic, 2, 1]);

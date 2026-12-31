@@ -9,7 +9,7 @@ use crate::domain::{
 };
 use crate::store::{Available, SnapshotStore, StoreError};
 
-const ZERO_CELSIUS_K: f64 = 273.15;
+pub(super) const ZERO_CELSIUS_K: f64 = 273.15;
 
 /// Names that a source gives to the fields of its columns.
 #[derive(Debug)]

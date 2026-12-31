@@ -1,5 +1,8 @@
 //! The ensemble of IFS: one file has all members, but not always the control.
 
+use ala::domain::UtcHour;
+use ala::ingest::{Absence, OutingInputs, Quantity};
+
 use super::super::super::product::{IFS_ENS025, IFS025};
 use super::ifs::{near, publish_of};
 use super::*;
@@ -33,7 +36,8 @@ fn stand(name: &str, last_lead_h: u32) -> Stand {
         let all = super::ifs::messages(lead_h);
         publish_of(&IFS025, &stand, 0, lead_h, &all);
     }
-    assert!(stand.load(last_lead_h).is_complete());
+    let report = stand.load(last_lead_h);
+    assert!(report.is_complete(), "{report:?}");
     stand.site().asked.clear();
     stand.product = &IFS_ENS025;
     stand
@@ -225,4 +229,66 @@ fn list_of_fields_is_that_of_the_specification() {
         assert_eq!(read(member).is_ok(), is_right, "{member:?}");
     }
     assert!(read(None).is_err());
+}
+
+/// J02: what the loader keeps is what the outings look for.
+#[test]
+fn outings_find_the_native_values_of_a_loaded_run() {
+    let last_lead_h = 36;
+    let stand = stand("ens-outing", last_lead_h);
+    for lead_h in (0..=last_lead_h).step_by(3) {
+        let mut all = messages(1..=2, lead_h);
+        for one in all.iter_mut().filter(|one| one.name == "tp") {
+            one.value = lead_h as f32 / 1000.0;
+        }
+        publish_of(&IFS_ENS025, &stand, 0, lead_h, &all);
+    }
+    assert!(stand.load(last_lead_h).stopped.is_none());
+
+    let cutoff: UtcHour = "2026-12-29T14:00:00Z".parse().unwrap();
+    let catalog = stand.catalog();
+    catalog.close(cutoff).unwrap();
+    let mut known = Vec::new();
+    for product in [&*IFS025, &*IFS_ENS025] {
+        let source = product.source.parse().unwrap();
+        let runs = (hour(0), hour(0));
+        known.extend(catalog.known_at(cutoff, &source, runs).unwrap());
+    }
+    let geometry = catalog.geometry(known[0].record.geometry).unwrap();
+    let node = geometry.nearest(42.534_94, 74.528_937).unwrap();
+    assert_eq!((node.lat, node.lon), (42.5, 74.5));
+    let store = SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap();
+    let place = (&geometry, node.index);
+    let inputs = OutingInputs::read(&known, cutoff, hour(0), place, &store).unwrap();
+
+    let ours = inputs.supports.iter();
+    let main: Vec<_> = ours
+        .filter(|one| one.days == 1 && !one.is_reserve)
+        .collect();
+    assert_eq!(main.len(), 5 + 4 + 2 * 4);
+    for support in main {
+        for row in inputs.rows_of(support) {
+            let found = row.found.as_ref();
+            match (row.member, support.quantity, support.timing) {
+                // Only the last hour of every three is known so early.
+                (0..=2, Quantity::Gust, Timing::Over(block, _)) => {
+                    let last = Interval::ending_at(block.end(), 3600).unwrap();
+                    let last = Timing::Over(last, Statistic::Max);
+                    assert_eq!(found, Err(&Absence::OtherTiming(last)));
+                }
+                (0..=2, quantity, _) => {
+                    let found = found.unwrap();
+                    let expected = match (quantity, row.member) {
+                        (Quantity::Temperature, 0) => 265.25,
+                        (Quantity::Temperature, member) => 220.0 + f32::from(member),
+                        _ => continue,
+                    };
+                    assert_eq!(found.original, expected);
+                }
+                _ => assert_eq!(found, Err(&Absence::Missing)),
+            }
+        }
+    }
+    let block = Interval::new(hour(33), hour(36)).unwrap();
+    assert!((inputs.water(2, block).unwrap().amount - 3.0).abs() < 1e-4);
 }

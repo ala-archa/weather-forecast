@@ -17,7 +17,7 @@ pub enum Access {
 /// Which field of a model this is, without the revision.
 ///
 /// Together with the revision it is the only key of the catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldKey {
     /// Name from the list of sources, it stands for the provider and the product.
     pub source: SourceId,
@@ -33,6 +33,14 @@ pub struct FieldKey {
     pub variable: String,
     pub level: Level,
     pub timing: Timing,
+}
+
+/// One value of a model: a field at one node. All revisions of the value share it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PhysicalKey {
+    pub field: FieldKey,
+    /// Index in the native grid of the model.
+    pub node: u32,
 }
 
 /// Description of a received field, its bytes are stored separately.

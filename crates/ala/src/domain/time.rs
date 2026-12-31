@@ -268,7 +268,7 @@ impl FromStr for UtcHour {
 serde_as_text!(UtcSecond, UtcInstant, UtcHour);
 
 /// Non-empty time span `(start, end]` of a sum, mean or maximum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Interval {
     start: UtcSecond,
     end: UtcSecond,
