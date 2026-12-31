@@ -203,20 +203,7 @@ impl Column {
     /// Change of the temperature near a height in °C per km, within the limits
     /// that are allowed for carrying it. `None` without two suitable points.
     pub fn gradient(&self, height: f64) -> Option<f64> {
-        let points = &self.temperature;
-        let pairs = points.iter().enumerate().flat_map(|(number, &low)| {
-            let higher = points.iter().skip(number + 1);
-            higher.map(move |&high| (low, high))
-        });
-        let distance = |(low, high): ((f64, f64), (f64, f64))| {
-            (low.0 - height).abs() + (high.0 - height).abs()
-        };
-        // The lowest pair comes first and wins among equals.
-        let (low, high) = pairs
-            .filter(|(low, high)| (MIN_GRADIENT_M..=MAX_GAP_M).contains(&(high.0 - low.0)))
-            .min_by(|&one, &other| distance(one).total_cmp(&distance(other)))?;
-        let gradient = 1000.0 * (high.1 - low.1) / (high.0 - low.0);
-        Some(gradient.clamp(GRADIENT_LIMITS.0, GRADIENT_LIMITS.1))
+        gradient_near(&self.temperature, height)
     }
 
     /// Temperature in °C. The gradient of other sources is used only
@@ -354,7 +341,7 @@ fn hpa(value: f64) -> Result<Pressure, Missing> {
     Pressure::new(value, PressureUnit::HPa).map_err(|_| Missing::NotPhysical)
 }
 
-fn is_within_reach(distance: f64) -> bool {
+pub(super) fn is_within_reach(distance: f64) -> bool {
     distance.abs() <= MAX_REACH_M
 }
 
@@ -374,12 +361,29 @@ fn between(below: f64, above: f64, share: f64) -> f64 {
     below + (above - below) * share
 }
 
-fn interpolated(points: &[(f64, f64)], height: f64) -> Option<f64> {
+pub(super) fn interpolated(points: &[(f64, f64)], height: f64) -> Option<f64> {
     around(points, height).map(|(below, above, share)| between(below, above, share))
 }
 
+/// Change per km of what the points hold near a height, limited to what is usual for
+/// the temperature. Points go from the bottom up.
+pub(super) fn gradient_near(points: &[(f64, f64)], height: f64) -> Option<f64> {
+    let pairs = points.iter().enumerate().flat_map(|(number, &low)| {
+        let higher = points.iter().skip(number + 1);
+        higher.map(move |&high| (low, high))
+    });
+    let distance =
+        |(low, high): ((f64, f64), (f64, f64))| (low.0 - height).abs() + (high.0 - height).abs();
+    // The lowest pair comes first and wins among equals.
+    let (low, high) = pairs
+        .filter(|(low, high)| (MIN_GRADIENT_M..=MAX_GAP_M).contains(&(high.0 - low.0)))
+        .min_by(|&one, &other| distance(one).total_cmp(&distance(other)))?;
+    let gradient = 1000.0 * (high.1 - low.1) / (high.0 - low.0);
+    Some(gradient.clamp(GRADIENT_LIMITS.0, GRADIENT_LIMITS.1))
+}
+
 /// The closest point that is not too far, the lower one among equals.
-fn nearest<T: Copy>(points: &[(f64, T)], height: f64) -> Result<(f64, T), Missing> {
+pub(super) fn nearest<T: Copy>(points: &[(f64, T)], height: f64) -> Result<(f64, T), Missing> {
     let distance = |point: &(f64, T)| (point.0 - height).abs();
     let closest = points
         .iter()

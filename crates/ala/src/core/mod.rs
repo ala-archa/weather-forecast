@@ -8,6 +8,7 @@ mod humidity;
 mod interval;
 mod moment;
 mod profile;
+mod shift;
 mod snow;
 mod wind;
 mod window;
@@ -19,6 +20,7 @@ pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
 pub use self::interval::{NoPart, Part, Total, amount_over, gust_of_hour, round_together, spread};
 pub use self::moment::{Interpolated, Moment, value_at};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
+pub use self::shift::{ModelAir, Shift, Shifted, Unshifted, shifted};
 pub use self::snow::{Crossing, phase};
 pub use self::wind::{Gust, GustKind, chill, published_gust};
 pub use self::window::{
