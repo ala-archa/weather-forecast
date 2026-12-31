@@ -74,6 +74,8 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml is
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml sentinel2 2026-12-20T00:00:00Z
 # Рассчитать выпуск на всю сетку по загруженным полям в новый каталог, сервер должен быть остановлен. Ничего не публикует
 cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data 2026-12-31T06:00:00Z <новый каталог>
+# Сравнить прогнозы хижины из журнала с измерениями: первая и последняя отсечка, на какой закрытый час известны измерения, новый каталог. simulated — с допущенными задержками моделей. Сервер лучше остановить
+cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
