@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 ala.workspace = true
+gdal.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true

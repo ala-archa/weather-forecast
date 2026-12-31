@@ -1,0 +1,267 @@
+//! Terrain, geoid and glaciers, the originals and what is prepared from them.
+//!
+//! The only place that uses GDAL.
+
+mod outlines;
+mod raster;
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+
+use gdal::config::set_config_option;
+use gdal::errors::GdalError;
+use gdal::raster::GdalDataType;
+use thiserror::Error;
+
+use ala::config::ProjectSettings;
+use ala::domain::Sha256Digest;
+use ala::geo::{CELLS, Grid, LonLat, PIXEL_M, SIDE, Utm43};
+use ala::store::read_bounded;
+
+use self::outlines::Outlines;
+use self::raster::{PRODUCT_EPSG, Range, Raster};
+
+const SURFACE: &str = "cop_all.tif";
+const GEOID: &str = "egm08_window.tif";
+const GLACIERS: &str = "rgi_all.geojson";
+/// SHA-256 of the originals, from the list of the specification.
+const ORIGINALS: [(&str, &str); 3] = [
+    (
+        SURFACE,
+        "809a12317a0c23d1f9efe63e3a0470b3d879bde5a1bdb6936c65676322df41cf",
+    ),
+    (
+        GEOID,
+        "a2f11696091e71da2b58983ee80bad89aa5ed5a52c059d0f9d0096cf17e802dc",
+    ),
+    (
+        GLACIERS,
+        "b4caca7533fc52db63e75d76036adceeb18bf3023960bbd0411ebf9f696fa7cc",
+    ),
+];
+const WGS84_EPSG: u32 = 4326;
+/// The same with a height above the ellipsoid.
+const WGS84_3D_EPSG: u32 = 4979;
+const NO_HEIGHT: f64 = -9999.0;
+const NO_ICE: f64 = 255.0;
+/// Heights that exist on the Earth.
+const HEIGHTS: Range = Range(-500.0, 9000.0);
+/// The geoid is below the ellipsoid in all of these mountains.
+const UNDULATIONS: Range = Range(-60.0, -20.0);
+/// Difference of the prepared heights from the original surface. It is below 1 m when all is
+/// right, 9 m after a shift by half a cell and 37 m when the geoid is forgotten.
+const SURFACE_RMS_M: f64 = 5.0;
+const FILE_MAX_BYTES: u64 = 1 << 30;
+
+#[derive(Debug, Error)]
+pub enum GeoError {
+    #[error("{}: {source}", path.display())]
+    Gdal { path: PathBuf, source: GdalError },
+    #[error("{}: {reason}", path.display())]
+    Wrong { path: PathBuf, reason: String },
+}
+
+impl GeoError {
+    fn gdal(path: &Path) -> impl Fn(GdalError) -> Self {
+        move |source| Self::Gdal {
+            path: path.to_owned(),
+            source,
+        }
+    }
+}
+
+fn wrong(path: &Path, reason: impl Into<String>) -> GeoError {
+    GeoError::Wrong {
+        path: path.to_owned(),
+        reason: reason.into(),
+    }
+}
+
+/// Files of the project area that have passed all checks.
+#[derive(Debug)]
+pub struct Geodata {
+    /// Heights above EGM2008 in the cells of the product.
+    pub heights: Raster,
+    /// Historical share of ice in percent in the same cells.
+    pub ice: Raster,
+    /// Height of the geoid above the ellipsoid, in degrees.
+    pub geoid: Raster,
+    pub outlines: Outlines,
+}
+
+impl Geodata {
+    pub fn open(dir: &Path, project: &ProjectSettings) -> Result<Self, Box<dyn Error>> {
+        for (name, expected) in ORIGINALS {
+            let path = dir.join(name);
+            if digest(&path)?.to_string() != expected {
+                return Err(wrong(&path, "it is not the file that was checked").into());
+            }
+        }
+        Self::read(dir, project)
+    }
+
+    /// Checks what the files hold, even when they are not the known ones.
+    fn read(dir: &Path, project: &ProjectSettings) -> Result<Self, Box<dyn Error>> {
+        for (option, value) in [
+            // Only the files that are named here are read.
+            ("GDAL_PAM_ENABLED", "NO"),
+            ("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR"),
+            // Otherwise the environment could move the originals by half a cell.
+            ("GTIFF_POINT_GEO_IGNORE", "NO"),
+        ] {
+            set_config_option(option, value)?;
+        }
+        let grid = project.area.grid();
+        let area = corners(grid, project.area.halo_cells)?;
+
+        let path = dir.join(SURFACE);
+        let surface = Raster::read(&path, WGS84_EPSG, GdalDataType::Float32)?;
+        check_values(&path, &surface, HEIGHTS)?;
+        check_cover(&path, &surface, &area)?;
+        // The original has no height only at sea level, there is none here.
+        if surface.values().contains(&0.0) {
+            return Err(wrong(&path, "a part of the surface is missing").into());
+        }
+
+        let path = dir.join(GEOID);
+        let geoid = Raster::read(&path, WGS84_3D_EPSG, GdalDataType::Float32)?;
+        check_values(&path, &geoid, UNDULATIONS)?;
+        check_cover(&path, &geoid, &area)?;
+
+        let outlines = Outlines::read(&dir.join(GLACIERS), &surface)?;
+
+        let path = dir.join(format!("{}_dem.tif", project.area.id));
+        let heights = Raster::read(&path, PRODUCT_EPSG, GdalDataType::Float32)?;
+        check_prepared(&path, &heights, grid, NO_HEIGHT)?;
+        check_values(&path, &heights, HEIGHTS)?;
+        check_place(&path, &heights, &surface, grid)?;
+
+        let path = dir.join(format!("{}_glacier.tif", project.area.id));
+        let ice = Raster::read(&path, PRODUCT_EPSG, GdalDataType::UInt8)?;
+        check_prepared(&path, &ice, grid, NO_ICE)?;
+        check_values(&path, &ice, Range(0.0, 100.0))?;
+        Ok(Self {
+            heights,
+            ice,
+            geoid,
+            outlines,
+        })
+    }
+}
+
+/// Checks the files and prints what is known about them.
+pub fn report(dir: &Path, project: &ProjectSettings) -> Result<(), Box<dyn Error>> {
+    let data = Geodata::open(dir, project)?;
+    let id = &project.area.id;
+    let (heights, ice) = (format!("{id}_dem.tif"), format!("{id}_glacier.tif"));
+    for name in [SURFACE, GEOID, GLACIERS, &heights, &ice] {
+        println!("{name} sha256 {}", digest(&dir.join(name))?);
+    }
+    if let Some(range) = Range::of(data.heights.values().iter().copied()) {
+        println!("heights {range} m");
+    }
+    let ice: f64 = data.ice.values().iter().copied().map(f64::from).sum();
+    println!("ice {:.2} %", ice / CELLS as f64);
+    let Outlines { count, dates } = &data.outlines;
+    println!("glaciers {count}, seen {} to {}", dates.0, dates.1);
+    let geoid = data.geoid.between(project.station.location());
+    let cell = project.station_cell()?;
+    let height = cell.and_then(|cell| data.heights.values().get(cell.index()));
+    if let (Some(height), Some(geoid)) = (height, geoid) {
+        println!(
+            "station cell {height:.2} m, site {} m, geoid {geoid:.3} m",
+            project.station.elevation_m
+        );
+    }
+    Ok(())
+}
+
+fn check_prepared(path: &Path, raster: &Raster, grid: Grid, no_data: f64) -> Result<(), GeoError> {
+    if !raster.is_on(grid) {
+        return Err(wrong(path, "its cells are not those of the project"));
+    }
+    if raster.no_data() != Some(no_data) {
+        return Err(wrong(path, format!("a missing value is not {no_data}")));
+    }
+    if raster
+        .values()
+        .iter()
+        .any(|value| raster.is_no_data(*value))
+    {
+        return Err(wrong(path, "a value is missing"));
+    }
+    Ok(())
+}
+
+/// Refuses numbers that are neither possible nor marked as missing.
+fn check_values(path: &Path, raster: &Raster, possible: Range) -> Result<(), GeoError> {
+    let is_known = |value: f32| (possible.0..=possible.1).contains(&value);
+    let mut values = raster.values().iter().copied();
+    match values.find(|value| !is_known(*value) && !raster.is_no_data(*value)) {
+        Some(value) => Err(wrong(path, format!("value {value} is not possible"))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a raster that ends or has a hole inside of the needed area.
+fn check_cover(path: &Path, raster: &Raster, area: &[LonLat]) -> Result<(), GeoError> {
+    if area.iter().all(|point| raster.between(*point).is_some()) {
+        Ok(())
+    } else {
+        Err(wrong(
+            path,
+            "it does not cover the area with its surroundings",
+        ))
+    }
+}
+
+/// Refuses heights that are not those of the original surface in the same places.
+fn check_place(
+    path: &Path,
+    heights: &Raster,
+    surface: &Raster,
+    grid: Grid,
+) -> Result<(), Box<dyn Error>> {
+    let mut sum = 0.0;
+    for (cell, height) in Grid::cells().zip(heights.values()) {
+        let original = surface.between(LonLat::try_from(grid.center(cell))?);
+        let original = original.ok_or_else(|| wrong(path, "its surface is not known"))?;
+        sum += (f64::from(*height) - original).powi(2);
+    }
+    let rms = (sum / CELLS as f64).sqrt();
+    if rms > SURFACE_RMS_M {
+        let reason = format!("it differs from the surface by {rms:.1} m");
+        return Err(wrong(path, reason).into());
+    }
+    Ok(())
+}
+
+fn digest(path: &Path) -> Result<Sha256Digest, Box<dyn Error>> {
+    let bytes = read_bounded(path, FILE_MAX_BYTES)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Sha256Digest::of(&bytes))
+}
+
+/// Corners of all cells of the grid with its surroundings.
+fn corners(grid: Grid, halo_cells: u32) -> Result<Vec<LonLat>, Box<dyn Error>> {
+    let pixel = f64::from(PIXEL_M);
+    let halo = f64::from(halo_cells) * pixel;
+    let (west, north) = (
+        f64::from(grid.west()) - halo,
+        f64::from(grid.north()) + halo,
+    );
+    let count = SIDE + 2 * halo_cells;
+    let mut points = Vec::new();
+    for row in 0..=count {
+        for col in 0..=count {
+            points.push(LonLat::try_from(Utm43 {
+                east: west + f64::from(col) * pixel,
+                north: north - f64::from(row) * pixel,
+            })?);
+        }
+    }
+    Ok(points)
+}
+
+#[cfg(test)]
+mod tests;

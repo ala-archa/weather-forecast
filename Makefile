@@ -3,13 +3,15 @@ ADDENDUM := doc/ala-archa-spec-v1.2-temperature-addendum
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline check-page spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
+.PHONY: check check-offline check-page geo-check spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
 
 check:
 	rustc --version
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
+	@# GDAL belongs to the server alone, the edge node has to build without it.
+	tree=$$(cargo tree --locked -p edge --target all --prefix none) && ! echo "$$tree" | grep '^gdal'
 
 # Runs in a network namespace with nothing but loopback, so any network access fails.
 check-offline:
@@ -22,6 +24,11 @@ check-page:
 	cargo test --offline --locked -p edge --test page --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
 		exec cargo test --quiet --offline --locked -p edge --test page -- --ignored --nocapture'
+
+# Repeats the preparation of the reference rasters. Needs Python with GDAL and NumPy.
+geo-check:
+	mkdir -p target/geo-check
+	cd target/geo-check && PROJ_NETWORK=OFF python3 -B $(CURDIR)/$(SPEC)/geo/selftest_geo.py
 
 # Verifies both pristine spec bundles, build output stays outside of them.
 spec-check:

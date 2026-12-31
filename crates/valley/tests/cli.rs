@@ -62,3 +62,29 @@ fn check_config_reports_the_result() {
     assert!(bad.stdout.is_empty());
     assert!(String::from_utf8(bad.stderr).unwrap().contains("lab.yaml"));
 }
+
+#[test]
+fn check_geodata_reports_the_files() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let project = format!("{root}/config/project.yaml");
+    let node = format!("{root}/config/valley.yaml");
+    let data = format!("{root}/doc/ala-archa-rust-spec-v1.0/geo/data");
+
+    let good = run(&["check-geodata", &project, &node, &data]).unwrap();
+    assert_eq!(good.status.code(), Some(0));
+    let text = String::from_utf8(good.stdout).unwrap();
+    for line in [
+        "heights 3125.51 to 4875.31 m",
+        "ice 38.76 %",
+        "glaciers 141, seen 1994-09-01 to 2002-07-10",
+        "station cell 3369.31 m, site 3370 m, geoid -37.373 m",
+    ] {
+        assert!(text.lines().any(|found| found == line), "{line}: {text}");
+    }
+
+    let bad = run(&["check-geodata", &project, &node, root]).unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stdout.is_empty());
+    let text = String::from_utf8(bad.stderr).unwrap();
+    assert!(text.contains("cop_all.tif"), "{text}");
+}

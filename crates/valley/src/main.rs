@@ -2,6 +2,7 @@
 
 mod courier;
 mod demo_inputs;
+mod geodata;
 
 use std::convert::Infallible;
 use std::error::Error;
@@ -38,6 +39,9 @@ fn main() -> ExitCode {
         [command, project, node] if command == "check-config" => {
             check_config(Path::new(project), Path::new(node))
         }
+        [command, project, node, dir] if command == "check-geodata" => {
+            check_geodata(Path::new(project), Path::new(node), Path::new(dir))
+        }
         [command, lab_flag, lab, project, node] if command == "run" && lab_flag == "--lab" => {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             run(config)
@@ -58,6 +62,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("Usage: valley --version");
             eprintln!("       valley check-config <project.yaml> <valley.yaml>");
+            eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
             eprintln!("       valley run --lab <lab.yaml> <project.yaml> <valley.yaml>");
             eprintln!(
                 "       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>"
@@ -153,6 +158,17 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
         }
         Ok(())
     })
+}
+
+fn check_geodata(project: &Path, node: &Path, dir: &Path) -> ExitCode {
+    let checked = load_valley(project, node).map_err(Into::into);
+    match checked.and_then(|config| geodata::report(dir, &config.project)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn check_config(project: &Path, node: &Path) -> ExitCode {
