@@ -187,7 +187,10 @@ fn run_keeps_its_own_units_and_intervals() {
     // Nothing has been collected at the start, the zeros of the file are not taken.
     let is_start = |one: &&Available| one.record.key.timing == at(0);
     assert_eq!(fields.iter().filter(is_start).count(), START + 1);
+    // A repeated load knows everything, the ground of the model too.
+    stand.site().asked.clear();
     assert_eq!(stand.load(6).known, report.new);
+    assert!(stand.site().asked.is_empty());
 }
 
 #[test]
@@ -248,7 +251,9 @@ fn interval_of_the_gust_comes_from_the_message() {
         let report = stand.load(3);
         assert!(report.is_complete(), "{report:?}");
         assert_eq!(gust(&stand), ("10fg".to_owned(), timing), "{name}");
-        assert_eq!(stand.load(3).new, 0, "{name}");
+        stand.site().asked.clear();
+        assert!(stand.load(3).is_complete());
+        assert!(stand.site().asked.is_empty(), "{name}");
     }
 
     let run: UtcSecond = RUN.parse().unwrap();

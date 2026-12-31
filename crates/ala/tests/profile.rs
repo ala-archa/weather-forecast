@@ -50,9 +50,10 @@ fn reasons(profile: &Profile) -> Vec<(f64, Unusable)> {
 #[test]
 fn levels_at_the_ground_and_under_it_are_left_out() {
     // The pressure is that of the ground, then the height is that of the thermometer.
+    // One sign is enough each time.
     let levels = [
         (750.0, 3100.0),
-        (700.0, 3150.0),
+        (700.0, 3300.0),
         (650.0, 3207.0),
         (600.0, 3207.1),
         (500.0, 5000.0),
@@ -61,7 +62,6 @@ fn levels_at_the_ground_and_under_it_are_left_out() {
     assert_eq!(pressures(&found), [600.0, 500.0]);
     let under = |p| (p, Unusable::Underground);
     assert_eq!(reasons(&found), [under(750.0), under(700.0), under(650.0)]);
-    // Each of the two signs is enough.
     let high = profile(GROUND, 640.0, &[(650.0, 3500.0), (600.0, 4100.0)]).unwrap();
     assert_eq!(pressures(&high), [600.0]);
     let low = profile(GROUND, 900.0, &[(650.0, 3100.0), (600.0, 4100.0)]).unwrap();
