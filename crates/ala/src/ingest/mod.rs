@@ -3,9 +3,14 @@
 mod checks;
 mod decode;
 mod demo;
+mod label;
 mod local;
 
 pub use self::checks::{LOOKBACK, Suspicions, check_stuck, check_temperature};
 pub use self::decode::{DecodeError, Decoder};
 pub use self::demo::DemoDecoder;
+pub use self::label::{
+    HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT, Label, LabelError,
+    hourly_label, label_window,
+};
 pub use self::local::{LocalError, LocalItem, LocalSource};

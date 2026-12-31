@@ -7,19 +7,25 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use ala::domain::{Pressure, PressureUnit, Quality, Suspicion, UtcInstant, UtcSecond};
-use ala::ingest::{LOOKBACK, Suspicions, check_stuck, check_temperature};
+use ala::ingest::{
+    HUT as SOURCE, HUT_TEMPERATURE as TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT,
+    LOOKBACK, Suspicions, check_stuck, check_temperature,
+};
 use ala::store::{Finding, Measured, Observation, Window};
 use ala::wire::Name;
 
-pub const SOURCE: &str = "hut";
-const TEMPERATURE: &str = "bsbmp_temp_celsius";
 const HUMIDITY: &str = "bsbmp_humidity_percent";
 const PASCAL: &str = "bsbmp_pressure_pascal";
 const MMHG: &str = "bsbmp_pressure_mmhg";
 /// Name, unit and possible values. The altitude is derived from the pressure, and what
 /// the camera analysis finds has no place among measurements: they are not asked for.
 const SERIES: [(&str, &str, f64, f64); 6] = [
-    (TEMPERATURE, "degC", -70.0, 55.0),
+    (
+        TEMPERATURE,
+        HUT_TEMPERATURE_UNIT,
+        HUT_TEMPERATURE_LIMITS.0,
+        HUT_TEMPERATURE_LIMITS.1,
+    ),
     (PASCAL, "Pa", 45_000.0, 110_000.0),
     // The same limits in the other unit.
     (MMHG, "mmHg", 337.53, 825.07),
