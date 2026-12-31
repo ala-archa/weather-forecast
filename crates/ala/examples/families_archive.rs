@@ -10,7 +10,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use ala::core::stations::interval_of;
+use ala::core::stations::{Drawing, interval, interval_by};
 use ala::core::{ColdCase, Learned, PastPair, Period, cold_risk, cold_spells, learned};
 use ala::domain::{UtcHour, UtcSecond};
 use serde::Deserialize;
@@ -135,7 +135,7 @@ fn mixes(archive: &Archive) -> Result<()> {
                     .sum::<f64>();
                 let bias = bias / refs.len() as f64;
                 let gain = |cases: &[&Case]| maes(cases).map(|(base, own)| own - base);
-                let bounds = interval_of(0.95, from, &cases, gain).1;
+                let bounds = interval(from, &cases, gain).1;
                 let (low, high) = bounds.unwrap_or((f64::NAN, f64::NAN));
                 let cold = cases.iter().map(|(target, one)| ColdCase {
                     target: *target,
@@ -321,7 +321,11 @@ fn report(name: &str, archive: &Archive, family: &BTreeMap<i64, Series>) -> Resu
                 continue;
             };
             let gain = |cases: &[&Case]| maes(cases).map(|(base, own)| own - base);
-            let (blocks, bounds) = interval_of(SURE, from, &cases, gain);
+            let drawing = Drawing {
+                share: SURE,
+                ..Drawing::default()
+            };
+            let (blocks, bounds) = interval_by(&drawing, from, &cases, gain);
             let (low, high) = bounds.unwrap_or((f64::NAN, f64::NAN));
             let missed = |of: &dyn Fn(&Case) -> f64| {
                 let cold = all.iter().filter(|one| one.truth <= COLD_C);

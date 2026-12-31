@@ -34,6 +34,7 @@ mod snow;
 mod source;
 pub mod stations;
 mod sums;
+pub mod surface;
 mod wind;
 mod window;
 mod withheld;

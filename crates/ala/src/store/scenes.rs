@@ -15,7 +15,9 @@ use thiserror::Error;
 
 use super::files::sync_dir;
 use super::ledger::{Admission, Arrival, available_s, next_ready_at};
-use crate::domain::{Mode, Origin, Sha256Digest, TimeError, UtcHour, UtcInstant, UtcSecond};
+use crate::domain::{
+    Mode, Origin, Sha256Digest, TimeError, UtcHour, UtcInstant, UtcSecond, last_versions,
+};
 use crate::geo::Frame;
 
 const DATABASE_VERSION: i64 = 1;
@@ -354,6 +356,19 @@ impl<T: Picture> Scenes<T> {
         cutoff: UtcHour,
         from: UtcSecond,
     ) -> Result<Vec<KnownScene<T>>, SceneError> {
+        let mut found = self.arrived(cutoff, from)?;
+        let limit = cutoff.start();
+        found.retain(|one| one.scene.acquired_at() <= limit.into());
+        Ok(last_pictures(found))
+    }
+
+    /// All versions that had come by a closed cutoff, in the order of their arrival, also
+    /// those that were replaced later. Only with them can an earlier moment be repeated.
+    pub fn arrived(
+        &self,
+        cutoff: UtcHour,
+        from: UtcSecond,
+    ) -> Result<Vec<KnownScene<T>>, SceneError> {
         let limit = cutoff.start();
         let closed: Option<i64> =
             self.database
@@ -361,15 +376,13 @@ impl<T: Picture> Scenes<T> {
         if closed < Some(limit.unix()) {
             return Err(SceneError::CutoffOpen(cutoff));
         }
-        let mut found = self.versions(from, limit.unix())?;
-        found.retain(|one| one.scene.acquired_at() <= limit.into());
-        Ok(last_versions(found))
+        self.versions(from, limit.unix())
     }
 
     /// Pictures taken from a time on that are here by now, in their last versions.
     /// The next moment the answer is another one.
     pub fn latest(&self, from: UtcSecond) -> Result<Vec<KnownScene<T>>, SceneError> {
-        Ok(last_versions(self.versions(from, i64::MAX)?))
+        Ok(last_pictures(self.versions(from, i64::MAX)?))
     }
 
     /// All versions that are here, only for a loader that has to know what is left to load.
@@ -395,20 +408,9 @@ impl<T: Picture> Scenes<T> {
     }
 }
 
-/// Takes the versions in the order of their arrival. An old one that comes late does not
-/// replace a newer one.
-fn last_versions<T: Picture>(found: Vec<KnownScene<T>>) -> Vec<KnownScene<T>> {
-    let mut last: Vec<KnownScene<T>> = Vec::new();
-    for one in found {
-        let identity = one.scene.identity();
-        let mut others = last.iter_mut();
-        let same = others.find(|other| other.scene.identity() == identity);
-        match same {
-            Some(other) if other.scene.generated_at() <= one.scene.generated_at() => *other = one,
-            Some(_) => {}
-            None => last.push(one),
-        }
-    }
+fn last_pictures<T: Picture>(found: Vec<KnownScene<T>>) -> Vec<KnownScene<T>> {
+    let of = |one: &KnownScene<T>| (one.scene.identity(), one.scene.generated_at());
+    let mut last = last_versions(found, of);
     last.sort_by_key(|one| one.scene.acquired_at());
     last
 }

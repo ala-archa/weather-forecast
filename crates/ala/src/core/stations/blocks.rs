@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::day;
 use crate::domain::UtcHour;
 
-/// Days of a block.
+/// Days of a block of hours.
 const BLOCK_DAYS: i64 = 5;
 const DRAWS: usize = 2500;
 const SEED: u64 = 3370;
@@ -27,16 +27,16 @@ impl Random {
     }
 }
 
-/// Puts the hours into blocks of 5 days counted from the first one. A short block at the
+/// Puts the hours into blocks of so many days counted from the first one. A short block at the
 /// end joins the one before it.
-fn blocks<T>(from: UtcHour, cases: &[(UtcHour, T)]) -> Vec<Vec<&T>> {
-    let number = |hour: UtcHour| (day(hour) - day(from)).div_euclid(BLOCK_DAYS);
+fn blocks<T>(days: i64, from: UtcHour, cases: &[(UtcHour, T)]) -> Vec<Vec<&T>> {
+    let number = |hour: UtcHour| (day(hour) - day(from)).div_euclid(days);
     let mut found = BTreeMap::<i64, Vec<&T>>::new();
     for (hour, case) in cases {
         found.entry(number(*hour)).or_default().push(case);
     }
     let last = cases.iter().map(|(hour, _)| day(*hour) - day(from)).max();
-    let is_short = last.is_some_and(|last| last.rem_euclid(BLOCK_DAYS) != BLOCK_DAYS - 1);
+    let is_short = last.is_some_and(|last| last.rem_euclid(days) != days - 1);
     let mut found: Vec<_> = found.into_values().collect();
     if is_short
         && found.len() > 1
@@ -48,6 +48,24 @@ fn blocks<T>(from: UtcHour, cases: &[(UtcHour, T)]) -> Vec<Vec<&T>> {
     found
 }
 
+/// How the values are drawn and how sure the bounds are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drawing {
+    /// Length of a block. What is remembered longer than the weather needs a longer one.
+    pub days: i64,
+    /// Of the values between the bounds. Several candidates at once need a larger one.
+    pub share: f64,
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self {
+            days: BLOCK_DAYS,
+            share: 0.95,
+        }
+    }
+}
+
 /// Number of the blocks and the bounds that 95 % of the values lie between when whole
 /// blocks are drawn again and again. There are no bounds for a single block, nor for a
 /// value that is not always there.
@@ -56,18 +74,17 @@ pub fn interval<T>(
     cases: &[(UtcHour, T)],
     value: impl Fn(&[&T]) -> Option<f64>,
 ) -> (usize, Option<(f64, f64)>) {
-    interval_of(0.95, from, cases, value)
+    interval_by(&Drawing::default(), from, cases, value)
 }
 
-/// Like `interval` for another share of the values. Several candidates at once need a
-/// larger one.
-pub fn interval_of<T>(
-    share: f64,
+/// The same with another length of the blocks or another share.
+pub fn interval_by<T>(
+    drawing: &Drawing,
     from: UtcHour,
     cases: &[(UtcHour, T)],
     value: impl Fn(&[&T]) -> Option<f64>,
 ) -> (usize, Option<(f64, f64)>) {
-    let blocks = blocks(from, cases);
+    let blocks = blocks(drawing.days, from, cases);
     if blocks.len() < 2 {
         return (blocks.len(), None);
     }
@@ -85,7 +102,7 @@ pub fn interval_of<T>(
             let (low, high) = (of(place.floor())?, of(place.ceil())?);
             Some(low + (high - low) * place.fract())
         };
-        let edge = (1.0 - share) / 2.0;
+        let edge = (1.0 - drawing.share) / 2.0;
         Some((at(edge)?, at(1.0 - edge)?))
     });
     (blocks.len(), bounds)
@@ -102,7 +119,10 @@ mod tests {
 
     fn sizes(hours: impl IntoIterator<Item = i64>) -> Vec<usize> {
         let cases: Vec<_> = hours.into_iter().map(|one| (hour(one), one)).collect();
-        blocks(hour(6), &cases).iter().map(Vec::len).collect()
+        blocks(BLOCK_DAYS, hour(6), &cases)
+            .iter()
+            .map(Vec::len)
+            .collect()
     }
 
     #[test]
@@ -122,11 +142,30 @@ mod tests {
             .map(|one| (hour(one), (one / 120) as f64))
             .collect();
         let mean = |some: &[&f64]| Some(some.iter().copied().sum::<f64>() / some.len() as f64);
-        let of = |share| interval_of(share, hour(0), &cases, mean).1.unwrap();
+        let of = |share| {
+            let drawing = Drawing {
+                share,
+                ..Drawing::default()
+            };
+            interval_by(&drawing, hour(0), &cases, mean).1.unwrap()
+        };
         let (low, high) = of(0.95);
         assert_eq!(interval(hour(0), &cases, mean).1, Some((low, high)));
         let (lower, higher) = of(0.99);
         assert!(lower < low && high < higher);
+    }
+
+    #[test]
+    fn longer_blocks_hold_more_days() {
+        let cases: Vec<_> = (0..480).map(|one| (hour(one), 0.0)).collect();
+        let count = |days| {
+            let drawing = Drawing {
+                days,
+                ..Drawing::default()
+            };
+            interval_by(&drawing, hour(0), &cases, |_: &[&f64]| Some(0.0)).0
+        };
+        assert_eq!((count(5), count(10), count(20)), (4, 2, 1));
     }
 
     #[test]

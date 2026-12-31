@@ -28,6 +28,7 @@ mod station;
 mod suspicion;
 mod text;
 mod time;
+mod version;
 mod wind;
 
 pub use self::codes::{CodeError, Flags, Phase, SnowState};
@@ -44,4 +45,5 @@ pub use self::station::{StationSample, StationSeries};
 pub use self::suspicion::{Suspicion, SuspicionError};
 pub(crate) use self::text::{is_name, serde_as_text};
 pub use self::time::{Interval, TimeError, UtcHour, UtcInstant, UtcSecond};
+pub(crate) use self::version::last_versions;
 pub use self::wind::{SpeedUnit, WindError, WindFrom, WindSpeed, WindVector};

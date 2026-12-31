@@ -8,7 +8,7 @@ use std::iter::Sum;
 use thiserror::Error;
 
 use crate::domain::UtcInstant;
-use crate::geo::{CELLS, Frame, Grid, PIXEL_M, overlaps};
+use crate::geo::{CELLS, Cell, Frame, Grid, PIXEL_M, SEEN_PIXEL_M, overlaps};
 
 /// Classes of the scene classification map (SCL).
 pub const CLASSES: usize = 12;
@@ -44,6 +44,36 @@ impl ClassMap {
             Some(code) => Err(ClassError::Class(*code)),
             None => Ok(Self { frame, codes }),
         }
+    }
+
+    /// The class under the centre of every cell, as if it filled the whole cell. It answers
+    /// another question than the areas, so the two are never compared.
+    pub fn centres(&self, grid: Grid) -> Vec<Areas> {
+        let frame = self.frame;
+        let pixel = |metres: i64, count: u32| {
+            let index = metres.div_euclid(i64::from(SEEN_PIXEL_M));
+            u32::try_from(index).ok().filter(|index| *index < count)
+        };
+        let class = |cell: Cell| {
+            let east = i64::from(grid.west() + cell.col() * PIXEL_M + PIXEL_M / 2);
+            let north = i64::from(grid.north()) - i64::from(cell.row() * PIXEL_M + PIXEL_M / 2);
+            let col = pixel(east - i64::from(frame.west), frame.cols)?;
+            let row = pixel(i64::from(frame.north) - north, frame.rows)?;
+            let index = row as usize * frame.cols as usize + col as usize;
+            self.codes.get(index).copied()
+        };
+        Grid::cells()
+            .map(|cell| {
+                let mut areas = Areas::default();
+                let of_class =
+                    class(cell).and_then(|code| areas.classes.get_mut(usize::from(code)));
+                match of_class {
+                    Some(area) => *area = CELL_M2,
+                    None => areas.uncovered = CELL_M2,
+                }
+                areas
+            })
+            .collect()
     }
 
     /// Areas of the classes in every cell of the grid.
