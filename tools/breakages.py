@@ -8,6 +8,7 @@ import ast
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -20,22 +21,27 @@ ROOT = Path("target/checks").resolve()
 
 def shell(command, copy):
     env = os.environ | {"CARGO_TARGET_DIR": str(ROOT / f"t-{copy.name}")}
-    try:
-        done = subprocess.run(command, shell=True, cwd=copy, env=env, timeout=TIMEOUT_S,
-                              capture_output=True, text=True, errors="replace")
-    except subprocess.TimeoutExpired:
-        return None
-    return done.returncode, done.stdout + done.stderr
+    # Its own session, otherwise the tests would outlive their shell and disturb the others.
+    with subprocess.Popen(command, shell=True, cwd=copy, env=env, start_new_session=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace") as started:
+        try:
+            text, _ = started.communicate(timeout=TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            os.killpg(started.pid, signal.SIGKILL)
+            return None, started.communicate()[0]
+        return started.returncode, text
 
 
 def judge(result):
     """Tells whether the tests have noticed the breakage and which of them."""
-    if result is None:
-        return True, "the tests hang"
     code, text = result
     failed = re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
     if failed:
         return True, ", ".join(sorted({name.split("::")[-1] for name in failed}))
+    if code is None:
+        # A busy machine does the same, so it proves nothing.
+        return False, "RAN OUT OF TIME"
     if code == 0:
         return False, "NOT NOTICED"
     errors = re.findall(r"^error.*", text, re.M) or text.splitlines()[-1:]
@@ -56,15 +62,15 @@ def main():
         subprocess.run(["rsync", "-rlpc", "--delete", "--exclude=/target", "--exclude=/var",
                         "--exclude=/.git", "--exclude=/.claude", "./", f"{copy}/"], check=True)
         built = shell(task["build"], copy)
-        if built is None or built[0] != 0:
-            raise SystemExit(f"the untouched copy does not build: {built and built[1][-2000:]}")
+        if built[0] != 0:
+            raise SystemExit(f"the untouched copy does not build: {built[1][-2000:]}")
         copies.put(copy)
 
     def approve(command):
         copy = copies.get()
         result = shell(command, copy)
         copies.put(copy)
-        if result is None or result[0] != 0:
+        if result[0] != 0:
             raise SystemExit(f"the untouched copy does not pass: {command}")
 
     def check(one):
