@@ -21,6 +21,7 @@ mod score;
 mod shift;
 mod snow;
 mod source;
+mod sums;
 mod wind;
 mod window;
 mod withheld;
@@ -56,6 +57,7 @@ pub use self::snow::{Crossing, phase};
 pub use self::source::{
     Footprint, Grid, Mix, NodePart, SourceColumn, SourceNode, SourceRun, Told, Untold, told,
 };
+pub use self::sums::{NoSum, SumForecast, WindowSums};
 pub use self::wind::{Gust, GustKind, chill, published_gust};
 pub use self::window::{
     Loss, MEMBERS, Outing, Run, Sample, Samples, Window, comparable, fixed_run, latest_run,

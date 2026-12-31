@@ -11,7 +11,9 @@ use std::fmt;
 use super::isoc::{self, NoLabel, STREAMS, Site, station_label};
 use super::label::{HUT, LabelError, MAX_OFFSET, around, hourly_label};
 use super::wis2::{self, Amount, STATIONS, Station, WIS2, precipitation};
-use crate::domain::{Gap, Quality, Reading, Sha256Digest, TimeError, UtcHour, UtcInstant};
+use crate::domain::{
+    Gap, Interval, Quality, Reading, Sha256Digest, TimeError, UtcHour, UtcInstant,
+};
 use crate::geo::LonLat;
 use crate::store::{KnownSample, KnownSeries, Received};
 
@@ -180,6 +182,12 @@ pub struct Truth {
 }
 
 impl Truth {
+    /// Exact time of a sum. A forecast of another one is not to be compared with it.
+    pub fn window(&self) -> Option<Interval> {
+        let whole = |time: UtcInstant| Some(time.second()).filter(|one| time == (*one).into());
+        Interval::new(whole(self.since?)?, whole(self.until)?).ok()
+    }
+
     /// The value, if it may be counted among those of other points.
     pub fn vote(&self) -> Option<f64> {
         self.value.ok().filter(|_| !self.is_repeat)
