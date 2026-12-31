@@ -8,7 +8,7 @@ use flate2::read::{DeflateDecoder, GzDecoder};
 use serde_json::{Value, json};
 
 use ala::domain::{Gap, Quality, StationSample, StationSeries, UtcHour, UtcSecond};
-use ala::ingest::wis2::Amount;
+use ala::ingest::wis2::{Amount, PeriodReason, Precipitation, weather_reports};
 
 use super::*;
 use crate::stations::PollError;
@@ -345,21 +345,113 @@ fn archive_comes_through_whole() {
     assert!(lines[1..].iter().all(|line| line.ends_with(": silent")));
 }
 
+/// The same reports in SYNOP by their time, one column of them.
+fn synop(column: &str) -> BTreeMap<String, String> {
+    let folder = "ala-archa-joint-weather-2026/trip/synop.csv.gz";
+    let table = gunzipped(&unzipped(JOINT, folder));
+    let mut lines = table.lines().map(|line| line.split(','));
+    let place = lines.next().unwrap().position(|name| name == column);
+    lines
+        .map(|mut row| {
+            let time = row.clone().next().unwrap().replace(' ', "T");
+            let cell = row.nth(place.unwrap()).unwrap();
+            (format!("{time}Z"), cell.to_owned())
+        })
+        .collect()
+}
+
+/// The codes, their periods and the silence of the archive against the groups 7wwWW.
+#[test]
+fn weather_agrees_with_the_original_reports() {
+    let (node, _) = node_with(archive());
+    let mut valley = server("weather", &node);
+    let middle = unix("2026-11-10T00:00:00Z");
+    let end = unix("2026-12-30T00:00:00Z");
+    valley.at(middle).load(unix("2026-09-22T00:00:00Z"), middle);
+    valley.at(end).load(middle, end);
+    let cutoff: UtcHour = "2026-12-30T01:00:00Z".parse().unwrap();
+    let reports = weather_reports(cutoff, &valley.known()).unwrap();
+    assert_eq!(reports.len(), 692);
+
+    let (groups, looked) = (synop("group7"), synop("ix"));
+    let (mut coded, mut only_words, mut silent) = (0, 0, BTreeMap::<_, usize>::new());
+    for report in &reports {
+        let time = report.observed_at.to_string();
+        let group = &groups[&time];
+        let present = report.present.usable();
+        if group.is_empty() {
+            assert_eq!(report.past, [Reading::Missing(Gap::Absent); 2]);
+            if let Some(present) = present {
+                assert_eq!(present.precipitation, Precipitation::None);
+                only_words += 1;
+            } else {
+                assert_eq!(report.present, Reading::Missing(Gap::Absent));
+                *silent.entry(looked[&time].as_str()).or_default() += 1;
+            }
+            continue;
+        }
+        coded += 1;
+        let ww = group[1..3].parse().unwrap();
+        assert!(present.unwrap().codes.contains(&ww), "{time} {group}");
+        for (past, digit) in report.past.iter().zip(group[3..].chars()) {
+            let Some(digit) = digit.to_digit(10) else {
+                assert_eq!(*past, Reading::Missing(Gap::Absent), "{time}");
+                continue;
+            };
+            let past = past.usable().unwrap();
+            assert_eq!(u32::from(past.code), digit, "{time}");
+            // The node tells one hour at the main times, where it was six.
+            let since = |hours: i64| report.observed_at.shifted(-hours * HOUR).unwrap();
+            assert_eq!((past.told_since, past.since), (Some(since(1)), since(6)));
+            assert_eq!(past.reason, PeriodReason::HourOfReport);
+        }
+    }
+    assert_eq!((coded, only_words), (69, 12));
+    // Nothing to report and nobody has looked are the same in WIS2.
+    assert_eq!(silent, [("2", 479), ("3", 132)].into());
+    let sums = reports.iter().map(|one| one.amounts.len()).sum::<usize>();
+    assert_eq!(sums, 32);
+}
+
+#[test]
+fn corrected_weather_keeps_the_earlier_cutoff() {
+    let time = "2026-12-29T03:00:00Z";
+    let snow = json!("CONTINUOUS FALL OF SNOWFLAKES");
+    let (node, features) = node_with(vec![feature(time, 0, "present_weather", Value::Null, snow)]);
+    let mut valley = server("weather-correction", &node);
+    let window = (unix("2026-12-29T00:00:00Z"), unix("2026-12-29T06:00:00Z"));
+    let read = |valley: &Valley<Node>, cutoff: &str| {
+        let cutoff = cutoff.parse::<UtcHour>().unwrap();
+        let stations = valley.stations();
+        stations.close(cutoff).unwrap();
+        let all = (second(window.0).into(), second(window.1).into());
+        let known = stations.known_at(cutoff, &WIS2.parse().unwrap(), all);
+        let [report] = weather_reports(cutoff, &known.unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let when = report.present.usable().map(|one| one.precipitation);
+        (when, report.revision)
+    };
+    valley
+        .at(unix("2026-12-29T06:30:00Z"))
+        .load(window.0, window.1);
+    let (seven, eight) = ("2026-12-29T07:00:00Z", "2026-12-29T08:00:00Z");
+    assert_eq!(read(&valley, seven), (Some(Precipitation::Now), 1));
+    features.lock().unwrap()[0]["properties"]["description"] = json!("PRECIPITATION");
+    valley
+        .at(unix("2026-12-29T07:30:00Z"))
+        .load(window.0, window.1);
+    // The words that nobody knows do not give the old ones back.
+    assert_eq!(read(&valley, eight), (None, 2));
+    assert_eq!(read(&valley, seven), (Some(Precipitation::Now), 1));
+}
+
 /// The same reports in SYNOP: the amounts agree with the groups 6RRRt, the words with
 /// the codes of the present weather.
 #[test]
 fn precipitation_agrees_with_the_original_reports() {
-    let folder = "ala-archa-joint-weather-2026/trip/synop.csv.gz";
-    let table = gunzipped(&unzipped(JOINT, folder));
-    let mut lines = table
-        .lines()
-        .map(|line| line.split(',').collect::<Vec<_>>());
-    let names = lines.next().unwrap();
-    let column = |name: &str| names.iter().position(|one| *one == name).unwrap();
-    let (group, code) = (column("group6"), column("ww"));
-    let synop: BTreeMap<_, _> = lines
-        .map(|row| (format!("{}Z", row[0].replace(' ', "T")), row))
-        .collect();
+    let (groups, codes) = (synop("group6"), synop("ww"));
 
     let source = WIS2.parse().unwrap();
     let features = archive();
@@ -399,7 +491,7 @@ fn precipitation_agrees_with_the_original_reports() {
         .map(|one| one.observed_at)
         .collect();
     for time in times {
-        let sent = synop[&time.to_string()][group];
+        let sent = groups[&time.to_string()].as_str();
         let amount = amounts.remove(&time.to_string());
         if sent.is_empty() || sent == "6////" {
             // Nobody has measured, that is not a dry time.
@@ -421,7 +513,7 @@ fn precipitation_agrees_with_the_original_reports() {
 
     let mut words = BTreeMap::<_, BTreeSet<_>>::new();
     for (_, one) in of_field("present_weather") {
-        let code = synop[&one.observed_at.to_string()][code];
+        let code = codes[&one.observed_at.to_string()].as_str();
         if !code.is_empty() {
             words
                 .entry(code)

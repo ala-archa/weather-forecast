@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ala::domain::{Quality, StationSample, StationSeries, UtcHour, UtcInstant};
+use ala::domain::{Quality, Sha256Digest, StationSample, StationSeries, UtcHour, UtcInstant};
 use ala::ingest::LabelError;
 use ala::ingest::isoc::{
     ADYGENE, GOLUBIN, ISOC, NoLabel, Quantity, STREAMS, Stream, WindHour, strongest_gust, wind_hour,
@@ -59,6 +59,8 @@ fn add(known: &mut KnownSeries, time: UtcInstant, [gust, speed, from]: [f64; 3])
                 value: Some(value),
                 qc: Quality::Ok,
             },
+            revision: 0,
+            answer: Sha256Digest::of(b""),
             received_at,
             ready_at: received_at,
         });

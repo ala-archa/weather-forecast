@@ -1,11 +1,18 @@
 //! Reports of Kyrgyzhydromet, the national weather service, in WIS2: which stations are
 //! asked and what their numbers mean.
 
+mod weather;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::isoc::Site;
 use crate::domain::{Gap, Quality, Reading, StationSample, StationSeries, UtcInstant};
+
+pub use self::weather::{
+    PastWeather, PeriodReason, Precipitation, PresentWeather, WEATHER_VERSION, WeatherReport,
+    weather_reports,
+};
 
 /// Name of the network as a source.
 pub const WIS2: &str = "wis2";
@@ -69,6 +76,7 @@ const fn station(
     }
 }
 
+pub(super) const AIR_TEMPERATURE: &str = "air_temperature";
 const PRECIPITATION: &str = "total_precipitation_or_total_water_equivalent";
 /// Equal to millimetres of water.
 const PRECIPITATION_UNIT: &str = "kg m-2";
@@ -101,7 +109,7 @@ const fn field(
 }
 
 const FIELDS: &[Field] = &[
-    field("air_temperature", "Celsius", (-70.0, 55.0), false),
+    field(AIR_TEMPERATURE, "Celsius", (-70.0, 55.0), false),
     field("dewpoint_temperature", "Celsius", (-90.0, 55.0), false),
     field(
         "maximum_temperature_at_height_and_over_period_specified",
@@ -132,8 +140,7 @@ const FIELDS: &[Field] = &[
 ];
 
 /// Reads a number of a known field. Precipitation has its own function. Codes come as a
-/// text without a number, they are kept but not read here. The time of the past weather
-/// is not to be trusted: the node always gives one hour, and SYNOP means three or six.
+/// text without a number, `weather_reports` reads those of the weather.
 ///
 /// A mean or an extreme belongs to the whole time from `since` to `observed_at`: the
 /// highest temperature of 12 hours is not that of an hour.

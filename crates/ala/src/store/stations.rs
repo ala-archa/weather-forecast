@@ -141,6 +141,10 @@ pub struct Taken {
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnownSample {
     pub sample: StationSample,
+    /// Grows with every change that was kept, of any series.
+    pub revision: i64,
+    /// The bytes in which it has come.
+    pub answer: Sha256Digest,
     pub received_at: UtcInstant,
     pub ready_at: UtcInstant,
 }
@@ -579,6 +583,8 @@ fn known_sample(row: &Row<'_>) -> Result<KnownSample, StationsError> {
             message: row.get("message")?,
             qc: parsed(&text("qc")?)?,
         },
+        revision: row.get("number")?,
+        answer: parsed(&text("answer")?)?,
         received_at: parsed(&text("received_at")?)?,
         ready_at: parsed(&text("ready_at")?)?,
     })

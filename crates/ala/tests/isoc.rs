@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use ala::domain::{
-    Gap, Quality, Reading, StationSample, StationSeries, Suspicion, UtcHour, UtcInstant,
+    Gap, Quality, Reading, Sha256Digest, StationSample, StationSeries, Suspicion, UtcHour,
+    UtcInstant,
 };
 use ala::ingest::LabelError;
 use ala::ingest::isoc::{
@@ -80,6 +81,8 @@ fn known(observed_at: UtcInstant, value: f64) -> KnownSample {
             message: None,
             qc: Quality::Ok,
         },
+        revision: 0,
+        answer: Sha256Digest::of(b""),
         received_at,
         ready_at: received_at,
     }
