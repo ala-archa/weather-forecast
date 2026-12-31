@@ -21,6 +21,14 @@ const POLL: Duration = Duration::from_millis(100);
 /// Any identifier except root works, files still belong to the developer.
 const NODE_USER: &str = "1000";
 
+/// Processes of the stand: the name of the log, the program and its command. Those of
+/// one program share its place.
+const PROCESSES: [(&str, &str, &str); 3] = [
+    ("valley", "valley", "run"),
+    ("edge", "edge", "run"),
+    ("map", "edge", "map"),
+];
+
 struct Place {
     name: &'static str,
     address: String,
@@ -67,11 +75,13 @@ pub fn supervise(config: &Path) -> Outcome<()> {
     }
 
     let mut nodes = Vec::new();
-    for place in &places {
-        let mut child = start_node(&stand, place, &lab)?;
-        wait_ready(&mut child, NODE_TIMEOUT)
-            .map_err(|error| format!("{} did not start, {error}, see its log", place.name))?;
-        nodes.push((place.name, child));
+    for (name, program, command) in PROCESSES {
+        for place in places.iter().filter(|place| place.name == program) {
+            let mut child = start_node(&stand, place, &lab, name, command)?;
+            wait_ready(&mut child, NODE_TIMEOUT)
+                .map_err(|error| format!("{name} did not start, {error}, see its log"))?;
+            nodes.push((name, child));
+        }
     }
     log("stand", "both nodes are running");
     writeln!(io::stdout(), "{READY}")?;
@@ -183,7 +193,13 @@ fn inside(place: &Place, program: &Path) -> Outcome<Command> {
     Ok(command)
 }
 
-fn start_node(stand: &Stand, place: &Place, lab: &Path) -> Outcome<Child> {
+fn start_node(
+    stand: &Stand,
+    place: &Place,
+    lab: &Path,
+    name: &str,
+    subcommand: &str,
+) -> Outcome<Child> {
     let program: PathBuf = lab.with_file_name(place.name);
     if !program.is_file() {
         return Err(format!("{} is not built", program.display()).into());
@@ -195,12 +211,12 @@ fn start_node(stand: &Stand, place: &Place, lab: &Path) -> Outcome<Child> {
         .arg(tools::find("taskset")?)
         .args(["--cpu-list", &cpus.join(",")])
         .arg(program)
-        .args(["run", "--lab"])
+        .args([subcommand, "--lab"])
         .arg(stand.config.join("lab.yaml"))
         .arg(stand.config.join("project.yaml"))
         .arg(stand.config.join(format!("{}.yaml", place.name)))
         .stdout(Stdio::piped())
-        .stderr(stand.log_file(place.name)?);
+        .stderr(stand.log_file(name)?);
     Ok(command.spawn()?)
 }
 

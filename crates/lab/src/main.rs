@@ -1,6 +1,7 @@
 //! Isolated test stand that runs the real nodes without access to any network.
 
 mod demo;
+mod fetch;
 mod prepare;
 mod probe;
 mod stand;
@@ -53,6 +54,7 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         // Internal commands, started inside of the isolated namespaces.
         ("check-fixtures", [dir]) => fixtures::check(Path::new(dir)),
         ("supervise", [config]) => supervise::supervise(Path::new(config)),
+        ("fetch", [address, path]) => fetch::fetch(address.to_str()?.parse().ok()?, path.to_str()?),
         ("probe", [peer, forbidden @ ..]) => {
             let forbidden: Option<Vec<SocketAddr>> = forbidden
                 .iter()

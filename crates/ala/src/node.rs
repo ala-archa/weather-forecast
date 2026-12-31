@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{ClockError, ClockGuard, LabClock};
+use crate::clock::{Clock, ClockError, ClockGuard, LabClock};
 use crate::config::{Loaded, NodeSettings};
 use crate::domain::UtcInstant;
 use crate::store::{FileLock, Owner};
@@ -31,6 +31,22 @@ pub struct TrustedClock {
 }
 
 impl TrustedClock {
+    /// Trusts the time that the clock shows now.
+    pub fn open<T>(config: &Loaded<T>) -> Result<Self, Box<dyn Error>> {
+        let Some(lab) = &config.lab else {
+            return Err("only the test stand is supported yet".into());
+        };
+        Ok(Self {
+            clock: LabClock::open(&lab.clock_file),
+            guard: ClockGuard::new(config.project.clock.clock_error_s),
+        })
+    }
+
+    /// What the clock shows, even when it cannot be trusted.
+    pub fn shown(&self) -> Result<UtcInstant, ClockError> {
+        Ok(self.clock.read()?.utc)
+    }
+
     pub fn now(&mut self) -> Result<UtcInstant, ClockError> {
         self.guard.now(&self.clock)
     }
@@ -49,9 +65,7 @@ impl Node {
         name: &'static str,
         config: &Loaded<T>,
     ) -> Result<Self, Box<dyn Error>> {
-        let Some(lab) = &config.lab else {
-            return Err("only the test stand is supported yet".into());
-        };
+        let mut clock = TrustedClock::open(config)?;
         let root = config.node.root();
         fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
         let lock = FileLock::acquire(&root.join("lock"))?;
@@ -61,10 +75,6 @@ impl Node {
             stream: config.node.stream().to_string(),
         };
         owner.claim(root)?;
-        let mut clock = TrustedClock {
-            clock: LabClock::open(&lab.clock_file),
-            guard: ClockGuard::new(config.project.clock.clock_error_s),
-        };
         let now = clock.now()?;
         log(name, format_args!("started at {}", now.second()));
         Ok(Self {

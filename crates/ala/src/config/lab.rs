@@ -15,7 +15,6 @@ pub const EDGE_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
 pub const EDGE_HOST: &str = "edge.test";
 
 const SYNC_PORT: u16 = 9443;
-const MAP_PORT: u16 = 9080;
 const SYNC_URL: &str = "https://edge.test:9443/sync/v1";
 const VALLEY_SAN: &str = "valley.test";
 const PROMETHEUS_URL: &str = "http://127.0.0.1:9090";
@@ -100,7 +99,8 @@ impl LabSettings {
         edge.sync.server_key = pki.join("edge.key");
         edge.sync.ca = pki.join("test-ca.pem");
         edge.sync.client_san = VALLEY_SAN.to_owned();
-        edge.map.listen = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), MAP_PORT);
+        // Only the address matters for isolation, the port stays as configured.
+        edge.map.listen.set_ip(IpAddr::V4(Ipv4Addr::LOCALHOST));
         edge.local.prometheus_url = self.prometheus_url.clone();
         edge.local.frames_enabled = false;
         edge.local.camera_url = None;

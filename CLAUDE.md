@@ -32,11 +32,13 @@ make spec-check     # целостность ТЗ и дополнения, эт�
 make plan-status    # какие шаги PLAN.md и STEPS.md доступны
 make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки
 make lab-test       # чтение всех фикстур без сети
-make lab-up         # оба узла в изолированной сети, состояние в var/lab
+make lab-up         # оба узла и карта в изолированной сети, состояние в var/lab
 make lab-status     # и lab-down: остановка с сохранением состояния
 cargo run -p lab -- advance config 3600  # сдвинуть время стенда на час
 # Поставить выпуск на остановленный стенд
 cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
+# Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
+cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # Проверка конфигурации узла, для edge аналогично
 cargo run -p valley -- check-config config/project.yaml config/valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест

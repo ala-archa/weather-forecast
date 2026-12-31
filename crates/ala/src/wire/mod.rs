@@ -5,6 +5,7 @@ mod fields;
 mod manifest;
 mod object;
 mod planes;
+mod status;
 mod verify;
 
 pub use self::consistency::InconsistentCell;
@@ -17,4 +18,5 @@ pub use self::object::{
     ObjectIdError, PackError, Packed,
 };
 pub use self::planes::{Hour, MISSING, PlaneError, Planes, Static, ValueError};
+pub use self::status::{Freshness, Moment, PublicStatus, ReleaseState, Window};
 pub use self::verify::{VerifiedRelease, VerifyError};

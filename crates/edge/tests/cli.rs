@@ -34,7 +34,11 @@ fn unsupported_arguments_are_rejected() {
 
 #[test]
 fn run_is_refused_outside_of_the_stand() {
-    for args in [&["run"][..], &["run", "project.yaml", "node.yaml"]] {
+    for args in [
+        &["run"][..],
+        &["run", "project.yaml", "node.yaml"],
+        &["map"],
+    ] {
         let out = run(args).unwrap();
         assert_eq!(out.status.code(), Some(2), "args: {args:?}");
         assert!(String::from_utf8(out.stderr).unwrap().contains("--lab"));

@@ -123,6 +123,36 @@ impl Stand {
         found[0]
     }
 
+    fn import(&self, release: &str) {
+        let config = self.dir.join("config");
+        let output = Command::new(Path::new(LAB).with_file_name("edge"))
+            .args(["import", "--lab"])
+            .args(["lab", "project", "edge"].map(|name| config.join(format!("{name}.yaml"))))
+            .arg(release)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    /// Public status as a browser in the hut sees it: state, number, first hour, hours.
+    fn status(&self) -> (String, Option<u64>, u64, u64) {
+        let (supervisor, map) = (
+            self.process("lab", "supervise"),
+            self.process("edge", "map"),
+        );
+        let output = in_place_of(supervisor, map, "fetch 127.0.0.1:9080 /map/v1/status");
+        let answer = text(&output);
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        let body = answer.split_once("\r\n\r\n").unwrap().1;
+        let status: serde_json::Value = serde_json::from_str(body).unwrap();
+        (
+            status["state"].as_str().unwrap().to_owned(),
+            status["seq"].as_u64(),
+            status["first_offset"].as_u64().unwrap(),
+            status["usable_hours"].as_u64().unwrap(),
+        )
+    }
+
     fn snapshots(&self) -> Vec<(String, Vec<u8>)> {
         let mut files: Vec<_> = fs::read_dir(self.state("valley/snapshots"))
             .unwrap()
@@ -148,6 +178,17 @@ fn namespace(pid: u32, kind: &str) -> PathBuf {
     fs::read_link(format!("/proc/{pid}/ns/{kind}")).unwrap()
 }
 
+/// Runs a command of the stand in the network of a running node.
+fn in_place_of(supervisor: u32, node: u32, command: &str) -> Output {
+    sh(&format!(
+        "exec nsenter --preserve-credentials --user=/proc/{supervisor}/ns/user \
+         --pid=/proc/{supervisor}/ns/pid \
+         --net=/proc/{node}/ns/net --mount=/proc/{node}/ns/mnt \
+         \"$(readlink -f \"$(command -v unshare)\")\" --user --map-user 1000 \
+         '{LAB}' {command}"
+    ))
+}
+
 #[test]
 fn two_isolated_processes_with_their_own_directories() {
     let stand = Stand::prepared("isolated");
@@ -168,13 +209,7 @@ fn two_isolated_processes_with_their_own_directories() {
     assert!(std::net::TcpStream::connect(host).is_ok());
     let supervisor = stand.process("lab", "supervise");
     for (node, peer) in [(valley, "10.77.0.2:9"), (edge, "10.77.0.1:9")] {
-        let output = sh(&format!(
-            "exec nsenter --preserve-credentials --user=/proc/{supervisor}/ns/user \
-             --pid=/proc/{supervisor}/ns/pid \
-             --net=/proc/{node}/ns/net --mount=/proc/{node}/ns/mnt \
-             \"$(readlink -f \"$(command -v unshare)\")\" --user --map-user 1000 \
-             '{LAB}' probe {peer} {host}"
-        ));
+        let output = in_place_of(supervisor, node, &format!("probe {peer} {host}"));
         assert!(output.status.success(), "{}", text(&output));
     }
 
@@ -237,14 +272,7 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(stand.log("edge").contains("there is no release yet"));
     stand.down();
     assert!(!stand.is_running());
-    let config = stand.dir.join("config");
-    let output = Command::new(Path::new(LAB).with_file_name("edge"))
-        .args(["import", "--lab"])
-        .args(["lab", "project", "edge"].map(|name| config.join(format!("{name}.yaml"))))
-        .arg(format!("{SPEC}/fixtures/complete"))
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", text(&output));
+    stand.import(&format!("{SPEC}/fixtures/complete"));
     stand.prepare();
     stand.up();
     let release = "release 1 of 2026-01-01T00:00:00Z is active";
@@ -254,6 +282,31 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert_eq!(stand.snapshots(), before);
     assert!(!stand.log("valley").contains("time is unknown"));
     assert_eq!(stand.log("valley").matches("closed").count(), 2);
+}
+
+/// Scenarios A01 and A13 of the specification.
+#[test]
+fn map_is_empty_first_and_then_shows_only_real_hours() {
+    let stand = Stand::prepared("status");
+    stand.up();
+    assert_eq!(stand.status(), ("empty".to_owned(), None, 0, 0));
+    stand.down();
+    stand.import(&format!("{SPEC}/fixtures/complete"));
+    stand.up();
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 0, 72));
+    for (hours, state, first, usable) in [
+        (3, "aging", 3, 72),
+        (9, "stale", 12, 72),
+        (1, "stale", 13, 71),
+        (71, "expired", 84, 0),
+    ] {
+        let seconds = (hours * 3600).to_string();
+        assert!(stand.lab("advance", &[&seconds]).status.success());
+        let expected = (state.to_owned(), Some(1), first, usable);
+        assert_eq!(stand.status(), expected);
+    }
+    // Another process reads the state, but only the node itself owns it.
+    assert!(!stand.log("map").contains("lock"));
 }
 
 /// Adds a file to the inputs, the index is replaced in one step.
@@ -440,6 +493,7 @@ fn nothing_survives_a_failure() {
     // A node, the first process of the stand and its parent on the host.
     for (program, command) in [
         ("edge", "run"),
+        ("edge", "map"),
         ("lab", "supervise"),
         ("unshare", "supervise"),
     ] {
@@ -450,9 +504,13 @@ fn nothing_survives_a_failure() {
             !stand.is_running()
                 && stand.processes("valley", "run").is_empty()
                 && stand.processes("edge", "run").is_empty()
+                && stand.processes("edge", "map").is_empty()
         });
     }
-    assert!(stand.log("stand").contains("edge ended unexpectedly"));
+    for name in ["edge", "map"] {
+        let message = format!("{name} ended unexpectedly");
+        assert!(stand.log("stand").contains(&message));
+    }
 }
 
 #[test]

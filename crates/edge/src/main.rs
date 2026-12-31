@@ -1,5 +1,8 @@
 //! Hut node: observation journal, package receiver and map.
 
+mod http;
+mod map;
+
 use std::convert::Infallible;
 use std::error::Error;
 use std::ffi::OsString;
@@ -32,13 +35,25 @@ fn main() -> ExitCode {
             let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             run(config)
         }
+        [command, lab_flag, lab, project, node] if command == "map" && lab_flag == "--lab" => {
+            let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
+            finish(
+                config
+                    .map_err(Into::into)
+                    .and_then(|config| map::run(&config)),
+            )
+        }
         [command, lab_flag, lab, project, node, release]
             if command == "import" && lab_flag == "--lab" =>
         {
             let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             import(config, Path::new(release))
         }
-        [command, ..] if command == "run" || command == "import" => {
+        [command, ..]
+            if ["run", "map", "import"]
+                .iter()
+                .any(|known| command == known) =>
+        {
             eprintln!("edge: only the test stand is supported yet, use --lab");
             ExitCode::from(USAGE_ERROR)
         }
@@ -46,6 +61,7 @@ fn main() -> ExitCode {
             eprintln!("Usage: edge --version");
             eprintln!("       edge check-config <project.yaml> <edge.yaml>");
             eprintln!("       edge run --lab <lab.yaml> <project.yaml> <edge.yaml>");
+            eprintln!("       edge map --lab <lab.yaml> <project.yaml> <edge.yaml>");
             eprintln!("       edge import --lab <lab.yaml> <project.yaml> <edge.yaml> <release>");
             ExitCode::from(USAGE_ERROR)
         }
@@ -53,13 +69,17 @@ fn main() -> ExitCode {
 }
 
 fn run(config: Result<Loaded<EdgeSettings>, ConfigError>) -> ExitCode {
-    // A node never finishes by itself, only an error ends it.
-    let Err(error) = config.map_err(Into::into).and_then(|config| serve(&config));
+    finish(config.map_err(Into::into).and_then(|config| serve(&config)))
+}
+
+/// A service never finishes by itself, only an error ends it.
+fn finish(result: Result<Infallible, Box<dyn Error>>) -> ExitCode {
+    let Err(error) = result;
     eprintln!("edge: {error}");
     ExitCode::FAILURE
 }
 
-/// Keeps its state directory and watches the clock, there are no listeners yet.
+/// Keeps its state directory and watches the clock, it cannot receive releases yet.
 fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
     let node = Node::start("edge", config)?;
     let _store = open_store(config)?;
