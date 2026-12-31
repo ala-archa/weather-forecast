@@ -5,6 +5,7 @@ root: /srv/ala
 threads: 20
 memory_mib: 43008
 terrain:
+  geodata_dir: /srv/ala-geodata
   min_valid_pct: 80
 network:
   all_mbit_s: 40

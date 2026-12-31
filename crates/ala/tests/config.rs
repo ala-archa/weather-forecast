@@ -468,6 +468,13 @@ fn values_out_of_range() {
         ),
         (
             "valley",
+            "geodata_dir: /srv/ala-geodata",
+            "geodata_dir: ''",
+            "terrain.geodata_dir",
+            "empty",
+        ),
+        (
+            "valley",
             "min_valid_pct: 80",
             "min_valid_pct: 0",
             "terrain.min_valid_pct",

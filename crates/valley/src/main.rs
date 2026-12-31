@@ -22,7 +22,7 @@ mod wis2;
 
 use std::convert::Infallible;
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -33,7 +33,7 @@ use ala::config::{
     ConfigError, EvalMode, Loaded, ValleySettings, WindowEval, load_temp_eval, load_valley,
     load_valley_in_lab, load_window_eval,
 };
-use ala::domain::Sha256Digest;
+use ala::domain::{Mode, Sha256Digest};
 use ala::ingest::isoc::ISOC;
 use ala::ingest::wis2::WIS2;
 use ala::node::{Node, log};
@@ -83,14 +83,15 @@ fn main() -> ExitCode {
                 (Path::new(dir), cutoff, Path::new(new_dir)),
             )
         }
-        [command, lab_flag, lab, project, node, options @ ..]
-            if command == "run" && lab_flag == "--lab" =>
-        {
+        [command, options @ ..] if command == "run" => {
+            let (lab, options) = of_stand(options);
+            let [project, node, options @ ..] = options else {
+                return usage();
+            };
             let Some(experiments) = Experiments::parse(options) else {
                 return usage();
             };
-            let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
-            run(config, &experiments)
+            run(load(lab, project, node), &experiments)
         }
         [command, lab_flag, lab, project, node, release]
             if command == "import" && lab_flag == "--lab" =>
@@ -119,19 +120,16 @@ fn main() -> ExitCode {
             run,
         ),
         [command, options @ ..] if command == "replay" => {
-            let (lab, options) = match options {
-                [flag, lab, rest @ ..] if flag == "--lab" => (Some(Path::new(lab)), rest),
-                _ => (None, options),
-            };
+            let (lab, options) = of_stand(options);
             let [project, node, kind, from, to, as_of, dir] = options else {
                 return usage();
             };
-            let (project, node) = (Path::new(project), Path::new(node));
-            let config = match lab {
-                Some(lab) => load_valley_in_lab(project, node, lab),
-                None => load_valley(project, node),
-            };
-            replay::replay(config, kind, [from, to, as_of], Path::new(dir))
+            replay::replay(
+                load(lab, project, node),
+                kind,
+                [from, to, as_of],
+                Path::new(dir),
+            )
         }
         [command, project, node, variant, from, until] if command == "train" => train::train(
             load_valley(Path::new(project), Path::new(node)),
@@ -144,14 +142,31 @@ fn main() -> ExitCode {
             };
             train::change(load_valley(Path::new(project), Path::new(node)), action)
         }
-        [command, ..] if command == "run" || command == "import" => {
-            eprintln!(
-                "valley: only the test stand is supported yet, use {} --lab",
-                command.display()
-            );
+        [command, ..] if command == "import" => {
+            eprintln!("valley: only the test stand is supported yet, use import --lab");
             ExitCode::from(USAGE_ERROR)
         }
         _ => usage(),
+    }
+}
+
+/// Splits off the profile of the test stand.
+fn of_stand(options: &[OsString]) -> (Option<&Path>, &[OsString]) {
+    match options {
+        [flag, lab, rest @ ..] if flag == "--lab" => (Some(Path::new(lab)), rest),
+        _ => (None, options),
+    }
+}
+
+fn load(
+    lab: Option<&Path>,
+    project: &OsStr,
+    node: &OsStr,
+) -> Result<Loaded<ValleySettings>, ConfigError> {
+    let (project, node) = (Path::new(project), Path::new(node));
+    match lab {
+        Some(lab) => load_valley_in_lab(project, node, lab),
+        None => load_valley(project, node),
     }
 }
 
@@ -171,7 +186,7 @@ fn usage() -> ExitCode {
     eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc|wis2 [<from> <to>]");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> sentinel2|viirs <first time>");
     eprintln!(
-        "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
+        "       valley run [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
     );
     eprintln!(
@@ -316,6 +331,10 @@ fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn 
 
 /// Closes every hour with a snapshot of its inputs.
 fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible, Box<dyn Error>> {
+    if config.node.mode == Mode::Operational {
+        // No setting alone may put a forecast that nobody has accepted in front of people.
+        return Err("operational mode needs the acceptance of the product, use shadow".into());
+    }
     let node = Node::start("valley", config)?;
     let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;

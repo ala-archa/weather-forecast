@@ -20,7 +20,7 @@ use ala::node::{SharedClock, log};
 use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore, read_bounded};
 
 use super::cells::Ground;
-use super::{Built, build};
+use super::{Built, build, ground};
 use crate::OUTBOX;
 use crate::diary::Diary;
 
@@ -34,11 +34,12 @@ pub fn start(
     outbox: ReleaseStore,
     node_high_water: Arc<AtomicU64>,
 ) -> Result<Sender<UtcHour>, Box<dyn Error>> {
-    let lab = config.lab.as_ref();
-    let lab = lab.ok_or("only the test stand has its heights prepared yet")?;
     let (root, mode) = (&config.node.root, config.node.mode);
     let worker = Worker {
-        ground: ground(lab)?,
+        ground: match &config.lab {
+            Some(lab) => ground_of_stand(lab)?,
+            None => ground(&config.node.terrain.geodata_dir, &config.project)?,
+        },
         store: SnapshotStore::open(root, mode)?,
         catalog: Catalog::open(root, mode)?,
         reader: ReleaseReader::new(root.join(OUTBOX)),
@@ -57,7 +58,7 @@ pub fn start(
 }
 
 /// The surface that is prepared for the stand.
-fn ground(lab: &LabRun) -> Result<Ground, Box<dyn Error>> {
+fn ground_of_stand(lab: &LabRun) -> Result<Ground, Box<dyn Error>> {
     let read = |path: &PathBuf, bytes: usize| {
         let contents = read_bounded(path, bytes as u64);
         let contents = contents.map_err(|error| format!("{}: {error}", path.display()))?;

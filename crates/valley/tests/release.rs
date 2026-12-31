@@ -6,8 +6,9 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command, Output};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ala::config::load_valley;
 use ala::core::{PointHour, PointScenarios, Thresholds, chill};
@@ -20,7 +21,7 @@ use ala::geo::{Cell, LonLat};
 use ala::ingest::{
     Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, MODELS, Quantity, Wanted, read_models,
 };
-use ala::store::{Catalog, ReleaseStore, SnapshotStore};
+use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore};
 use ala::wire::{Expected, Hour, HourField, Object, ObjectId, StaticField};
 
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
@@ -494,6 +495,141 @@ fn nothing_is_left_when_a_main_hour_is_not_ready() {
     let late = stand.cutoff.checked_add(100).unwrap().to_string();
     let error = text(&stand.forecast(&late).stderr);
     assert!(error.contains("has not come yet"), "{error}");
+}
+
+/// A server without the profile of the stand, killed at the end.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Stand {
+    fn change(&self, from: &str, to: &str) {
+        let file = self.base.join("valley.yaml");
+        let node = fs::read_to_string(&file).unwrap();
+        assert_eq!(node.matches(from).count(), 1, "{from}");
+        fs::write(file, node.replace(from, to)).unwrap();
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_valley"));
+        command.arg("run").args([
+            self.base.join("project.yaml"),
+            self.base.join("valley.yaml"),
+        ]);
+        command
+    }
+
+    /// Why the server does not start.
+    fn refusal(&self) -> String {
+        let out = self.command().output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty(), "it has been ready");
+        text(&out.stderr)
+    }
+
+    /// One certificate for everything, nobody answers at the address of the hut.
+    fn certify(&self) {
+        let pem = |name: &str| self.base.join(name);
+        let made = Command::new("openssl")
+            .args(["req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"])
+            .args(["-pkeyopt", "ec_paramgen_curve:P-256"])
+            .args(["-subj", "/CN=valley.test"])
+            .arg("-keyout")
+            .arg(pem("key.pem"))
+            .arg("-out")
+            .arg(pem("own.pem"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", text(&made.stderr));
+        let set = |from: &str, name: &str| self.change(from, pem(name).to_str().unwrap());
+        set("/run/credentials/ala/server.pem", "own.pem");
+        set("/run/credentials/ala/server.key", "key.pem");
+        set("/etc/ala/sync-ca.pem", "own.pem");
+    }
+}
+
+#[test]
+fn server_does_not_start_without_what_it_needs() {
+    let stand = Stand::new("refusals", 1);
+    stand.change("mode: shadow", "mode: operational");
+    stand.change("edge.test", "edge.ala.kg");
+    assert!(stand.refusal().contains("use shadow"));
+    assert!(!stand.base.join("root/lock").exists());
+    stand.change("mode: operational", "mode: shadow");
+
+    let data = stand.base.join("geodata");
+    stand.change("/srv/ala-geodata", "geodata");
+    let error = stand.refusal();
+    assert!(error.contains("geodata/cop_all.tif: No such"), "{error}");
+    fs::create_dir(&data).unwrap();
+    let originals = ["cop_all.tif", "egm08_window.tif", "rgi_all.geojson"];
+    for name in originals {
+        fs::copy(Path::new(GEODATA).join(name), data.join(name)).unwrap();
+    }
+    let error = stand.refusal();
+    assert!(error.contains("geodata/compact_dem.tif: "), "{error}");
+    fs::copy(
+        Path::new(GEODATA).join("compact_dem.tif"),
+        data.join("compact_dem.tif"),
+    )
+    .unwrap();
+    let error = stand.refusal();
+    let secret = "/run/credentials/ala/server.pem: ";
+    assert!(error.contains(secret), "{error}");
+    // Another surface is refused, however well it reads.
+    let surface = data.join("cop_all.tif");
+    let mut bytes = fs::read(&surface).unwrap();
+    bytes.push(0);
+    fs::write(&surface, bytes).unwrap();
+    let error = stand.refusal();
+    assert!(error.contains("not the file that was checked"), "{error}");
+}
+
+#[test]
+fn server_runs_by_the_real_clock_and_the_prepared_ground() {
+    let mut stand = Stand::new("server", 8);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let step = i64::try_from(now.as_secs()).unwrap() / 21_600 * 21_600;
+    let step = UtcSecond::from_unix(step).unwrap();
+    stand.cutoff = step.try_into().unwrap();
+    // The last closed hour is up to five hours later.
+    stand.model("gfs025", -6, 96);
+    stand.model("icon13", -6, 96);
+    stand.certify();
+    stand.change("/srv/ala-geodata", GEODATA);
+
+    let journal = stand.base.join("journal");
+    let mut command = stand.command();
+    command.stdout(fs::File::create(stand.base.join("ready")).unwrap());
+    command.stderr(fs::File::create(&journal).unwrap());
+    let mut server = Server(command.spawn().unwrap());
+    let started = Instant::now();
+    let journal = || fs::read_to_string(&journal).unwrap();
+    while !journal().contains("release 1 from") {
+        assert!(server.0.try_wait().unwrap().is_none(), "{}", journal());
+        assert!(started.elapsed() < Duration::from_secs(90), "{}", journal());
+        thread::sleep(Duration::from_millis(100));
+    }
+    let ready = fs::read_to_string(stand.base.join("ready")).unwrap();
+    assert_eq!(ready.trim(), "ready");
+    // A second one must not work on the same state.
+    assert!(stand.refusal().contains("lock"));
+
+    let manifest = ReleaseReader::new(stand.base.join("root/outbox"));
+    let manifest = manifest.active().unwrap().unwrap();
+    let release = manifest.manifest().release();
+    assert_eq!(release.mode, Mode::Shadow);
+    assert!(release.terrain.starts_with("cop30-rgi7-"));
+    let age = release.generated.second().unix() - release.anchor.start().unix();
+    assert!((0..2 * 3600).contains(&age), "{age}");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let late = i64::try_from(now.as_secs()).unwrap() - release.generated.second().unix();
+    assert!((0..120).contains(&late), "{late}");
 }
 
 /// Prints how long the whole grid takes with all sources and how much memory. Run with

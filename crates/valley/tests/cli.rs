@@ -23,6 +23,10 @@ fn unsupported_arguments_are_rejected() {
         &["check-config", "one"],
         &["run-lab"],
         &["replay", "a", "b", "operational", "c", "d", "e"],
+        &["run"],
+        &["run", "project.yaml"],
+        &["run", "--lab", "a", "b"],
+        &["run", "a", "b", "--window-eval"],
         &["run", "--lab", "a", "b", "c", "--window-eval"],
         &["run", "--lab", "a", "b", "c", "--another", "d"],
         &[
@@ -49,12 +53,10 @@ fn unsupported_arguments_are_rejected() {
 }
 
 #[test]
-fn run_is_refused_outside_of_the_stand() {
-    for args in [&["run"][..], &["run", "project.yaml", "node.yaml"]] {
-        let out = run(args).unwrap();
-        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
-        assert!(String::from_utf8(out.stderr).unwrap().contains("--lab"));
-    }
+fn import_is_refused_outside_of_the_stand() {
+    let out = run(&["import", "project.yaml", "node.yaml", "release"]).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("--lab"));
 }
 
 /// Before anything is opened or asked.

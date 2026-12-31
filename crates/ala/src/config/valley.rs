@@ -26,6 +26,8 @@ pub struct ValleySettings {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ValleyTerrain {
+    /// Checked files with the heights, the geoid and the outlines of the glaciers.
+    pub geodata_dir: PathBuf,
     /// A cell where a smaller share is known takes its height from the other surface.
     pub min_valid_pct: u8,
 }
@@ -92,7 +94,11 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     let root = check.root(&raw.root);
     check.range("threads", raw.threads, 1..=1024);
     check.range("memory_mib", raw.memory_mib, 512..=1_048_576);
-    check.range("terrain.min_valid_pct", raw.terrain.min_valid_pct, 1..=100);
+    let terrain = ValleyTerrain {
+        geodata_dir: check.path("terrain.geodata_dir", &raw.terrain.geodata_dir),
+        min_valid_pct: raw.terrain.min_valid_pct,
+    };
+    check.range("terrain.min_valid_pct", terrain.min_valid_pct, 1..=100);
     check_network(&mut check, &raw.network);
     let link = check_link(&mut check, raw.link, raw.mode);
     let settings = stream.zip(link).map(|(stream, link)| ValleySettings {
@@ -101,7 +107,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
         root,
         threads: raw.threads,
         memory_mib: raw.memory_mib,
-        terrain: raw.terrain,
+        terrain,
         network: raw.network,
         link,
     });
