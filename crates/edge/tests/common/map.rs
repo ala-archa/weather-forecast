@@ -11,7 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ala::clock::LabClock;
-use serde_json::Value;
+use ala::domain::Sha256Digest;
+use serde_json::{Value, json};
 
 use super::Edge;
 
@@ -209,4 +210,33 @@ pub fn schema(name: &str) -> Value {
     );
     let contract: Value = serde_json::from_slice(&fs::read(contract).unwrap()).unwrap();
     contract["components"]["schemas"][name].clone()
+}
+
+/// Lets everybody see the frames. The node itself does not work, so nobody asks the address.
+pub fn show_frames(map: &mut Map) {
+    map.edit("edge", "frames_enabled: false", "frames_enabled: true");
+    map.edit("edge", "frames_public: false", "frames_public: true");
+    let url = "camera_url: http://127.0.0.1:1/latest.json";
+    map.edit("edge", "camera_url: null", url);
+    map.restart();
+}
+
+pub fn frame(name: &str) -> Vec<u8> {
+    let frames = concat!(env!("CARGO_MANIFEST_DIR"), "/src/observe/camera/frames");
+    fs::read(format!("{frames}/{name}.jpg")).unwrap()
+}
+
+/// Leaves a frame as the node does.
+pub fn keep_frame(map: &Map, captured_at: &str, name: &str) {
+    let bytes = frame(name);
+    let sha256 = Sha256Digest::of(&bytes);
+    let dir = map.edge.root().join("camera");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{sha256}.jpg")), bytes).unwrap();
+    let kept = json!({
+        "name": "2026-01-01__06-00-00.jpg", "captured_at": captured_at, "received_at": captured_at,
+        "sha256": sha256.to_string(), "width": 64, "height": 48, "is_night": name == "night",
+        "repeats": 0,
+    });
+    fs::write(dir.join("frame.json"), kept.to_string()).unwrap();
 }

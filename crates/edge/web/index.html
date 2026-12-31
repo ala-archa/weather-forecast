@@ -9,6 +9,7 @@
 <script src="/assets/theme.js"></script>
 <script defer src="/assets/leaflet.js"></script>
 <script type="module" src="/assets/app.js"></script>
+<script type="module" src="/assets/camera.js"></script>
 <body>
 <div id="top">
   <header>
@@ -43,6 +44,11 @@
         <summary>Все величины часа</summary>
         <dl id="values" class="rows"></dl>
       </details>
+    </section>
+    <section id="camera" aria-label="Камера у хижины" hidden>
+      <h2>Камера у хижины</h2>
+      <a id="shot" target="_blank"><img id="picture" alt="Последний кадр камеры у хижины"></a>
+      <p id="taken" class="small"></p>
     </section>
     <section id="area" aria-label="Карта">
       <div id="layers">

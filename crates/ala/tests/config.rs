@@ -819,6 +819,13 @@ fn values_out_of_range() {
         ),
         (
             "edge",
+            "frames_public: false",
+            "frames_public: true",
+            "local.frames_public",
+            "needs frames_enabled",
+        ),
+        (
+            "edge",
             "poll_s: 120",
             "poll_s: 901",
             "local.poll_s",

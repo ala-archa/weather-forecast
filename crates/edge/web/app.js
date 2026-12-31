@@ -2,7 +2,7 @@
 
 import {
   CELLS, LAYERS, REASONS, SIDE, STATES, STATION, agoText, bannerOf, calendar, cellValue, colorOf, credits,
-  decode, describe, glance, hourLabel, hourStart, lastingTexts, local, moveOffset, number, passingNames, sourcesText, trust,
+  decode, describe, glance, hourLabel, hourStart, lastingTexts, local, mark, moveOffset, number, passingNames, since, sourcesText, trust,
 } from './data.js';
 import { createMap } from './map.js';
 import { createPlots, createStrip } from './plots.js';
@@ -55,10 +55,6 @@ export function reading() {
   const current = view && view.cell === cell && view.first === status.first_offset && view.status.seq === status.seq;
   return current ? { ...view, elapsed: since(view.start) } : null;
 }
-
-const mark = () => ({ wall: Date.now(), steady: performance.now() });
-/** The steady clock may stand while the device sleeps, the wall clock may be set back. */
-const since = ({ wall, steady }) => Math.max(Date.now() - wall, performance.now() - steady);
 
 async function get(path) {
   const answer = await fetch(API + path, { signal: AbortSignal.timeout(REQUEST_MS) });
@@ -247,7 +243,7 @@ function showStatus() {
     + `Опубликован ${published.day}, ${published.time}, возраст ${age} ч, впереди ${status.usable_hours} ч с ${from.day}, ${from.time}.`);
   put('sources', sourcesText(manifest, age));
   const aging = status.state === 'aging' ? ', начинает устаревать' : '';
-  put('fresh', agoText(Date.parse(status.now) + since(start) - generated) + aging);
+  put('fresh', `обновлён ${agoText(Date.parse(status.now) + since(start) - generated)}${aging}`);
   const stale = status.state === 'stale';
   el('warning').hidden = !stale;
   put('warning', stale ? `ПРОГНОЗ УСТАРЕЛ · ему ${age} ч, новых выпусков нет · погода могла измениться` : '');
@@ -358,7 +354,7 @@ function drawMap(layer, planes) {
   const inList = !MAIN.includes(layer.id);
   el('layer').value = inList ? layer.id : '';
   el('layer').classList.toggle('on', inList);
-  el('note').textContent = empty === CELLS ? 'Для этого часа слой не рассчитан.' : '';
+  el('note').textContent = empty === CELLS ? 'Для этого часа слой не рассчитан.' : layer.caution ?? '';
   const { offset, cell } = state;
   const time = layer.interval ? `${hourLabel(view.manifest.anchor, offset, true)}: ` : '';
   const [text] = layer.id === 'none' ? [''] : [cellText(layer, planes, cell)];

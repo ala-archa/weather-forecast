@@ -14,12 +14,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::runtime;
 
 use ala::config::{EdgeSettings, Loaded};
-use ala::domain::{Mode, Seq, StreamId};
+use ala::domain::{Mode, Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::geo::Cell;
 use ala::node::{READY, SharedClock, log};
 use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
@@ -28,7 +28,10 @@ use ala::wire::{
     PublicStatus, ReleaseState, Static,
 };
 
-use crate::http::{BINARY, JSON, Limits, Listener, Refusal, Tag, Tagged, blocking, changing_json};
+use crate::http::{
+    BINARY, JPEG, JSON, Limits, Listener, Refusal, Tag, Tagged, blocking, changing_json,
+};
+use crate::observe::camera::{CameraError, FrameDescription, LastFrame};
 use crate::page;
 use crate::series::{Cache, Series};
 
@@ -60,6 +63,7 @@ const OUTSIDE: Refusal = Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "outside
 const CLOCK_UNKNOWN: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "clock_unknown");
 const CLOCK_FAILED: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "clock_unavailable");
 const DAMAGED: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "release_damaged");
+const NO_FRAME: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "frame_damaged");
 const FOREIGN: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "release_foreign");
 
 pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
@@ -98,6 +102,8 @@ fn router(map: Arc<Map>) -> Router {
     Router::new()
         .merge(page::routes())
         .route("/map/v1/status", get(status))
+        .route("/map/v1/camera", get(camera))
+        .route("/map/v1/camera/{sha256}", get(frame))
         .route("/map/v1/releases/{seq}", get(manifest))
         .route("/map/v1/releases/{seq}/static", get(terrain))
         .route("/map/v1/releases/{seq}/layers/{hour}/{field}", get(layer))
@@ -111,6 +117,32 @@ async fn status(State(map): State<Arc<Map>>) -> Result<Response, Refusal> {
     let status = blocking(move || map.status()).await?;
     let body = serde_json::to_vec(&status).map_err(|_| Refusal::INTERNAL)?;
     Ok(changing_json(StatusCode::OK, body))
+}
+
+/// The camera of the hut. It has nothing to do with the forecast and is shown without one too.
+#[derive(Debug, Serialize)]
+struct CameraStatus {
+    /// Whether frames are shown here at all.
+    enabled: bool,
+    /// Absent while the clock cannot be trusted, then the age of a frame is unknown.
+    now: Option<UtcInstant>,
+    frame: Option<FrameDescription>,
+}
+
+async fn camera(State(map): State<Arc<Map>>) -> Result<Response, Refusal> {
+    let status = blocking(move || map.camera()).await?;
+    let body = serde_json::to_vec(&status).map_err(|_| Refusal::INTERNAL)?;
+    Ok(changing_json(StatusCode::OK, body))
+}
+
+async fn frame(
+    State(map): State<Arc<Map>>,
+    sha256: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Tagged, Refusal> {
+    let Path(sha256) = sha256.map_err(|_| BAD_REQUEST)?;
+    let sha256 = sha256.parse().map_err(|_| BAD_REQUEST)?;
+    blocking(move || map.frame(sha256, &headers)).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,7 +218,6 @@ async fn part(map: Arc<Map>, seq: u64, part: Part, headers: HeaderMap) -> Result
     blocking(move || map.part(seq, part, &headers)).await
 }
 
-/// Runs work with files outside of the threads that serve the network.
 /// Everything the answers are made of.
 #[derive(Debug)]
 struct Map {
@@ -194,10 +225,12 @@ struct Map {
     stream: StreamId,
     freshness: Freshness,
     releases: ReleaseReader,
+    /// Present when everybody may see it.
+    last_frame: Option<LastFrame>,
     clock: Arc<SharedClock>,
     /// The last logged problem, clients repeat their requests endlessly.
     problem: Mutex<Option<String>>,
-    /// Damaged parts of releases that are already in the log.
+    /// Damaged parts of releases and frames that are already in the log.
     noticed: Mutex<BTreeSet<String>>,
     cache: Mutex<Cache>,
     shown: Mutex<Shown>,
@@ -223,6 +256,7 @@ impl Map {
                 clock_error_s: clock.clock_error_s,
             },
             releases: ReleaseReader::new(&config.node.root),
+            last_frame: LastFrame::open(config),
             clock: SharedClock::open(config)?,
             problem: Mutex::new(None),
             noticed: Mutex::new(BTreeSet::new()),
@@ -239,6 +273,39 @@ impl Map {
         let status = PublicStatus::new(stream, manifest, moment, &self.freshness);
         self.report(None);
         Ok(status)
+    }
+
+    fn camera(&self) -> Result<CameraStatus, Refusal> {
+        let now = self.clock.trusted();
+        let frame = match (&self.last_frame, now) {
+            (Some(last), Some(now)) => last.describe(now).map_err(|error| self.no_frame(&error))?,
+            _ => None,
+        };
+        Ok(CameraStatus {
+            enabled: self.last_frame.is_some(),
+            now,
+            frame,
+        })
+    }
+
+    fn frame(&self, sha256: Sha256Digest, headers: &HeaderMap) -> Result<Tagged, Refusal> {
+        let last = self.last_frame.as_ref().ok_or(Refusal::NOT_FOUND)?;
+        let now = self.clock.trusted().ok_or(CLOCK_UNKNOWN)?;
+        let picture = last
+            .picture(sha256, now)
+            .map_err(|error| self.no_frame(&error))?
+            .ok_or(Refusal::NOT_FOUND)?;
+        let tag = Tag::whole(sha256);
+        Ok(Tagged {
+            body: (!tag.is_known(headers)).then_some(picture),
+            content_type: JPEG,
+            tag,
+        })
+    }
+
+    fn no_frame(&self, error: &CameraError) -> Refusal {
+        self.notice(format!("camera: {error}"));
+        NO_FRAME
     }
 
     /// The release to show, if the active one belongs to this node. A new one is prepared for
@@ -499,16 +566,20 @@ impl Map {
         if matches!(error, ReleaseError::Gone(_)) {
             return GONE;
         }
+        self.notice(error.to_string());
+        DAMAGED
+    }
+
+    /// Logs a damage once, however often it is asked for.
+    fn notice(&self, message: String) {
         let mut noticed = self.noticed.lock().unwrap_or_else(PoisonError::into_inner);
         if noticed.len() >= MAX_NOTICED {
             noticed.clear();
         }
-        let message = error.to_string();
         if !noticed.contains(&message) {
             log("map", &message);
             noticed.insert(message);
         }
-        DAMAGED
     }
 
     fn moment(&self) -> Result<Moment, Refusal> {

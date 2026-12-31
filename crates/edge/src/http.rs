@@ -169,6 +169,7 @@ impl IntoResponse for Refusal {
 }
 
 pub const JSON: &str = "application/json";
+pub const JPEG: &str = "image/jpeg";
 pub const BINARY: &str = "application/octet-stream";
 
 /// JSON that must not be kept by the client.

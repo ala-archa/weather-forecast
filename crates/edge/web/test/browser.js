@@ -39,8 +39,10 @@ await inChrome(async ({
   const start = seen.requests.map((url) => url.replace(origin, ''));
   const tab = ['/assets/departures.css', '/assets/departures.js', '/assets/summary.js'];
   assert.deepEqual(start.filter((url) => !url.startsWith('data:') && !tab.includes(url)).sort(),
-    ['/', ...['JetBrainsMono-Bold.woff2', 'JetBrainsMono-Regular.woff2', 'app.js', 'data.js', 'leaflet.css', 'leaflet.js', 'map.js',
-      'plots.js', 'style.css', 'table.js', 'theme.js'].map((name) => `/assets/${name}`), '/map/v1/status']);
+    ['/', ...['JetBrainsMono-Bold.woff2', 'JetBrainsMono-Regular.woff2', 'app.js', 'camera.js', 'data.js', 'leaflet.css', 'leaflet.js', 'map.js',
+      'plots.js', 'style.css', 'table.js', 'theme.js'].map((name) => `/assets/${name}`), '/map/v1/camera', '/map/v1/status']);
+  // Nobody has allowed to show the frames here.
+  assert.ok(await run('document.getElementById("camera").hidden'));
   await fits();
   await picture('empty');
 
@@ -226,6 +228,7 @@ await inChrome(async ({
       else assert.ok(hatch.some((stripe) => stripe.join() === drawn[i].join()), `${layer.id}, corner ${i}`);
     });
     assert.ok((await text('legend')).length > 0, layer.id);
+    assert.equal((await text('note')).includes('Форма рельефа не учтена'), ['wind', 'gust', 'p_gust'].includes(layer.id), layer.id);
     await fits();
     if (['wind', 'snowline', 'phase'].includes(layer.id)) await picture(`phone-${layer.id}`);
   }

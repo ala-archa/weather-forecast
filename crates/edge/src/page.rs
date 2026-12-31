@@ -9,7 +9,7 @@ use axum::routing::get;
 
 use ala::domain::Sha256Digest;
 
-use crate::http::{Refusal, Tag, Tagged};
+use crate::http::{JPEG, Refusal, Tag, Tagged};
 
 /// Even a mistake in the page cannot load anything from another address.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
@@ -19,7 +19,6 @@ const CSS: &str = "text/css; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
 const JSON: &str = "application/json";
-const JPEG: &str = "image/jpeg";
 const FONT: &str = "font/woff2";
 
 const INDEX: &str = include_str!("../web/index.html");
@@ -53,6 +52,7 @@ fn index() -> String {
 async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Result<impl IntoResponse, Refusal> {
     let (content_type, body): (_, &[u8]) = match name.as_str() {
         "app.js" => (SCRIPT, include_bytes!("../web/app.js")),
+        "camera.js" => (SCRIPT, include_bytes!("../web/camera.js")),
         "data.js" => (SCRIPT, include_bytes!("../web/data.js")),
         "map.js" => (SCRIPT, include_bytes!("../web/map.js")),
         "plots.js" => (SCRIPT, include_bytes!("../web/plots.js")),

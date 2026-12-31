@@ -48,6 +48,93 @@
         }
       }
     },
+    "/camera": {
+      "get": {
+        "summary": "Последний кадр камеры у хижины, если показ разрешён настройкой frames_public. С прогнозом не связан.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/camera/{sha256}": {
+      "get": {
+        "summary": "Сам кадр, JPEG. Доступен, пока он последний и не старше ttl_s.",
+        "parameters": [
+          {
+            "name": "sha256",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Код HTTP и машинная причина. Поведение в 03-delivery.md.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_.-]{1,80}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/releases/{seq}": {
       "get": {
         "summary": "Манифест с геометрией и моментом начала.",
@@ -752,6 +839,80 @@
             "type": "string",
             "format": "date-time",
             "pattern": "Z$"
+          }
+        }
+      },
+      "CameraStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "now",
+          "frame"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "now": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "frame": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "captured_at",
+                  "sha256",
+                  "width",
+                  "height",
+                  "is_night",
+                  "ttl_s"
+                ],
+                "properties": {
+                  "captured_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "Z$"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "is_night": {
+                    "type": "boolean"
+                  },
+                  "ttl_s": {
+                    "type": "integer",
+                    "minimum": 3600,
+                    "maximum": 21600
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }

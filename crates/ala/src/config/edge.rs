@@ -51,6 +51,8 @@ pub struct EdgeLocal {
     pub poll_s: u32,
     pub journal_days: u32,
     pub frames_enabled: bool,
+    /// Whether the map shows the last frame to everybody who can open it.
+    pub frames_public: bool,
     /// Description of the last frame on the server that already takes them, not the camera.
     pub camera_url: Option<LocalUrl>,
     pub analyzer_url: Option<LocalUrl>,
@@ -106,6 +108,8 @@ struct RawLocal {
     poll_s: u32,
     journal_days: u32,
     frames_enabled: bool,
+    #[serde(default)]
+    frames_public: bool,
     camera_url: Option<String>,
     analyzer_url: Option<String>,
     frame_ttl_h: u32,
@@ -212,6 +216,11 @@ fn check_local(check: &mut Check<'_>, raw: &RawLocal) -> Option<EdgeLocal> {
         "local.camera_url",
         "is required when frames_enabled is true",
     );
+    check.ensure(
+        raw.frames_enabled || !raw.frames_public,
+        "local.frames_public",
+        "needs frames_enabled",
+    );
     if raw.frames_enabled {
         plain(check, "local.camera_url", &camera_url);
     }
@@ -225,6 +234,7 @@ fn check_local(check: &mut Check<'_>, raw: &RawLocal) -> Option<EdgeLocal> {
         poll_s: raw.poll_s,
         journal_days: raw.journal_days,
         frames_enabled: raw.frames_enabled,
+        frames_public: raw.frames_public,
         camera_url,
         analyzer_url,
         frame_ttl_h: raw.frame_ttl_h,

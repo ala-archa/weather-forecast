@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { CHARTS, rangeOf, runsOf } from '../plots.js';
 import {
   CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cellColor, cellValue, colorOf, credits, decode, describe,
-  flagNames, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, sourcesText, trust, valueAt,
+  flagNames, frameOf, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, sourcesText, trust, valueAt,
   waterText, windText,
 } from '../data.js';
 
@@ -138,6 +138,11 @@ test('a value of the map is that of its cell', () => {
   assert.equal(cellValue(layer('phase'), { phase: [3] }, 0), null);
 });
 
+test('layers of the wind tell that the shape of the ground is left out', () => {
+  const told = LAYERS.filter(({ caution }) => caution?.includes('Форма рельефа не учтена')).map(({ id }) => id);
+  assert.deepEqual(told, ['wind', 'gust', 'p_gust']);
+});
+
 test('nights are those of Ala-Archa', () => {
   // In Bishkek the sun is up from about 8:32 to 17:39 on 1 January and from 5:25 to 20:43 on 21 June.
   for (const [moment, up] of [['01-01T02:15', false], ['01-01T02:50', true], ['01-01T11:20', true], ['01-01T11:55', false],
@@ -148,5 +153,18 @@ test('nights are those of Ala-Archa', () => {
 
 test('age is told in minutes, then in hours', () => {
   assert.deepEqual([-5, 59 * 60_000, 3_600_000, 90 * 60_000].map(agoText),
-    ['обновлён 0 мин назад', 'обновлён 59 мин назад', 'обновлён 1 ч назад', 'обновлён 1 ч назад']);
+    ['0 мин назад', '59 мин назад', '1 ч назад', '1 ч назад']);
+});
+
+test('a frame of the camera grows old without new answers', () => {
+  const frame = { captured_at: '2027-01-01T00:00:00Z', ttl_s: 6 * 3600 };
+  const told = (minutes, more) => frameOf({ enabled: true, now: '2027-01-01T00:05:00Z', frame, ...more }, minutes * 60_000);
+  assert.deepEqual(told(0), { frame, text: told(0).text, late: false });
+  assert.match(told(0).text, /^Снято 1 янв\.?, 06:00, 5 мин назад$/);
+  assert.equal(told(15).late, false);
+  assert.match(told(16).text, /^Камера не обновляется\. Снято 1 янв\.?, 06:00, 21 мин назад$/);
+  assert.deepEqual(told(355).frame, frame);
+  const none = { frame: null, text: 'Свежего кадра нет.', late: true };
+  for (const nothing of [told(356), told(0, { frame: null }), told(0, { now: null })]) assert.deepEqual(nothing, none);
+  assert.equal(told(0, { enabled: false }), null);
 });

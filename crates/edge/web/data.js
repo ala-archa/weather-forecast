@@ -42,6 +42,8 @@ const scale = (id, name, unit, min, max, fields = [id], more = {}) =>
   ({ id, name, unit, min, max, fields, colors: BLUE, ...more });
 const cold = { colors: AROUND_ZERO, step: 2 };
 const interval = { interval: true };
+/** Models see the height of a place, not the shape of the ground around it. */
+const flat = { caution: 'Форма рельефа не учтена: на гребнях и перевалах может дуть сильнее.' };
 
 /**
  * Everything that can be chosen. Scales are constant, so hours can be compared.
@@ -52,9 +54,9 @@ export const LAYERS = [
   scale('t_p10', 'Температура, холодный вариант (10 %)', '°C', -36, 18, ['t_p10'], cold),
   scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -36, 18, ['t_p90'], cold),
   scale('chill', 'Ветроохлаждение', '°C', -36, 18, ['chill'], cold),
-  scale('wind', 'Ветер', 'м/с', 0, 24, ['u10', 'v10'], { colors: CALM_TO_STORM, step: 2 }),
-  scale('gust', 'Порывы', 'м/с', 0, 36, ['gust'], { ...interval, colors: CALM_TO_STORM, step: 3 }),
-  scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], interval),
+  scale('wind', 'Ветер', 'м/с', 0, 24, ['u10', 'v10'], { ...flat, colors: CALM_TO_STORM, step: 2 }),
+  scale('gust', 'Порывы', 'м/с', 0, 36, ['gust'], { ...interval, ...flat, colors: CALM_TO_STORM, step: 3 }),
+  scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...flat }),
   scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], { ...interval, colors: WATER }),
   scale('p_wet', 'Вероятность осадков', '%', 0, 100, ['p_wet'], interval),
   scale('phase', 'Фаза осадков', '', 0, 0, ['phase'], {
@@ -346,12 +348,29 @@ export function sourcesText(manifest, age) {
   return `Источники: ${names}. Самый старый расчёт моделей начат ${day}, ${time}, ${old} ч назад.`;
 }
 
-/** How long ago the release was made. */
+/** The camera gives a frame every five minutes. */
+const LATE_FRAME_MS = 20 * 60_000;
+
+/** How long ago something was. */
 export function agoText(ms) {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes < 60) return `обновлён ${minutes} мин назад`;
-  return `обновлён ${Math.floor(minutes / 60)} ч назад`;
+  return minutes < 60 ? `${minutes} мин назад` : `${Math.floor(minutes / 60)} ч назад`;
 }
+
+/** What to show of the camera so long after the node has answered, null when it is not shown here. */
+export function frameOf({ enabled, now, frame }, elapsed) {
+  if (!enabled) return null;
+  const age = frame && now ? Date.parse(now) + elapsed - Date.parse(frame.captured_at) : Infinity;
+  if (age > (frame?.ttl_s ?? 0) * 1000) return { frame: null, text: 'Свежего кадра нет.', late: true };
+  const { day, time } = local(Date.parse(frame.captured_at));
+  const late = age > LATE_FRAME_MS;
+  const text = `${late ? 'Камера не обновляется. ' : ''}Снято ${day}, ${time}, ${agoText(age)}`;
+  return { frame, text, late };
+}
+
+export const mark = () => ({ wall: Date.now(), steady: performance.now() });
+/** The steady clock may stand while the device sleeps, the wall clock may be set back. */
+export const since = ({ wall, steady }) => Math.max(Date.now() - wall, performance.now() - steady);
 
 const OSM = 'Карта: © участники OpenStreetMap, лицензия ODbL 1.0, данные на 31 декабря 2026 года. '
   + 'Рельеф карты: Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018.';

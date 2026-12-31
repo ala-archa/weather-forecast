@@ -41,6 +41,11 @@ def judge(result):
     failed = re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M)
     # The same of unittest in Python. Its ERROR may only mean that nothing could be run.
     failed += re.findall(r"^FAIL: (test_\w+) \(", text, re.M)
+    # Node names a test and why it has failed, in one of two forms by its version. A file
+    # that cannot be run has no assertion.
+    failed += re.findall(r"^✖ (.+) \([\d.]+ms\)\n\s+AssertionError", text, re.M)
+    failed += re.findall(
+        r"^not ok \d+ - (.+)\n(?:(?!\s*\.\.\.$).*\n)*?\s+code: 'ERR_ASSERTION'", text, re.M)
     if failed:
         return True, ", ".join(sorted({name.split("::")[-1] for name in failed}))
     if code is None:

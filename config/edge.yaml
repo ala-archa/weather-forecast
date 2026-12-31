@@ -21,6 +21,7 @@ local:
   poll_s: 120
   journal_days: 30
   frames_enabled: false
+  frames_public: false
   camera_url: null
   analyzer_url: null
   frame_ttl_h: 6

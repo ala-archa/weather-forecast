@@ -10,16 +10,17 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use ala::domain::Sha256Digest;
-use common::map::Map;
+use common::map::{Map, keep_frame, show_frames};
 use common::{fixtures, renumbered};
 
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/web");
 const CSS: &str = "text/css; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 /// Written here, name and kind.
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 8] = [
     ("style.css", CSS),
     ("app.js", SCRIPT),
+    ("camera.js", SCRIPT),
     ("data.js", SCRIPT),
     ("map.js", SCRIPT),
     ("plots.js", SCRIPT),
@@ -196,19 +197,26 @@ fn every_field_of_the_contract_can_be_chosen() {
 #[test]
 #[ignore = "needs Node and Chrome"]
 fn page_works_in_a_browser() {
-    in_chrome("browser");
+    in_chrome("browser", |_| {});
 }
 
 #[cfg(feature = "departures")]
 #[test]
 #[ignore = "needs Node and Chrome"]
 fn departures_work_in_a_browser() {
-    in_chrome("departures");
+    in_chrome("departures", |_| {});
 }
 
-fn in_chrome(script: &str) {
+#[test]
+#[ignore = "needs Node and Chrome"]
+fn camera_works_in_a_browser() {
+    in_chrome("camera", show_frames);
+}
+
+fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
     let chrome = std::env::var("CHROME").expect("CHROME is the path of the browser");
-    let map = Map::start(&format!("page-{script}"));
+    let mut map = Map::start(&format!("page-{script}"));
+    prepare(&mut map);
     let out = map.edge.dir.join("browser");
     fs::create_dir(&out).unwrap();
     let mut browser = Command::new("node")
@@ -239,6 +247,9 @@ fn in_chrome(script: &str) {
             }
             "clock back" => map.set_clock_back(7200),
             "clock forward" => map.set_clock_back(-7200),
+            "frame" => keep_frame(&map, "2026-01-01T00:00:00Z", "day"),
+            "frame of the night" => keep_frame(&map, "2026-01-01T00:30:00Z", "night"),
+            "advance half" => map.advance(1800),
             "advance 1" => map.advance(3600),
             "advance 3" => map.advance(3 * 3600),
             "expire" => map.advance(78 * 3600),

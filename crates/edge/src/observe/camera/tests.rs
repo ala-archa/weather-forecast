@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -74,8 +73,10 @@ fn camera(name: &str, url: &str) -> Camera {
         fetcher: Fetcher::new(Duration::from_millis(500)).unwrap(),
         dir,
         reserve: 0,
-        clock_error_s: 120,
-        ttl_s: 6 * 3600,
+        term: Term {
+            clock_error_s: 120,
+            ttl_s: 6 * 3600,
+        },
         last: None,
         problem: None,
         is_current: false,

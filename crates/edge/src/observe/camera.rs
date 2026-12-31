@@ -2,14 +2,14 @@
 //!
 //! The frames are taken by another program of the hut, whose server describes the last
 //! one: the camera itself does not stand one more client. Nothing here is sent to the
-//! valley, shown on the map or used in a forecast.
+//! valley or used in a forecast. The map shows the frame only when the settings allow it.
 
 mod jpeg;
 
 use std::error::Error;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -37,7 +37,7 @@ const KEPT: &str = "frame.json";
 
 /// No message names the address or repeats what the server has sent.
 #[derive(Debug, Error)]
-enum CameraError {
+pub enum CameraError {
     #[error(transparent)]
     Fetch(#[from] FetchError),
     #[error("the description of the frame cannot be understood")]
@@ -91,6 +91,112 @@ impl Kept {
     fn file(&self) -> String {
         format!("{}.jpg", self.sha256)
     }
+
+    fn read(dir: &Path) -> Result<Option<Self>, CameraError> {
+        let text = match read_bounded(&dir.join(KEPT), DESCRIPTION_MAX_BYTES as u64) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            text => text?,
+        };
+        let kept = serde_json::from_slice(&text).map_err(|_| CameraError::Damaged)?;
+        Ok(Some(kept))
+    }
+
+    fn picture(&self, dir: &Path) -> Result<Vec<u8>, CameraError> {
+        let bytes = read_bounded(&dir.join(self.file()), FRAME_MAX_BYTES as u64)?;
+        if Sha256Digest::of(&bytes) != self.sha256 {
+            return Err(CameraError::Damaged);
+        }
+        Ok(bytes)
+    }
+}
+
+/// For how long a frame counts.
+#[derive(Debug, Clone, Copy)]
+struct Term {
+    clock_error_s: u32,
+    ttl_s: u32,
+}
+
+impl Term {
+    fn new(config: &Loaded<EdgeSettings>) -> Self {
+        Self {
+            clock_error_s: config.project.clock.clock_error_s,
+            ttl_s: config.node.local.frame_ttl_h * 3600,
+        }
+    }
+
+    fn is_current(self, captured_at: UtcInstant, now: UtcInstant) -> bool {
+        self.is_fresh(captured_at, now) && !self.is_future(captured_at, now)
+    }
+
+    fn is_fresh(self, captured_at: UtcInstant, now: UtcInstant) -> bool {
+        now.nanos_since(captured_at) <= nanos(self.ttl_s)
+    }
+
+    fn is_future(self, captured_at: UtcInstant, now: UtcInstant) -> bool {
+        captured_at.nanos_since(now) > nanos(self.clock_error_s)
+    }
+}
+
+/// The last frame for the map, another process that only reads.
+#[derive(Debug)]
+pub struct LastFrame {
+    dir: PathBuf,
+    term: Term,
+}
+
+/// What the map tells about the frame.
+#[derive(Debug, Serialize)]
+pub struct FrameDescription {
+    captured_at: UtcInstant,
+    sha256: Sha256Digest,
+    width: u16,
+    height: u16,
+    is_night: bool,
+    ttl_s: u32,
+}
+
+impl LastFrame {
+    /// Absent unless the settings allow to show it.
+    pub fn open(config: &Loaded<EdgeSettings>) -> Option<Self> {
+        config.node.local.frames_public.then(|| Self {
+            dir: config.node.root.join(DIRECTORY),
+            term: Term::new(config),
+        })
+    }
+
+    /// Absent when there is none or it does not count any more.
+    pub fn describe(&self, now: UtcInstant) -> Result<Option<FrameDescription>, CameraError> {
+        Ok(self.current(now)?.map(|kept| FrameDescription {
+            captured_at: kept.captured_at,
+            sha256: kept.sha256,
+            width: kept.width,
+            height: kept.height,
+            is_night: kept.is_night,
+            ttl_s: self.term.ttl_s,
+        }))
+    }
+
+    /// Absent as well when another frame has taken its place.
+    pub fn picture(
+        &self,
+        sha256: Sha256Digest,
+        now: UtcInstant,
+    ) -> Result<Option<Vec<u8>>, CameraError> {
+        let Some(kept) = self.current(now)?.filter(|kept| kept.sha256 == sha256) else {
+            return Ok(None);
+        };
+        match kept.picture(&self.dir) {
+            // Replaced between the two readings.
+            Err(CameraError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            picture => picture.map(Some),
+        }
+    }
+
+    fn current(&self, now: UtcInstant) -> Result<Option<Kept>, CameraError> {
+        let kept = Kept::read(&self.dir)?;
+        Ok(kept.filter(|kept| self.term.is_current(kept.captured_at, now)))
+    }
 }
 
 /// Starts a thread of its own when the camera is switched on, so that no trouble with it
@@ -106,8 +212,7 @@ pub fn start(config: &Loaded<EdgeSettings>, clock: Arc<SharedClock>) -> Result<(
         fetcher: Fetcher::new(TIMEOUT)?,
         dir: config.node.root.join(DIRECTORY),
         reserve: u64::from(config.node.map.min_free_mib) << 20,
-        clock_error_s: config.project.clock.clock_error_s,
-        ttl_s: local.frame_ttl_h * 3600,
+        term: Term::new(config),
         last: None,
         problem: None,
         is_current: false,
@@ -130,8 +235,7 @@ struct Camera {
     dir: PathBuf,
     /// Space that must stay free.
     reserve: u64,
-    clock_error_s: u32,
-    ttl_s: u32,
+    term: Term,
     last: Option<Kept>,
     /// The last reported problem, it is not repeated in the log.
     problem: Option<String>,
@@ -149,15 +253,10 @@ impl Camera {
     }
 
     fn kept(&self) -> Result<Option<Kept>, CameraError> {
-        let text = match read_bounded(&self.dir.join(KEPT), DESCRIPTION_MAX_BYTES as u64) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            text => text?,
+        let Some(kept) = Kept::read(&self.dir)? else {
+            return Ok(None);
         };
-        let kept: Kept = serde_json::from_slice(&text).map_err(|_| CameraError::Damaged)?;
-        let bytes = read_bounded(&self.dir.join(kept.file()), FRAME_MAX_BYTES as u64)?;
-        if Sha256Digest::of(&bytes) != kept.sha256 {
-            return Err(CameraError::Damaged);
-        }
+        kept.picture(&self.dir)?;
         Ok(Some(kept))
     }
 
@@ -181,7 +280,7 @@ impl Camera {
         let is_current = self
             .last
             .as_ref()
-            .is_some_and(|last| self.is_current(last, now));
+            .is_some_and(|last| self.term.is_current(last.captured_at, now));
         if is_current != self.is_current {
             let state = if is_current {
                 "is current"
@@ -196,12 +295,12 @@ impl Camera {
     fn take(&mut self, clock: impl Fn() -> Option<UtcInstant>) -> Result<(), CameraError> {
         let now = clock().ok_or(CameraError::Clock)?;
         let (name, captured_at) = self.describe()?;
-        if self.is_future(captured_at, now) {
+        if self.term.is_future(captured_at, now) {
             return Err(CameraError::Future);
         }
         // A frame that was kept by a wrong clock must not stop those after it.
         let last = self.last.clone();
-        let last = last.filter(|last| !self.is_future(last.captured_at, now));
+        let last = last.filter(|last| !self.term.is_future(last.captured_at, now));
         if let Some(last) = last.as_ref() {
             // The server never changes a frame under the same name.
             if last.name == name {
@@ -211,7 +310,7 @@ impl Camera {
                 return Err(CameraError::Backwards);
             }
         }
-        if !self.is_fresh(captured_at, now) {
+        if !self.term.is_fresh(captured_at, now) {
             return Err(CameraError::Old);
         }
         let address = self.url.expose().join(&format!("frame/{name}"));
@@ -297,18 +396,6 @@ impl Camera {
             }
         }
         Ok(())
-    }
-
-    fn is_current(&self, kept: &Kept, now: UtcInstant) -> bool {
-        self.is_fresh(kept.captured_at, now) && !self.is_future(kept.captured_at, now)
-    }
-
-    fn is_fresh(&self, captured_at: UtcInstant, now: UtcInstant) -> bool {
-        now.nanos_since(captured_at) <= nanos(self.ttl_s)
-    }
-
-    fn is_future(&self, captured_at: UtcInstant, now: UtcInstant) -> bool {
-        captured_at.nanos_since(now) > nanos(self.clock_error_s)
     }
 }
 
