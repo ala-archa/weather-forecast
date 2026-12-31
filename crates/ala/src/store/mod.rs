@@ -22,7 +22,7 @@ mod traffic;
 pub use self::archive::{Accepted, Archive, ArchiveError, Cursor, Received};
 pub use self::catalog::{Available, Catalog, CatalogError};
 pub use self::events::{Event, EventError, EventLog, Registered};
-pub use self::files::{free_bytes, read_bounded, write_atomic};
+pub use self::files::{free_bytes, read_bounded, write_atomic, write_new};
 pub use self::forecasts::{
     ForecastError, ForecastKey, ForecastLog, Frozen, FrozenHour, IN_TIME_S, is_in_time,
 };

@@ -46,7 +46,6 @@ fn rows(first: &str, count: i64) -> Vec<RainRow> {
 
 struct Case {
     trial: RainTrial,
-    train: Vec<RainRow>,
     test: Vec<RainRow>,
     now: UtcInstant,
 }
@@ -66,20 +65,20 @@ impl Case {
                 truth_delay_h: 6,
                 registered_at: at("2026-06-10T00:00:00Z").into(),
                 train_sha256: rows_digest(&train).unwrap(),
+                train_rows: train,
             },
-            train,
             test,
             now: at("2026-07-25T00:00:00Z").into(),
         }
     }
 
     fn run(&self) -> Result<RainTrialResult, RainTrialError> {
-        self.trial.run(&self.train, &self.test, self.now)
+        self.trial.run(&self.test, self.now)
     }
 
     /// With the rows of the training registered as they are now.
     fn run_registered(&mut self) -> Result<RainTrialResult, RainTrialError> {
-        self.trial.train_sha256 = rows_digest(&self.train).unwrap();
+        self.trial.train_sha256 = rows_digest(&self.trial.train_rows).unwrap();
         self.run()
     }
 }
@@ -165,18 +164,18 @@ fn j21_trial_is_registered_before_its_test_and_ends_after_it() {
 #[test]
 fn j21_trial_that_cannot_end_well_is_not_registered() {
     let mut case = Case::new();
-    assert!(case.trial.check(&case.train).is_ok());
+    assert!(case.trial.check().is_ok());
     for name in ["", "rain 1", "дождь", &"x".repeat(65)] {
         case.trial.id = name.to_owned();
-        assert_eq!(case.trial.check(&case.train), Err(RainTrialError::Name));
+        assert_eq!(case.trial.check(), Err(RainTrialError::Name));
     }
     let mut case = Case::new();
-    for row in &mut case.train {
+    for row in &mut case.trial.train_rows {
         row.is_marked = true;
     }
-    case.trial.train_sha256 = rows_digest(&case.train).unwrap();
+    case.trial.train_sha256 = rows_digest(&case.trial.train_rows).unwrap();
     let one = RainTrialError::Training(RainTrainingError::OneOutcome);
-    assert_eq!(case.trial.check(&case.train), Err(one));
+    assert_eq!(case.trial.check(), Err(one));
 }
 
 #[test]
@@ -184,7 +183,7 @@ fn j21_rows_that_do_not_belong_to_the_trial_are_refused() {
     let start = at("2026-04-15T00:00:00Z");
     let spoil = |change: fn(&mut RainRow)| {
         let mut case = Case::new();
-        change(&mut case.train[10]);
+        change(&mut case.trial.train_rows[10]);
         case.run_registered().unwrap_err()
     };
     let other = RainTrialError::OtherOuting(start);
@@ -202,15 +201,15 @@ fn j21_rows_that_do_not_belong_to_the_trial_are_refused() {
     );
 
     let mut case = Case::new();
-    case.train.swap(3, 4);
+    case.trial.train_rows.swap(3, 4);
     assert_eq!(case.run_registered(), Err(RainTrialError::Order));
     let mut case = Case::new();
-    case.train.push(case.test[0].clone());
+    case.trial.train_rows.push(case.test[0].clone());
     let outside = RainTrialError::OutsidePeriod(case.test[0].start);
     assert_eq!(case.run_registered(), Err(outside));
     // Rows that have changed since the registration, even to better ones.
     let mut case = Case::new();
-    case.train[0].is_marked = true;
+    case.trial.train_rows[0].is_marked = true;
     assert_eq!(case.run(), Err(RainTrialError::OtherRows));
     let mut case = Case::new();
     case.trial.algorithm = "logistic-l2-2".to_owned();
@@ -220,16 +219,84 @@ fn j21_rows_that_do_not_belong_to_the_trial_are_refused() {
 #[test]
 fn j21_absent_dates_are_counted_and_an_empty_test_is_no_result() {
     let mut case = Case::new();
-    case.train.remove(20);
+    case.trial.train_rows.remove(20);
     case.test.truncate(25);
     let found = case.run_registered().unwrap();
     assert_eq!(found.absent, [1, 5]);
     case.test.clear();
     assert_eq!(case.run(), Err(RainTrialError::NoTest));
-    for row in &mut case.train {
+    for row in &mut case.trial.train_rows {
         row.is_marked = false;
     }
     case.test = Case::new().test;
     let one = RainTrialError::Training(RainTrainingError::OneOutcome);
     assert_eq!(case.run_registered(), Err(one));
+}
+
+#[test]
+fn j21_trial_with_little_data_says_so() {
+    // Every second day has the mark, beginning and ending with a dry one.
+    let shortages = |first: &str, days: i64, change: fn(&mut Vec<RainRow>)| {
+        let mut case = Case::new();
+        let mut test = rows(first, days);
+        for (number, row) in test.iter_mut().enumerate() {
+            row.is_marked = number % 2 == 1;
+        }
+        case.trial.test = [test[0].start, test[test.len() - 1].start];
+        change(&mut test);
+        case.test = test;
+        case.now = at("2027-01-01T00:00:00Z").into();
+        let found = case.run().unwrap();
+        assert_eq!(found.has_enough_data, found.shortages.is_empty());
+        found.shortages
+    };
+    assert!(shortages("2026-06-20T00:00:00Z", 61, |_| ()).is_empty());
+    let few = ["main", "summer"].map(|part| format!("{part}: 29 complete episodes of 30"));
+    assert_eq!(shortages("2026-06-20T00:00:00Z", 59, |_| ()), few);
+    // A dry day that has no row is not known to be dry, so two spells have no end.
+    let gap = shortages("2026-06-20T00:00:00Z", 61, |rows| drop(rows.remove(30)));
+    let few = ["main", "summer"].map(|part| format!("{part}: 28 complete episodes of 30"));
+    assert_eq!(gap, few);
+    // Days in a row are one weather: 60 of them with the mark are one day and one episode.
+    let long = shortages("2026-06-20T00:00:00Z", 62, |rows| {
+        for row in &mut rows[1..61] {
+            row.is_marked = true;
+        }
+        rows[61].is_marked = false;
+    });
+    let few = ["main", "summer"].map(|part| {
+        ["3 independent days", "1 complete episodes"].map(|one| format!("{part}: {one} of 30"))
+    });
+    assert_eq!(long, few.concat());
+    // Enough as a whole, but not in the autumn. 1 September has the mark, and the dry day
+    // before it belongs to the summer.
+    let autumn = shortages("2026-06-20T00:00:00Z", 81, |_| ());
+    assert_eq!(
+        autumn,
+        [
+            "autumn: 8 independent days of 30",
+            "autumn: 3 complete episodes of 30"
+        ]
+    );
+}
+
+#[test]
+fn j21_log_that_was_cleaned_or_has_changed_is_told_of() {
+    let trial = Case::new().trial;
+    let mut log = trial.train_rows.clone();
+    assert_eq!(trial.against_log(&log).same, 60);
+    // The first ten were cleaned away, one is another now, and one was not there before.
+    log.drain(..10);
+    log[0].water += 0.5;
+    let new = rows("2026-06-04T00:00:00Z", 1);
+    log.extend(new.clone());
+    let found = trial.against_log(&log);
+    assert_eq!((found.same, found.gone.len()), (49, 10));
+    assert_eq!(found.gone[9], at("2026-04-14T00:00:00Z"));
+    assert_eq!(found.changed, [at("2026-04-15T00:00:00Z"), new[0].start]);
+
+    // The digest is that of the rows after a way through the file.
+    let text = serde_json::to_vec_pretty(&trial).unwrap();
+    let read: RainTrial = serde_json::from_slice(&text).unwrap();
+    assert!(read == trial && read.check().is_ok());
 }

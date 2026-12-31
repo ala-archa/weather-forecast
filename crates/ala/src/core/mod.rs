@@ -60,8 +60,8 @@ pub use self::column::{
 };
 pub use self::comparison::{
     Bin, Brier, Conclusion, DayCase, DayCases, DayPair, Episode, EpisodeMisses, EpisodeScore,
-    HitChange, MAIN_CUT, Shortage, Signals, Trial, Verdict, Violation, bins, day_pairs, episodes,
-    found_at_quota, judge,
+    HitChange, MAIN_CUT, Shortage, Signals, Trial, Verdict, Violation, bins, data_shortages,
+    day_pairs, episodes, found_at_quota, judge,
 };
 pub use self::delay::{Onset, either_independent, is_second_better};
 pub use self::drift::{Drift, DriftWay, PastError, drifts};

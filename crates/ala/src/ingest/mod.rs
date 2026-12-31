@@ -57,7 +57,7 @@ pub use self::rain_fits::{
     ChosenFit, Entry as FitEntry, FitKey, FitSet, FitSetError, NoFit, RunChoice, WaterUnit,
 };
 pub use self::rain_trial::{
-    ALGORITHM, CONTROL, RainRow, RainTrial, RainTrialError, RainTrialResult, rows_digest,
+    ALGORITHM, CONTROL, LogCheck, RainRow, RainTrial, RainTrialError, RainTrialResult, rows_digest,
 };
 pub use self::thermometer::{AIFS, SourceRuns, Thermometer, read_source, thermometers};
 pub use self::truth::{

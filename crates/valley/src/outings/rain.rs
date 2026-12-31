@@ -1,13 +1,12 @@
 //! Trains the calibration for the mark of rain on the kept evenings and tries it on later
 //! ones. Only by hand: the server neither trains nor takes a new calibration itself.
 //!
-//! `register` writes the trial down before its test begins, `run` finds the same rows again
-//! and refuses anything that has changed.
+//! `register` writes the trial down with its rows before its test begins, `run` trains on
+//! these rows and tells whether the log still has the same ones.
 
 use std::error::Error;
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,7 +18,7 @@ use ala::ingest::{
     ALGORITHM, CONTROL, FitKey, FitSet, OutingInputs, RainRow, RainTrial, RunChoice, rows_digest,
 };
 use ala::node::SharedClock;
-use ala::store::{ForecastLog, Stations, is_in_time};
+use ala::store::{ForecastLog, Stations, is_in_time, write_new};
 use serde_json::json;
 
 use super::{DAY_H, DIRECTORY};
@@ -126,13 +125,14 @@ pub(super) fn make(
                 truth_delay_h: TRUTH_DELAY_H,
                 registered_at: now,
                 train_sha256: rows_digest(&rows)?,
+                train_rows: rows,
             };
-            trial.check(&rows)?;
-            write_new(&file, &serde_json::to_vec_pretty(&trial)?)?;
+            trial.check()?;
+            write(&file, &serde_json::to_vec_pretty(&trial)?)?;
             Ok(format!(
                 "registered {} with {} outings",
                 trial.id,
-                rows.len()
+                trial.train_rows.len()
             ))
         }
         Step::Run { file, dir } => {
@@ -140,8 +140,9 @@ pub(super) fn make(
             let trial: RainTrial = serde_json::from_slice(&text)?;
             let outing = (trial.key.days, trial.key.hours);
             let source = Source::open(config, settings, outing, trial.truth_delay_h)?;
-            let (train, test) = (source.rows(trial.train)?, source.rows(trial.test)?);
-            let found = trial.run(&train, &test, now)?;
+            let test = source.rows(trial.test)?;
+            let found = trial.run(&test, now)?;
+            let log = trial.against_log(&source.rows(trial.train)?);
             let fits = FitSet::write(&trial.id, vec![found.entry.clone()])?;
             let report = json!({
                 "format": "ala-rain-trial-1",
@@ -149,40 +150,45 @@ pub(super) fn make(
                 "fits_sha256": Sha256Digest::of(&fits),
                 "program": format!("valley {}", env!("CARGO_PKG_VERSION")),
                 "is_in_force": false,
+                "training_in_log": log,
                 "result": found,
             });
             fs::create_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-            write_new(&dir.join("trial.json"), &text)?;
-            write_new(&dir.join("train.json"), &serde_json::to_vec(&train)?)?;
-            write_new(&dir.join("test.json"), &serde_json::to_vec(&test)?)?;
-            write_new(&dir.join("fits.json"), &fits)?;
+            write(&dir.join("trial.json"), &text)?;
+            write(&dir.join("test.json"), &serde_json::to_vec(&test)?)?;
+            write(&dir.join("fits.json"), &fits)?;
             // The last one: a directory without it is not complete.
-            write_new(
+            write(
                 &dir.join("result.json"),
                 &serde_json::to_vec_pretty(&report)?,
             )?;
             Ok(format!(
                 "{}: {} outings, {} absent; test {} outings, {} absent, Brier {:.4}, of the \
-                 frequency {:.4}. Nothing is in force",
+                 frequency {:.4}. In the log now {} outings of the training are the same, {} are \
+                 gone, {} have changed. {}. Nothing is in force",
                 trial.id,
                 found.days,
                 found.absent[0],
                 found.test_days,
                 found.absent[1],
                 found.brier,
-                found.control_brier
+                found.control_brier,
+                log.same,
+                log.gone.len(),
+                log.changed.len(),
+                if found.has_enough_data {
+                    "There is enough data".to_owned()
+                } else {
+                    format!("Not enough data: {}", found.shortages.join(", "))
+                }
             ))
         }
     }
 }
 
 /// Never replaces a file: a registered trial stays as it was.
-fn write_new(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
-    let told = |error| format!("{}: {error}", path.display());
-    let mut file = File::create_new(path).map_err(told)?;
-    file.write_all(contents).map_err(told)?;
-    file.sync_all().map_err(told)?;
-    Ok(())
+fn write(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
+    Ok(write_new(path, contents).map_err(|error| format!("{}: {error}", path.display()))?)
 }
 
 /// Where the rows of one kind of an outing come from.

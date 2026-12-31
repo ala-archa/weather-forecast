@@ -518,19 +518,33 @@ fn independent_days(pairs: &[DayPair]) -> usize {
     pairs.len() - pairs.iter().filter(goes_on).count()
 }
 
+/// What the cases of one event lack for a conclusion, as a whole and in every season.
+pub fn data_shortages(cases: &DayCases) -> Vec<(&'static str, Shortage)> {
+    let seasons = by_season(cases);
+    let seasons = seasons.iter().map(|(season, cases)| (season.name(), cases));
+    let parts = [("main", cases)].into_iter().chain(seasons);
+    let lacks = |(name, cases)| shortages(cases).into_iter().map(move |one| (name, one));
+    parts.flat_map(lacks).collect()
+}
+
+fn shortages(cases: &DayCases) -> Vec<Shortage> {
+    let days = independent_days(&full_pairs(cases));
+    let episodes = EpisodeScore::of(SampleKind::Service, cases, MAIN_CUT).compared;
+    let lacks = [
+        (days, Shortage::Days(days)),
+        (episodes, Shortage::Episodes(episodes)),
+    ];
+    let lacks = lacks.into_iter().filter(|(count, _)| *count < LEAST);
+    lacks.map(|(_, one)| one).collect()
+}
+
 impl Verdict {
     /// What is asked of every part of the cases.
     fn look_at(&mut self, name: &'static str, cases: &DayCases) {
         let full = full_pairs(cases);
-        let days = independent_days(&full);
-        if days < LEAST {
-            self.shortages.push((name, Shortage::Days(days)));
-        }
+        let lacks = shortages(cases).into_iter().map(|one| (name, one));
+        self.shortages.extend(lacks);
         let episodes = EpisodeScore::of(SampleKind::Service, cases, MAIN_CUT);
-        if episodes.compared < LEAST {
-            let shortage = Shortage::Episodes(episodes.compared);
-            self.shortages.push((name, shortage));
-        }
         let is_greater = |brier: Brier| exceeds(brier.candidate, brier.control * (1.0 + MOST_LOSS));
         let hits = HitChange::of(&day_pairs(SampleKind::Service, cases), MAIN_CUT);
         let (candidate, control) = (episodes.worst_candidate, episodes.worst_control);

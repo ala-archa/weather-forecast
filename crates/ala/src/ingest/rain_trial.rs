@@ -1,16 +1,21 @@
 //! A calibration for the mark of rain that is tried on days which it has not seen.
 //!
 //! Everything about the trial is written down before its test begins: the outing, the
-//! place, the way of training, the control and both periods. The rows of the training are
-//! named by their digest. A result out of anything else is refused, not corrected.
+//! place, the way of training, the control, both periods and the rows of the training. The
+//! log they come from may be cleaned before the test is over. A result out of anything
+//! else is refused, not corrected.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::rain_fits::{Entry, FitKey};
 use crate::config::is_fit_set_name;
-use crate::core::{RainDay, RainTrainingError, TrainedRain, train_rain};
-use crate::domain::{Sha256Digest, UtcInstant, UtcSecond};
+use crate::core::{
+    DayCase, DayCases, RainDay, RainTrainingError, TrainedRain, data_shortages, train_rain,
+};
+use crate::domain::{Sha256Digest, UtcHour, UtcInstant, UtcSecond};
 
 /// Changes with anything that can give other coefficients out of the same rows.
 pub const ALGORITHM: &str = "logistic-l2-1";
@@ -38,6 +43,17 @@ pub struct RainTrial {
     pub registered_at: UtcInstant,
     /// Of the rows of the training, see [`rows_digest`].
     pub train_sha256: Sha256Digest,
+    pub train_rows: Vec<RainRow>,
+}
+
+/// What the log tells of the training now.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct LogCheck {
+    pub same: usize,
+    /// Registered, but not in the log any more.
+    pub gone: Vec<UtcSecond>,
+    /// Outings that are another ones in the log, or that were not there.
+    pub changed: Vec<UtcSecond>,
 }
 
 /// One outing with a known outcome.
@@ -69,6 +85,10 @@ pub struct RainTrialResult {
     /// Mean squares of the errors on the test.
     pub brier: f64,
     pub control_brier: f64,
+    /// Nothing can be concluded from the errors with less days or episodes than
+    /// EVALUATION.md asks for, counted as in the report on the outings.
+    pub has_enough_data: bool,
+    pub shortages: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -93,7 +113,7 @@ pub enum RainTrialError {
     LateForecast(UtcSecond),
     #[error("the mark of the outing at {0} was late")]
     LateMark(UtcSecond),
-    #[error("the rows of the training are not those that were registered")]
+    #[error("the rows of the training do not have their digest")]
     OtherRows,
     #[error("the test is not over")]
     NotOver,
@@ -113,15 +133,14 @@ pub fn rows_digest(rows: &[RainRow]) -> Result<Sha256Digest, RainTrialError> {
 }
 
 impl RainTrial {
-    /// Trains on the first rows and compares on the others. `now` becomes the time from
+    /// Trains on the registered rows and compares on the others. `now` becomes the time from
     /// which the calibration may be used.
     pub fn run(
         &self,
-        train: &[RainRow],
         test: &[RainRow],
         now: UtcInstant,
     ) -> Result<RainTrialResult, RainTrialError> {
-        let found = self.check(train)?;
+        let found = self.check()?;
         let end = self.known_at(self.test[1]).ok_or(RainTrialError::Periods)?;
         if now < end {
             return Err(RainTrialError::NotOver);
@@ -132,6 +151,8 @@ impl RainTrial {
         }
 
         let usual = found.marked as f64 / found.days as f64;
+        let cases = cases(test, |row| found.fit.probability(row.water), usual)?;
+        let shortages = data_shortages(&cases);
         let [_, last] = self.train;
         Ok(RainTrialResult {
             entry: Entry {
@@ -146,16 +167,24 @@ impl RainTrial {
             steps: found.steps,
             test_sha256: rows_digest(test)?,
             test_days: test.len(),
-            absent: [absent(self.train, train), absent(self.test, test)],
+            absent: [
+                absent(self.train, &self.train_rows),
+                absent(self.test, test),
+            ],
             test_marked: test.iter().filter(|row| row.is_marked).count(),
             brier: brier(test, |row| found.fit.probability(row.water))?,
             control_brier: brier(test, |_| Some(usual))?,
+            has_enough_data: shortages.is_empty(),
+            shortages: shortages
+                .iter()
+                .map(|(part, one)| format!("{part}: {one}"))
+                .collect(),
         })
     }
 
     /// Everything that can be told before the test. A training that fails would fail again
     /// after it, when the time is lost.
-    pub fn check(&self, train: &[RainRow]) -> Result<TrainedRain, RainTrialError> {
+    pub fn check(&self) -> Result<TrainedRain, RainTrialError> {
         if !is_fit_set_name(&self.id) {
             return Err(RainTrialError::Name);
         }
@@ -163,12 +192,29 @@ impl RainTrial {
             return Err(RainTrialError::OtherRules);
         }
         self.check_periods()?;
-        self.check_rows(train, self.train)?;
-        if rows_digest(train)? != self.train_sha256 {
+        self.check_rows(&self.train_rows, self.train)?;
+        if rows_digest(&self.train_rows)? != self.train_sha256 {
             return Err(RainTrialError::OtherRows);
         }
-        let days: Vec<_> = train.iter().map(RainRow::day).collect();
+        let days: Vec<_> = self.train_rows.iter().map(RainRow::day).collect();
         Ok(train_rain(&days)?)
+    }
+
+    /// The registered rows against those that the log gives now. The trial goes on with the
+    /// registered ones.
+    pub fn against_log(&self, now: &[RainRow]) -> LogCheck {
+        let mut found = LogCheck::default();
+        let mut left: BTreeMap<_, _> = now.iter().map(|row| (row.start, row)).collect();
+        for row in &self.train_rows {
+            match left.remove(&row.start) {
+                None => found.gone.push(row.start),
+                Some(other) if other == row => found.same += 1,
+                Some(_) => found.changed.push(row.start),
+            }
+        }
+        found.changed.extend(left.into_keys());
+        found.changed.sort_unstable();
+        found
     }
 
     /// When the mark of an outing is taken.
@@ -242,6 +288,25 @@ impl RainRow {
 
 fn absent([first, last]: [UtcSecond; 2], rows: &[RainRow]) -> i64 {
     (last.unix() - first.unix()) / DAY_S + 1 - rows.len() as i64
+}
+
+/// A date without a row is absent, and that is the same as an unknown outcome.
+fn cases(
+    rows: &[RainRow],
+    chance: impl Fn(&RainRow) -> Option<f64>,
+    usual: f64,
+) -> Result<DayCases, RainTrialError> {
+    let case = |row: &RainRow| {
+        let start = UtcHour::try_from(row.start).map_err(|_| RainTrialError::Periods)?;
+        let case = DayCase {
+            candidate: chance(row),
+            control: Some(usual),
+            truth: Some(row.is_marked),
+            is_full: true,
+        };
+        Ok((start, case))
+    };
+    rows.iter().map(case).collect()
 }
 
 fn brier(
