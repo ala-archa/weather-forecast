@@ -23,6 +23,7 @@ mod interval;
 mod learned;
 mod limits;
 mod moment;
+mod morning;
 mod place;
 mod profile;
 mod rain;
@@ -69,6 +70,7 @@ pub use self::interval::{
 pub use self::learned::{Correction, Learned, Outcome, PastPair, learned};
 pub use self::limits::is_signal;
 pub use self::moment::{Interpolated, Moment, Series, value_at};
+pub use self::morning::{Afternoon, is_in_time};
 pub use self::place::{Control, Outline, PlaceFacts, Slope, Variant, drop_m, light, upwind_ice};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
 pub use self::rain::{RainFit, RegionChances, mark_weight};
