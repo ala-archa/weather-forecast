@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use ala::core::{Case, Lead, SampleKind, score};
+use ala::core::{Case, Lead, ModelAir, SampleKind, Shift, score, shifted};
 use ala::domain::{UtcHour, UtcSecond};
 
 const DIR: &str = concat!(
@@ -125,5 +125,60 @@ fn spread_of_the_errors_is_the_published_one() {
     {
         let expected: f64 = expected.parse().unwrap();
         assert!((found - expected).abs() < 2e-6, "{found} {expected}");
+    }
+}
+
+/// The best of the constant gradients is another one for every model, and it only makes up
+/// for the bias of the model at this place: that is no reason to choose any of them. The
+/// numbers were calculated apart from this code.
+#[test]
+fn best_gradient_of_a_model_hides_its_bias() {
+    let heights: Vec<f64> = table("grid.csv")
+        .iter()
+        .map(|row| row[3].parse().unwrap())
+        .collect();
+    let rows = table("days.csv");
+    let ways = [Shift::Raw, Shift::K45, Shift::K65, Shift::K85];
+    // GFS, ICON, IFS 0.25, IFS 9 km, AIFS: the mean errors of the ways and the bias of k65.
+    for (model, (count, expected, bias)) in [
+        (6441, [1.9986, 2.0562, 2.5250, 3.1957], -2.13),
+        (6375, [2.4492, 2.6306, 2.7420, 2.8687], -2.13),
+        (6441, [5.6359, 4.5565, 4.0977, 3.6591], -4.01),
+        (6149, [5.8927, 4.5140, 3.9332, 3.3876], -3.82),
+        (6441, [1.7577, 1.8206, 2.0028, 2.2622], 0.97),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (way, expected) in ways.into_iter().zip(expected) {
+            let cases: Vec<Case> = rows
+                .iter()
+                .filter(|row| row[1] == "1")
+                .filter_map(|row| {
+                    let unix = row[0].parse::<i64>().unwrap() * 3600;
+                    let target = UtcHour::try_from(UtcSecond::from_unix(unix).unwrap()).ok()?;
+                    let is_asked = target >= "2026-01-01T00:00:00Z".parse().unwrap();
+                    let of = |way| {
+                        let air = ModelAir {
+                            ground: Some(heights[model]),
+                            temperature: row[3 + model].parse().ok(),
+                            profile: None,
+                        };
+                        shifted(way, air, HUT_M).ok().map(|one| one.temperature)
+                    };
+                    is_asked.then(|| Case {
+                        target,
+                        forecast: of(way),
+                        control: of(Shift::K65),
+                        truth: row[2].parse().ok(),
+                    })
+                })
+                .collect();
+            let found = score(SampleKind::Paired, &cases);
+            assert_eq!(found.pairs, count);
+            let (own, common) = (found.errors.unwrap(), found.control_errors.unwrap());
+            assert!((own.mae - expected).abs() < 1e-4, "{model} {way:?} {own:?}");
+            assert!((common.bias - bias).abs() < 5e-3, "{model} {common:?}");
+        }
     }
 }

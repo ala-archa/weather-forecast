@@ -9,6 +9,7 @@
 mod output;
 #[cfg(test)]
 mod tests;
+mod vertical;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -527,7 +528,7 @@ fn pairs_of(
                 let (value, run) = match family {
                     None => (
                         hour.and_then(|hour| hour.temperature.as_ref().ok().copied()),
-                        None,
+                        only_run(&one.details, hour)?,
                     ),
                     Some(number) => voice(&one.details, hour, number)?,
                 };
@@ -579,6 +580,21 @@ fn timely(
     } else {
         "late"
     })
+}
+
+/// Start of the run that a candidate of a single source comes from. A mix has several.
+fn only_run(
+    details: &Value,
+    hour: Option<&FrozenHour>,
+) -> Result<Option<UtcSecond>, Box<dyn Error>> {
+    let sources = details["sources"].as_array().map(Vec::as_slice);
+    let (Some([source]), Some(hour)) = (sources, hour) else {
+        return Ok(None);
+    };
+    let hour: Value = serde_json::from_str(&hour.details)?;
+    let run = hour["run"].as_u64().map(usize::try_from).transpose()?;
+    let start = run.and_then(|run| source["runs"][run]["run"].as_str());
+    Ok(start.map(str::parse).transpose()?)
 }
 
 /// Temperature that one family has given to the blend, and the run it comes from.

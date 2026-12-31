@@ -14,11 +14,11 @@ use ala::core::{Case, Errors, Lead, Period, SampleKind, score};
 use ala::domain::{Sha256Digest, UtcHour};
 use ala::store::IN_TIME_S;
 
-use super::{Availability, Findings, Pair, Reproduced, Span, Work, timely};
+use super::{Availability, Findings, Pair, Reproduced, Span, Work, timely, vertical};
 use crate::hut;
 
 /// An exact lead, or the first and the last one of a group.
-type Leads = (&'static str, u32, u32);
+pub type Leads = (&'static str, u32, u32);
 
 /// Values of the control by the cutoff and the frame.
 type Controls = BTreeMap<(UtcHour, u32), Option<f64>>;
@@ -54,6 +54,10 @@ pub fn write(
     }
     save("coverage.csv", &coverage(run_id, found))?;
     save("scores.csv", &scores((run_id, availability, span), found))?;
+    if matches!(availability, Availability::Operational) {
+        let vertical = vertical::table(run_id, availability.name(), found)?;
+        save("vertical.csv", &vertical)?;
+    }
     save(
         "manifest.json",
         &(serde_json::to_string_pretty(&manifest)? + "\n"),
@@ -102,7 +106,7 @@ fn manifest(
     })
 }
 
-fn cell(value: Option<impl ToString>) -> String {
+pub fn cell(value: Option<impl ToString>) -> String {
     value.map_or_else(String::new, |value| value.to_string())
 }
 
@@ -233,7 +237,7 @@ fn leads(pair: &Pair) -> Vec<Lead> {
         .collect()
 }
 
-fn groups(pair: &Pair) -> impl Iterator<Item = Leads> {
+pub fn groups(pair: &Pair) -> impl Iterator<Item = Leads> {
     leads(pair).into_iter().flat_map(|lead| {
         let groups = lead.groups().into_iter();
         groups.map(move |(first, last)| (lead.axis(), first, last))
@@ -326,7 +330,7 @@ fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Fin
     text
 }
 
-fn errors(errors: Option<Errors>, control: Option<Errors>) -> String {
+pub fn errors(errors: Option<Errors>, control: Option<Errors>) -> String {
     let cells = errors.zip(control).map(|(one, control)| {
         let delta = one.mae - control.mae;
         [one.mae, one.bias, one.p90, one.rmse, control.mae, delta]

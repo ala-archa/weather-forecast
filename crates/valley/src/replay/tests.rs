@@ -2,7 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ala::domain::Quality;
+use ala::domain::{
+    Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Level, Origin, Quality, SourceUnit,
+    SurfaceNode, Timing,
+};
+use ala::ingest::Excerpt;
 use ala::store::{Admission, Ledger};
 use ala::wire::{Name, Page, Sample};
 
@@ -759,4 +763,176 @@ fn candidates_are_compared_with_the_forecast() {
     // ICON is alone here, so the blend is the same as its native candidate.
     assert_eq!(score("service"), ["baseline-1", "3", "5", "2", "0.000000"]);
     assert_eq!(score("paired"), ["baseline-1", "3", "3", "0", "0.000000"]);
+}
+
+/// Ground of the nearest node of the test GFS and of the three others.
+const NEAR_M: f64 = 3000.0;
+const FAR_M: f64 = 3618.0;
+
+/// The first 15 hours of a run of GFS at -5 °C. The levels are there every third hour: with
+/// an inversion until 9, usual at 12 and a single one at 15.
+fn put_gfs(valley: &mut Valley, ready: UtcInstant) {
+    let places = [(42.5, 74.5), (42.5, 74.75), (42.75, 74.5), (42.75, 74.75)];
+    let node = |(index, (lat, lon)): (u32, (f64, f64))| SurfaceNode {
+        index,
+        lat,
+        lon,
+        surface_m: Some(if index == 0 { NEAR_M } else { FAR_M }),
+    };
+    let nodes = (0..).zip(places).map(node).collect();
+    let geometry = Geometry::new(nodes, HeightCorrection::None).unwrap();
+    valley.catalog.put_geometry(&geometry).unwrap();
+    let mut records = Vec::new();
+    for number in 0..=15 {
+        let mut put = |variable: &str, level, unit, value: f64| {
+            let excerpt = Excerpt::new(0.0, vec![Some(value as f32); 4]).unwrap();
+            let contents = excerpt.encode().unwrap();
+            records.push(FieldRecord {
+                key: FieldKey {
+                    source: "gfs025".parse().unwrap(),
+                    access: Access::NativeGrib,
+                    grid: "test".to_owned(),
+                    place: geometry.place(),
+                    run: hour(0).start(),
+                    member: None,
+                    variable: variable.to_owned(),
+                    level,
+                    timing: Timing::Instant(hour(number).start()),
+                },
+                geometry: geometry.id(),
+                unit,
+                model_version: None,
+                parser: "test-1".to_owned(),
+                uri: "https://example.org/t".to_owned(),
+                published_at: None,
+                first_seen: ready,
+                received_at: ready,
+                decoded_at: ready,
+                sha256: valley.store.put_object(&contents).unwrap(),
+                bytes: contents.len() as u64,
+                rejection: None,
+            });
+        };
+        put("TMP", Level::AboveGroundM(2), SourceUnit::Kelvin, 268.15);
+        put("PRES", Level::Surface, SourceUnit::Pascal, 67_000.0);
+        // 1.8 °C per 600 m up or down.
+        let above = if number < 12 { 270.95 } else { 267.35 };
+        for (hpa, height, kelvin) in [(650, 3700.0, 269.15), (600, 4300.0, above)] {
+            if hpa == 600 && number == 15 {
+                continue;
+            }
+            let level = Level::PressureHpa(hpa);
+            put("HGT", level, SourceUnit::Metre, height);
+            put("TMP", level, SourceUnit::Kelvin, kelvin);
+        }
+    }
+    valley
+        .catalog
+        .admit(Origin::Live, &records, || Some(ready))
+        .unwrap();
+}
+
+/// The hut is 370 m above the nearest node and between the others, and it has -7 °C.
+#[test]
+fn ways_are_compared_only_where_both_are_there() {
+    let mut valley = Valley::new("vertical");
+    put_gfs(&mut valley, minute(5, 0));
+    valley.close(8);
+    let closed = (hour(8), valley.snapshot(8));
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    worker.freeze(closed, || Some(minute(8, 1))).unwrap();
+    for number in [9, 12, 13] {
+        valley.measure(minute(number, 1), -7.0, Quality::Ok, minute(number, 2));
+    }
+    valley.close(14);
+    let report = valley.replay("operational", [8, 8, 14], "report");
+    let row = |sample, geometry, way, kind: [&str; 2], columns: &[&str]| {
+        let cells = [
+            ("source", "gfs025"),
+            ("sample", sample),
+            ("source_geometry", geometry),
+            ("way", way),
+            ("direction", kind[0]),
+            ("regime", kind[1]),
+            ("period", "all"),
+            ("lead_axis", "frame"),
+            ("lead_from", "1"),
+            ("lead_to", "6"),
+        ];
+        let mut found = report.rows("vertical.csv", &cells, columns);
+        assert!(found.len() < 2, "{found:?}");
+        found.pop().map(|cells| {
+            let number = |cell: String| cell.parse::<f64>().ok();
+            cells.into_iter().map(number).collect::<Vec<_>>()
+        })
+    };
+    let counts = ["n_planned", "n_truth", "n_forecast", "n_control", "n_pairs"];
+    let errors = ["mae", "bias", "mae_control", "delta_mae"];
+    let near = |sample, way, kind, expected: [f64; 4]| {
+        let found = row(sample, "nearest", way, kind, &errors).unwrap();
+        for (found, expected) in found.iter().zip(expected) {
+            let is_near = found.map_or(expected.is_nan(), |one| (one - expected).abs() < 1e-3);
+            assert!(is_near, "{way} {kind:?} {found:?} is not {expected}");
+        }
+    };
+    let all = ["any", "any"];
+    // -5, -3.89 and -6.11 degrees against -7.405 of the common way.
+    near("paired", "raw", all, [2.0, 2.0, 0.405, 1.595]);
+    near("paired", "k45", all, [0.335, 0.335, 0.405, -0.07]);
+    near("paired", "free", ["up", "any"], [2.0, 2.0, 0.405, 1.595]);
+    near(
+        "paired",
+        "free",
+        ["up", "inversion"],
+        [3.11, 3.11, 0.405, 2.705],
+    );
+    near(
+        "paired",
+        "free",
+        ["up", "normal"],
+        [0.89, 0.89, 0.405, 0.485],
+    );
+    let found = row("paired", "nearest", "free", all, &counts).unwrap();
+    assert_eq!(found, [6.0, 3.0, 4.0, 6.0, 2.0].map(Some));
+    // The last hour is not hidden, with the error that the common way has there.
+    near("lost", "free", all, [f64::NAN, f64::NAN, 0.405, f64::NAN]);
+    let lost = |way, kind| row("lost", "nearest", way, kind, &["n_pairs"]);
+    assert_eq!(lost("free", ["any", "unknown"]), Some(vec![Some(1.0)]));
+    assert_eq!(lost("free", ["any", "inversion"]), Some(vec![Some(0.0)]));
+    assert_eq!(lost("raw", all), Some(vec![Some(0.0)]));
+    // The regime is that of the air, also for the ways that do not need it.
+    for regime in ["inversion", "normal", "unknown"] {
+        let raw = row("paired", "nearest", "raw", ["up", regime], &["n_pairs"]);
+        assert_eq!(raw, Some(vec![Some(1.0)]), "{regime}");
+    }
+
+    let heights = ["rise_min_m", "rise_max_m"];
+    let near = row("paired", "nearest", "raw", all, &heights).unwrap();
+    assert_eq!(near, [Some(370.0); 2]);
+    let native = row("paired", "native", "raw", ["mixed", "any"], &heights).unwrap();
+    assert_eq!(native, [Some(-248.0), Some(370.0)]);
+    let columns = &["source", "source_geometry", "way"];
+    let names = report.rows("vertical.csv", &[("control", "k65")], columns);
+    let names: BTreeSet<_> = names.into_iter().collect();
+    // Of 56 candidates the common ones of five sources and the mixes are left out.
+    assert_eq!(names.len(), 2 * (28 - 5 - 2));
+    // The leads are those of the run too.
+    let cells = [
+        ("method", "gfs025/nearest/raw"),
+        ("target", &hour(12).to_string()),
+    ];
+    let run = report.rows("pairs.csv", &cells, &["run", "forecast_code"]);
+    assert_eq!(run, [[hour(0).to_string(), "ok".to_owned()]]);
+    let score = |lead| {
+        let cells = [
+            ("method", "gfs025/nearest/raw"),
+            ("sample", "service"),
+            ("mask", "main"),
+            ("lead_axis", "model"),
+            ("lead_from", lead),
+            ("period", "all"),
+        ];
+        report.rows("scores.csv", &cells, &["n_planned"]).concat()
+    };
+    assert_eq!(score("7"), ["7"]);
 }
