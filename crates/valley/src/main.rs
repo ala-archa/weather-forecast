@@ -2,6 +2,7 @@
 
 mod courier;
 mod demo_inputs;
+mod diary;
 mod download;
 mod fetch;
 mod geodata;
@@ -20,10 +21,13 @@ use ala::config::{
     load_window_eval,
 };
 use ala::node::{Node, log};
-use ala::store::{Archive, Catalog, Installed, Ledger, ReleaseStore, SnapshotStore};
+use ala::store::{
+    Archive, Catalog, Event, Installed, Ledger, ReleaseReader, ReleaseStore, SnapshotStore,
+};
 use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
+use crate::diary::Diary;
 
 const USAGE_ERROR: u8 = 2;
 /// Releases that wait for the delivery, below the state directory.
@@ -160,7 +164,19 @@ fn import(config: Result<Loaded<ValleySettings>, ConfigError>, release: &Path) -
     let imported = config.map_err(Into::into).and_then(|config| {
         let mut node = Node::start("valley", &config)?;
         let mut outbox = open_outbox(&config)?;
-        Ok::<_, Box<dyn Error>>(outbox.import(release, node.now()?)?)
+        let now = node.now()?;
+        let imported = outbox.import(release, now)?;
+        // A repeated import writes down what an interrupted one could not.
+        let ready = ReleaseReader::new(config.node.root.join(OUTBOX));
+        if let Ok(Some(active)) = ready.active() {
+            let event = Event::Released {
+                stream: config.node.stream.clone(),
+                seq: active.manifest().release().seq,
+                manifest: active.manifest().sha256(),
+            };
+            Diary::open(&config.node.root).note(event, now);
+        }
+        Ok::<_, Box<dyn Error>>(imported)
     });
     match imported {
         Ok((seq, Installed::New)) => println!("release {seq} waits for the delivery"),
@@ -192,7 +208,7 @@ fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn 
 
 /// Closes every hour with a snapshot of its inputs.
 fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> {
-    let node = Node::start("valley", config)?;
+    let mut node = Node::start("valley", config)?;
     let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;
     let mut ledger = Ledger::new(config.node.mode);
@@ -214,7 +230,24 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
         archive.close(cutoff)?;
         catalog.close(cutoff)?;
     }
-    courier::start(config, config.node.root.join(OUTBOX), open_archive()?)?;
+    let mut diary = Diary::open(&config.node.root);
+    let mut last_cutoff = store.last_cutoff()?;
+    if let Some(cutoff) = last_cutoff {
+        // The server may have stopped between the snapshot and its event.
+        // An unreadable snapshot is of no use for the reports, but stops nothing else.
+        match store.load(cutoff).and_then(|last| store.save(&last)) {
+            Ok(snapshot) => {
+                diary.note(Event::Closed { cutoff, snapshot }, node.now()?);
+            }
+            Err(error) => log("events", format_args!("the last snapshot: {error}")),
+        }
+    }
+    courier::start(
+        config,
+        config.node.root.join(OUTBOX),
+        open_archive()?,
+        Diary::open(&config.node.root),
+    )?;
     let mut inputs = config
         .lab
         .as_ref()
@@ -225,7 +258,15 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
             archive.close(cutoff)?;
             catalog.close(cutoff)?;
             let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
-            store.save(&snapshot)?;
+            let digest = store.save(&snapshot)?;
+            if let Some(last) = last_cutoff.replace(cutoff) {
+                diary.note_missed(last, cutoff, now);
+            }
+            let event = Event::Closed {
+                cutoff,
+                snapshot: digest,
+            };
+            diary.note(event, now);
             let count = snapshot.inputs.len();
             log(
                 "valley",

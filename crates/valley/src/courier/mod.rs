@@ -1,6 +1,6 @@
 //! Exchange with the hut: releases go there, observations come back.
 //!
-//! The node there tells what it has, so nothing about the delivery is kept here. Only
+//! The node there tells what it has, nothing kept here decides about the delivery. Only
 //! the last release is of interest: what was missed during an outage is never sent.
 
 mod client;
@@ -21,13 +21,14 @@ use ala::config::{Loaded, ValleySettings};
 use ala::domain::{Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::node::{SharedClock, log};
 use ala::store::{
-    Accepted, Archive, ArchiveError, Cursor, ReleaseError, ReleaseReader, StoredRelease,
+    Accepted, Archive, ArchiveError, Cursor, Event, ReleaseError, ReleaseReader, StoredRelease,
 };
 use ala::wire::{
     Ack, BLOCK_BYTES, BlockId, MIN_HOURS, Manifest, Missing, Moment, Name, PAGE_SAMPLES, SyncStatus,
 };
 
 use self::client::{Client, LinkError, Session};
+use crate::diary::Diary;
 
 /// Pages of observations between two looks at the releases. A month without the link
 /// leaves several hundred of them.
@@ -70,6 +71,7 @@ pub fn start(
     config: &Loaded<ValleySettings>,
     outbox: PathBuf,
     archive: Archive,
+    diary: Diary,
 ) -> Result<(), Box<dyn Error>> {
     let clock = SharedClock::open(config)?;
     let link = &config.node.link;
@@ -77,6 +79,8 @@ pub fn start(
         client: Client::new(link, Arc::clone(&clock))?,
         outbox: ReleaseReader::new(outbox),
         archive,
+        diary,
+        noted: None,
         clock,
         stream: config.node.stream.clone(),
         poll: Duration::from_secs(link.poll_seconds.into()),
@@ -99,6 +103,9 @@ struct Courier {
     client: Client,
     outbox: ReleaseReader,
     archive: Archive,
+    diary: Diary,
+    /// The last release whose delivery is written down.
+    noted: Option<Seq>,
     clock: Arc<SharedClock>,
     stream: StreamId,
     poll: Duration,
@@ -265,7 +272,11 @@ impl Courier {
                 return Ok(());
             };
             let seq = last.manifest().release().seq;
-            if status.active == seq.get() || self.is_refused(last.manifest()) {
+            if status.active == seq.get() {
+                self.note_confirmed(seq);
+                return Ok(());
+            }
+            if self.is_refused(last.manifest()) {
                 return Ok(());
             }
             if !status.clock_ok {
@@ -290,7 +301,26 @@ impl Courier {
             if self.unless_refused(manifest, sent)? == Some(Sent::Active) {
                 let seq = manifest.release().seq;
                 log("courier", format_args!("release {seq} is delivered"));
+                self.note_confirmed(seq);
             }
+        }
+    }
+
+    /// The node may have installed the release before this server has learned of it, so
+    /// its status counts as well.
+    fn note_confirmed(&mut self, seq: Seq) {
+        if self.noted == Some(seq) {
+            return;
+        }
+        let event = Event::Confirmed {
+            stream: self.stream.clone(),
+            seq,
+            recipient: self.client.host().to_owned(),
+        };
+        if let Some(now) = trusted_time(&self.clock)
+            && self.diary.note(event, now)
+        {
+            self.noted = Some(seq);
         }
     }
 
@@ -381,6 +411,15 @@ impl Courier {
                 let seq = manifest.release().seq;
                 log("courier", format_args!("release {seq} is refused: {error}"));
                 self.refused = Some((manifest.sha256(), Instant::now() + REFUSAL_PERIOD));
+                if let Some(now) = trusted_time(&self.clock) {
+                    let event = Event::Refused {
+                        stream: self.stream.clone(),
+                        seq,
+                        recipient: self.client.host().to_owned(),
+                        reason: error,
+                    };
+                    self.diary.note(event, now);
+                }
                 Ok(None)
             }
             result => result.map(Some),

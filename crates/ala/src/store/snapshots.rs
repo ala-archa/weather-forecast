@@ -78,21 +78,22 @@ impl SnapshotStore {
     }
 
     /// Writes a snapshot after everything it refers to. Saving it again is harmless.
-    pub fn save(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
+    pub fn save(&self, snapshot: &Snapshot) -> Result<Sha256Digest, StoreError> {
         self.check_mode(snapshot)?;
         self.check_objects(snapshot)?;
         let cutoff = snapshot.cutoff;
         let bytes = encode(snapshot)?;
         let path = self.snapshot_path(cutoff);
         match read_bounded(&path, MAX_SNAPSHOT_BYTES) {
-            Ok(existing) if existing == bytes => Ok(()),
-            Ok(_) => Err(StoreError::Conflict(cutoff)),
+            Ok(existing) if existing == bytes => {}
+            Ok(_) => return Err(StoreError::Conflict(cutoff)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 write_atomic(&self.snapshots, &snapshot_name(cutoff), &bytes)
-                    .map_err(|error| io_error(&path, error))
+                    .map_err(|error| io_error(&path, error))?;
             }
-            Err(error) => Err(io_error(&path, error)),
+            Err(error) => return Err(io_error(&path, error)),
         }
+        Ok(Sha256Digest::of(&bytes))
     }
 
     /// Reads a snapshot and checks everything it refers to.

@@ -114,6 +114,10 @@ impl Client {
         })
     }
 
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     pub fn identity(&self) -> &Identity {
         &self.identity
     }

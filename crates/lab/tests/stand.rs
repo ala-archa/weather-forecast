@@ -11,6 +11,9 @@ use std::process::{Command, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ala::config::EDGE_HOST;
+use ala::store::{Event, EventLog};
+
 const LAB: &str = env!("CARGO_BIN_EXE_lab");
 const SPEC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -364,7 +367,10 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(first.contains("\"inputs\": []"));
 
     assert!(stand.lab("advance", &["3600"]).status.success());
-    wait_until("second snapshot", || stand.snapshots().len() == 2);
+    // The server writes to its log after it has saved the snapshot.
+    wait_until("second snapshot", || {
+        stand.log("valley").matches("Z closed,").count() == 2
+    });
     let before = stand.snapshots();
     assert_eq!(before[1].0, "20260101T01Z.json");
     let content = String::from_utf8(before[1].1.clone()).unwrap();
@@ -375,6 +381,11 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     stand.down();
     assert!(!stand.is_running());
     stand.import(&format!("{SPEC}/fixtures/complete"));
+    // Without the events only the reports suffer.
+    for name in ["events.db-wal", "events.db-shm"] {
+        let _ = fs::remove_file(stand.state("valley/events").join(name));
+    }
+    fs::write(stand.state("valley/events/events.db"), "damaged").unwrap();
     stand.prepare();
     stand.up();
     let release = "release 1 of 2026-01-01T00:00:00Z is active";
@@ -384,43 +395,38 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert_eq!(stand.snapshots(), before);
     assert!(!stand.log("valley").contains("time is unknown"));
     assert_eq!(stand.log("valley").matches("Z closed,").count(), 2);
+    assert!(stand.log("valley").contains("reports will have a gap"));
+    assert!(stand.lab("advance", &["3600"]).status.success());
+    wait_until("third hour", || {
+        stand.log("valley").matches("Z closed,").count() == 3
+    });
+    stand.down();
+    // A damaged snapshot is of no use for the reports, but the server still starts.
+    let last = stand
+        .state("valley/snapshots")
+        .join(&stand.snapshots()[2].0);
+    fs::write(last, "damaged").unwrap();
+    stand.up();
+    wait_until("the damage is told", || {
+        stand.log("valley").contains("the last snapshot: ")
+    });
+    assert!(stand.lab("advance", &["3600"]).status.success());
+    wait_until("fourth hour", || {
+        stand.log("valley").matches("Z closed,").count() == 4
+    });
 }
 
-/// T01: neither a mode of the evaluation nor a mistake in its file changes what is published.
-#[test]
-fn temperature_evaluation_changes_nothing_else() {
-    let stand = with_breaking_link("temp-eval");
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
-    let mut before = None;
-    let states = [
-        ("\"off\"", "is off\n"),
-        ("shadow", "is in shadow, experiment temperature-t1\n"),
-        ("publish", "is off: "),
-    ];
-    for (seq, (mode, state)) in (1..).zip(states) {
-        let text = example.replace("mode: \"off\"", &format!("mode: {mode}"));
-        fs::write(stand.dir.join("config/temp-eval.yaml"), text).unwrap();
-        stand.publish(seq);
-        stand.up();
-        wait_for_active(&stand, seq);
-        let log = stand.log("valley");
-        let reports: Vec<_> = log.split("temperature evaluation ").skip(1).collect();
-        assert_eq!(reports.len() as u64, seq, "{log}");
-        let report = reports.last().unwrap();
-        assert!(report.starts_with(state), "{report}");
-        let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
-        let after = (stand.fetch(&point)["series"].clone(), stand.snapshots());
-        assert_eq!(before.get_or_insert_with(|| after.clone()), &after);
-        stand.down();
-    }
-}
-
-/// J09: the two experiments are independent, and neither changes what is published.
+/// T01 and J09: the two experiments are independent, and neither changes what is published,
+/// whatever its mode is and even with a mistake in its file.
 #[test]
 fn experiments_do_not_depend_on_each_other() {
     let stand = with_breaking_link("window-eval");
+    // The breaks have tests of their own, here they would only take time.
+    let whole = "fail_after_blocks: 1000000";
+    stand.configure("lab", &[("fail_after_blocks: 7", whole)]);
     let example = |name: &str| fs::read_to_string(format!("{REPOSITORY}/config/{name}")).unwrap();
     let shadow = |text: &str| text.replace("mode: \"off\"", "mode: shadow");
+    let publish = |text: &str| text.replace("mode: \"off\"", "mode: publish");
     let (temperature, window) = (example("temp-eval.yaml"), example("window-eval.yaml"));
     let (off, on) = ("is off\n", "is in shadow, ");
     let mut before = None;
@@ -430,16 +436,21 @@ fn experiments_do_not_depend_on_each_other() {
         (temperature.clone(), off, shadow(&window), on),
         (shadow(&temperature), on, shadow(&window), on),
         (
-            shadow(&temperature),
-            on,
-            "mode: shadow\n".to_owned(),
+            publish(&temperature),
+            "is off: ",
+            publish(&window),
             "is off: ",
         ),
     ];
-    for (seq, (temperature, its_state, window, state)) in (1..).zip(states) {
+    let mut seq = 0;
+    for (temperature, its_state, window, state) in states {
         fs::write(stand.dir.join("config/temp-eval.yaml"), temperature).unwrap();
         fs::write(stand.dir.join("config/window-eval.yaml"), window).unwrap();
-        stand.publish(seq);
+        // A delivery takes most of the time, the first and the last state are enough.
+        if seq == 0 || state == "is off: " {
+            seq += 1;
+            stand.publish(seq);
+        }
         stand.up();
         wait_for_active(&stand, seq);
         let log = stand.log("valley");
@@ -1364,6 +1375,33 @@ fn miss_releases(test: &str, hours: u64) {
     let log = stand.log("edge");
     assert!(!log.contains("release 2 is announced"), "{log}");
     assert!(!log.contains("release 1 is active"), "{log}");
+    assert_eq!(told_events(&stand), (hours - 1, vec![1, 2, 3], vec![3]));
+}
+
+/// Counts the missed hours and lists the releases and the confirmed ones, when the
+/// valley server has written down the last delivery.
+fn told_events(stand: &Stand) -> (u64, Vec<u64>, Vec<u64>) {
+    let log = EventLog::open(&stand.state("valley")).unwrap();
+    let end = "9999-01-01T00:00:00Z".parse().unwrap();
+    let mut events = Vec::new();
+    wait_until("the delivery is written down", || {
+        events = log.known_at(end, i64::MAX).unwrap();
+        let mut events = events.iter();
+        events.any(|one| matches!(one.event, Event::Confirmed { .. }))
+    });
+    let (mut missed, mut released, mut confirmed) = (0, Vec::new(), Vec::new());
+    for one in events {
+        match one.event {
+            Event::Missed { .. } => missed += 1,
+            Event::Released { seq, .. } => released.push(seq.get()),
+            Event::Confirmed { seq, recipient, .. } => {
+                assert_eq!(recipient, EDGE_HOST);
+                confirmed.push(seq.get());
+            }
+            Event::Closed { .. } | Event::Refused { .. } => {}
+        }
+    }
+    (missed, released, confirmed)
 }
 
 #[test]

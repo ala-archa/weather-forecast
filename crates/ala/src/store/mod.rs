@@ -2,6 +2,7 @@
 
 mod archive;
 mod catalog;
+mod events;
 pub(crate) mod files;
 mod journal;
 mod ledger;
@@ -13,6 +14,7 @@ mod traffic;
 
 pub use self::archive::{Accepted, Archive, ArchiveError, Cursor, Received};
 pub use self::catalog::{Available, Catalog, CatalogError};
+pub use self::events::{Event, EventError, EventLog, Registered};
 pub use self::files::{free_bytes, read_bounded};
 pub use self::journal::{
     Asked, ClockState, Finding, Journal, JournalError, Loss, Measured, MeasuredError, Observation,
