@@ -155,7 +155,8 @@ fn j05_past_weather_is_wet_from_drizzle_to_showers() {
     ] {
         let mut reports = Reports::default();
         reports.code("past_weather1", "06:00", None, text);
-        let past = reports.only().past[0].usable().unwrap();
+        let past = reports.only().past[0];
+        let past = past.usable().unwrap();
         assert_eq!((past.code, past.is_wet), expected, "{text}");
     }
 }
