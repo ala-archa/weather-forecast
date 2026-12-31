@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  CELLS, HATCH, LAYERS, MISSING, SIDE, cellColor, colorOf, credits, decode, describe, flagNames,
-  hourLabel, local, moveOffset, rgb, valueAt, windText,
+  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, bannerOf, cellColor, colorOf, credits, decode, describe, flagNames,
+  hourLabel, local, moveOffset, rgb, sourcesText, trust, valueAt, windText,
 } from '../data.js';
 
 const layer = (id) => LAYERS.find((found) => found.id === id);
@@ -62,4 +62,31 @@ test('flags and credits are told by words', () => {
   assert.match(credits('cop30-demo-rgi7'), /Copernicus WorldDEM-30 © DLR/);
   assert.match(credits('hma8-v1'), /Shean/);
   assert.match(credits('other'), /Рельеф: other\. Ледники/);
+});
+
+test('trust ends by itself', () => {
+  const manifest = { anchor: '2026-01-01T00:00:00Z', hours: 84 };
+  const status = { now: '2026-01-01T02:59:00Z' };
+  assert.deepEqual(trust(status, manifest, 59_999), { age: 2, block: null, moved: false });
+  assert.deepEqual(trust(status, manifest, 60_000), { age: 3, block: null, moved: true });
+  assert.equal(trust(status, manifest, TRUST_MS - 1).block, null);
+  assert.equal(trust(status, manifest, TRUST_MS).block, 'unconfirmed');
+  const last = { now: '2026-01-04T11:59:59Z' };
+  assert.equal(trust(last, manifest, 999).block, null);
+  assert.equal(trust(last, manifest, 1000).block, 'expired');
+});
+
+test('only an operational release has no banner', () => {
+  assert.equal(bannerOf('operational'), null);
+  assert.match(bannerOf('synthetic'), /ДЕМО/);
+  assert.match(bannerOf('shadow'), /ТЕНЕВОЙ/);
+  for (const kind of ['', undefined, 'other']) assert.match(bannerOf(kind), /НЕИЗВЕСТНЫЙ/);
+});
+
+test('the oldest run is told apart from the age of the release', () => {
+  const manifest = {
+    anchor: '2026-01-01T12:00:00Z',
+    sources: [{ id: 'gfs', init: '2026-01-01T06:00:00Z' }, { id: 'icon', init: '2026-01-01T00:00:00Z' }],
+  };
+  assert.match(sourcesText(manifest, 1), /^Источники: gfs, icon\. .* начат 1 янв.*, 06:00, 13 ч назад\.$/);
 });

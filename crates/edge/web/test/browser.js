@@ -140,7 +140,7 @@ async function main() {
   await fits();
   assert.match(await text('banner'), /ДЕМО/);
   assert.match(await text('credits'), /Copernicus/);
-  assert.match(await text('release'), /Выпуск 1: свежий.*возраст 0 ч, впереди 72 ч/);
+  assert.match(await text('release'), /Выпуск 1: свежий.*возраст 0 ч, впереди 72 ч с 1 янв\.?, 06:00\./);
   await picture('phone');
   const small = await run(`[...document.querySelectorAll('button, select, input[type=range]')]
     .filter((control) => control.offsetWidth < 44 || control.offsetHeight < 44).map((control) => control.id)`);
@@ -241,6 +241,70 @@ async function main() {
   await becomes({ seq: 2, hour, layer: 'wind', cell: STATION });
   assert.match(await text('banner'), /ДЕМО/);
   assert.equal(await run(`document.querySelectorAll('#banner button, #banner a').length`), 0);
+
+  // Ages of the release. The warning about a stale one stays on the screen.
+  const release = (sign) => until(sign, async () => sign.test(await text('release')));
+  assert.match(await text('sources'), /Источники: synthetic.*0 ч назад/);
+  await ask('advance 3');
+  await run(`window.answer = window.fetch;
+    window.fetch = (path, options) => path.includes('/point') ? new Promise(() => {}) : window.answer(path, options)`);
+  await look();
+  await release(/начинает устаревать.*возраст 3 ч/);
+  await run('window.fetch = window.answer');
+  await look();
+  await becomes({ seq: 2 });
+  await release(/начинает устаревать.*возраст 3 ч/);
+  assert.equal(await run(`document.getElementById('warning').hidden`), true);
+  await ask('advance 3');
+  await look();
+  await release(/устарел\..*возраст 6 ч/);
+  assert.match(await text('warning'), /ПРОГНОЗ УСТАРЕЛ · ему 6 ч/);
+  await run('scrollTo(0, document.body.scrollHeight)');
+  assert.ok(await run(`(() => {
+    const { top, bottom } = document.getElementById('warning').getBoundingClientRect();
+    return top >= 0 && bottom <= innerHeight && bottom > top;
+  })()`), 'the warning is not on the screen');
+  await fits();
+  await picture('stale');
+
+  // Touching the page does not put off the next question about the status.
+  const asks = () => seen.requests.filter((url) => url.endsWith('/status')).length;
+  const sleep70 = `Date.now = ((real) => () => real() + 70_000)(Date.now)`;
+  let before = asks();
+  await run(sleep70);
+  await tap('north');
+  await until('question about the status', () => asks() > before, 5000);
+  await until('confirmed status', async () => (await text('blocked')) === '');
+  await tap('station');
+  await becomes({ cell: STATION });
+
+  // The device has slept and the node does not answer: nothing old stays on the screen.
+  await run('window.answer = window.fetch; window.fetch = () => new Promise(() => {})');
+  await run(sleep70 + ';' + sleep70);
+  await blocked('Проверяем, не устарел');
+  await run('window.fetch = window.answer');
+  await look();
+  await until('forecast after the sleep', async () => (await text('blocked')) === '');
+
+  // Release of another kind: the banner follows the manifest.
+  await run(`window.fetch = async (path, options) => {
+    const answer = await window.answer(path, options);
+    if (!/releases\\/\\d+$/.test(path)) return answer;
+    return new Response(JSON.stringify({ ...await answer.json(), kind: 'shadow' }));
+  }`);
+  await run(sleep70 + ';' + sleep70);
+  await until('banner of the shadow mode', async () => (await text('banner')).includes('ТЕНЕВОЙ'));
+  await run('window.fetch = window.answer');
+  await becomes({ seq: 2 });
+
+  // A refused hour is not replaced by the previous one.
+  await run(`window.fetch = async (path, options) => path.includes('/layers/')
+    ? new Response('{"error":"release_damaged"}', { status: 503 }) : window.answer(path, options)`);
+  await tap('next');
+  await blocked('Узел не может отдать прогноз');
+  await run('window.fetch = window.answer');
+  await look();
+  await until('forecast after the refusal', async () => (await text('blocked')) === '');
 
   // Reasons for no forecast. The refused requests are written to the console by Chrome itself.
   assert.deepEqual(seen.problems, []);

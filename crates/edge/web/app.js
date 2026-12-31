@@ -1,22 +1,34 @@
 import {
-  BANNERS, CELLS, LAYERS, REASONS, SIDE, STATES, STATION, cellColor, colorOf, credits, decode, describe,
-  hourLabel, hourStart, local, moveOffset, valueAt,
+  CELLS, LAYERS, REASONS, SIDE, STATES, STATION, bannerOf, cellColor, colorOf, credits, decode, describe,
+  hourLabel, hourStart, local, moveOffset, sourcesText, trust, valueAt,
 } from './data.js';
 
 const API = '/map/v1';
 const PIXELS = 4;
+const TICK_MS = 1000;
 const POLL_MS = 60_000;
 const RETRY_MS = 10_000;
 const REQUEST_MS = 30_000;
 
 const el = (id) => document.getElementById(id);
 const state = { status: null, manifest: null, terrain: null, cell: STATION, offset: 0, planes: null, series: null };
+/**
+ * What the screen shows: the release, its status and the moment when that status was asked for.
+ * Apart from `state`, which may already be ahead of the screen. Null while the forecast is hidden.
+ */
+let view = null;
+let asked = null;
+let checking = false;
+let check = 0;
 let turn = 0;
-let timer = 0;
 
 /** The release or the time has moved on, so the status has to be read again. */
 class Moved extends Error {}
 class Refused extends Error {}
+
+const mark = () => ({ wall: Date.now(), steady: performance.now() });
+/** The steady clock may stand while the device sleeps, the wall clock may be set back. */
+const since = ({ wall, steady }) => Math.max(Date.now() - wall, performance.now() - steady);
 
 async function get(path) {
   const answer = await fetch(API + path, { signal: AbortSignal.timeout(REQUEST_MS) });
@@ -29,59 +41,78 @@ async function get(path) {
   return answer;
 }
 
-/** Shows either the forecast or the reason why there is none. */
+/** Hides the forecast and tells why. */
 function block(reason) {
-  el('forecast').hidden = Boolean(reason);
-  el('blocked').hidden = !reason;
-  el('blocked').textContent = reason ? REASONS[reason] : '';
-  if (reason) {
-    el('release').textContent = '';
-    // Nothing old may appear when the page comes back.
-    state.planes = state.series = null;
-  }
+  turn += 1;
+  view = null;
+  // Nothing old may appear when the forecast comes back.
+  state.planes = state.series = null;
+  el('forecast').hidden = true;
+  el('blocked').hidden = false;
+  el('blocked').textContent = REASONS[reason];
+  el('warning').hidden = true;
+  for (const id of ['release', 'sources', 'warning']) el(id).textContent = '';
+  delete document.body.dataset.shown;
 }
 
-async function refresh(again = true) {
-  clearTimeout(timer);
-  const mine = ++turn;
-  let next = POLL_MS;
+/** Asks the node what may be shown now. Choosing a point or an hour never delays it. */
+async function refresh(reload = false) {
+  const mine = ++check;
+  checking = true;
   try {
-    const status = await (await get('/status')).json();
-    if (mine !== turn) return;
-    if (status.usable_hours === 0) {
-      block(status.state in REASONS ? status.state : 'broken');
-    } else {
-      await showRelease(status, mine);
+    try {
+      await ask(mine, reload);
+    } catch (error) {
+      if (!(error instanceof Moved)) throw error;
+      await ask(mine, reload);
     }
   } catch (error) {
-    if (mine !== turn) return;
-    if (error instanceof Moved && again) return refresh(false);
-    block(error instanceof Refused || error instanceof Moved ? 'broken' : 'offline');
-    next = RETRY_MS;
+    if (mine === check) block(error instanceof Refused || error instanceof Moved ? 'broken' : 'offline');
   }
-  if (mine === turn) timer = setTimeout(refresh, next);
+  if (mine === check) checking = false;
 }
 
-async function showRelease(status, mine) {
-  const { seq, first_offset: first, usable_hours: count } = status;
-  let { manifest, terrain, offset } = state;
-  if (manifest?.seq !== seq || !state.planes) {
-    const [described, bytes] = await Promise.all([get(`/releases/${seq}`), get(`/releases/${seq}/static`)]);
-    const planes = decode(await bytes.arrayBuffer(), 2);
-    terrain = { height: planes.subarray(0, CELLS), glacier: planes.subarray(CELLS) };
-    const before = manifest;
-    manifest = await described.json();
-    offset = before ? offset + (Date.parse(before.anchor) - Date.parse(manifest.anchor)) / 3600_000 : first;
+async function ask(mine, reload) {
+  if (mine !== check) return;
+  const start = mark();
+  asked = start;
+  const status = await (await get('/status')).json();
+  if (mine !== check) return;
+  if (!(status.state in STATES) || status.usable_hours === 0) {
+    block(status.state in REASONS ? status.state : 'broken');
+    return;
   }
-  offset = moveOffset(offset, manifest.anchor, manifest.anchor, first, count);
-  if (mine !== turn) return;
-  Object.assign(state, { status, manifest, terrain, offset });
+  state.status = status;
+  state.start = start;
+  const same = view && ['seq', 'first_offset', 'usable_hours'].every((key) => view.status[key] === status[key]);
+  // What the node says about the shown release is told at once, before the new hours arrive.
+  if (view?.status.seq === status.seq) {
+    Object.assign(view, { status, start });
+    showStatus();
+  }
+  if (!same || reload) await show();
+}
+
+/** Shows what is chosen, with the release and the hours of the last status. */
+async function show() {
+  const mine = ++turn;
+  const { seq, first_offset: first, usable_hours: count } = state.status;
+  if (state.manifest?.seq !== seq || !state.planes) {
+    const [described, bytes] = await Promise.all([get(`/releases/${seq}`), get(`/releases/${seq}/static`)]);
+    const [manifest, planes] = [await described.json(), decode(await bytes.arrayBuffer(), 2)];
+    if (mine !== turn) return;
+    const terrain = { height: planes.subarray(0, CELLS), glacier: planes.subarray(CELLS) };
+    const offset = state.manifest
+      ? moveOffset(state.offset, state.manifest.anchor, manifest.anchor, first, count) : first;
+    Object.assign(state, { manifest, terrain, offset });
+  }
+  state.offset = moveOffset(state.offset, state.manifest.anchor, state.manifest.anchor, first, count);
   await load(mine);
 }
 
 /** Reads the chosen layer and point, everything comes from one release. */
 async function load(mine) {
-  const { status, manifest, terrain, offset, cell } = state;
+  const { status, start, manifest, terrain, offset, cell } = state;
   const { seq, first_offset: first, usable_hours: count } = status;
   const layer = LAYERS[el('layer').value];
   const [row, col] = [Math.floor(cell / SIDE), cell % SIDE];
@@ -93,39 +124,69 @@ async function load(mine) {
   if (mine !== turn) return;
   state.planes = { ...terrain, ...Object.fromEntries(layer.fields.map((field, i) => [field, planes[i]])) };
   state.series = point.series;
-  const banner = BANNERS[manifest.kind];
+  view = { status, start, manifest };
+  const banner = bannerOf(manifest.kind);
   el('banner').hidden = !banner;
   el('banner').textContent = banner ?? '';
   el('credits').textContent = credits(manifest.terrain);
-  showStatus();
-  block(null);
+  el('forecast').hidden = false;
+  el('blocked').hidden = true;
+  el('blocked').textContent = '';
   drawMap(layer);
   drawLegend(layer);
   drawCard(point, layer);
   drawPlot();
   document.body.dataset.shown = [seq, offset, layer.id, cell].join(' ');
+  showStatus();
 }
 
-/** Something was chosen: shows it with the release that is on the screen. */
+/** Something was chosen. A failure is explained by the status of the node. */
 async function choose(change) {
   Object.assign(state, change);
   if (!state.status) return;
-  const mine = ++turn;
-  clearTimeout(timer);
+  const mine = turn + 1;
   try {
-    await load(mine);
+    await show();
   } catch {
-    if (mine === turn) return refresh();
+    if (mine === turn) await refresh(true);
   }
-  if (mine === turn) timer = setTimeout(refresh, POLL_MS);
+}
+
+/** Changes a text only when it differs, screen readers announce every change. */
+function put(id, text) {
+  if (el(id).textContent !== text) el(id).textContent = text;
 }
 
 function showStatus() {
-  const { status, manifest } = state;
+  if (!view) return;
+  const { status, start, manifest } = view;
+  const { age, moved, block: reason } = trust(status, manifest, since(start));
+  if (reason) {
+    block(reason);
+    return;
+  }
   const published = local(Date.parse(manifest.generated));
-  const age = Math.max(0, Math.floor((Date.parse(status.now) - Date.parse(manifest.anchor)) / 3600_000));
-  el('release').textContent = `Выпуск ${manifest.seq}: ${STATES[status.state] ?? status.state}. `
-    + `Опубликован ${published.day}, ${published.time}, возраст ${age} ч, впереди ${status.usable_hours} ч.`;
+  const from = local(hourStart(manifest.anchor, status.first_offset));
+  put('release', `Выпуск ${manifest.seq}: ${moved ? 'проверяется…' : STATES[status.state]}. `
+    + `Опубликован ${published.day}, ${published.time}, возраст ${age} ч, впереди ${status.usable_hours} ч с ${from.day}, ${from.time}.`);
+  put('sources', sourcesText(manifest, age));
+  const stale = status.state === 'stale';
+  el('warning').hidden = !stale;
+  put('warning', stale ? `ПРОГНОЗ УСТАРЕЛ · ему ${age} ч, новых выпусков нет · погода могла измениться` : '');
+}
+
+/** The page watches the time by itself, even when the node does not answer. */
+function tick() {
+  showStatus();
+  if (checking) return;
+  const calm = view && !trust(view.status, view.manifest, since(view.start)).moved;
+  if (since(asked) >= (calm ? POLL_MS : RETRY_MS)) refresh();
+}
+
+/** The device has slept or the page was kept aside, what it shows may be old. */
+function wake() {
+  showStatus();
+  refresh();
 }
 
 function drawMap(layer) {
@@ -368,6 +429,11 @@ el('plot').onclick = (event) => {
   pickHour(state.status.first_offset + Math.round(part * (count - 1)));
 };
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refresh();
+  if (!document.hidden) wake();
 });
+addEventListener('pageshow', (event) => {
+  if (event.persisted) wake();
+});
+addEventListener('online', wake);
 refresh();
+setInterval(tick, TICK_MS);

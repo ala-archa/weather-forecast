@@ -7,11 +7,16 @@
 <link rel="stylesheet" href="/assets/style.css">
 <script type="module" src="/assets/app.js"></script>
 <body>
-<p id="banner" role="alert" hidden></p>
+<div id="top">
+  <p id="banner" role="alert" hidden></p>
+  <p id="warning" role="alert" hidden></p>
+</div>
+<noscript>Для карты нужен JavaScript.</noscript>
 <main>
   <header>
     <h1>Ала-Арча</h1>
     <p id="release" aria-live="polite">Загрузка…</p>
+    <p id="sources" class="small"></p>
   </header>
   <p id="blocked" role="alert" hidden></p>
   <div id="forecast" hidden>

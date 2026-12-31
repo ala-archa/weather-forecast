@@ -122,7 +122,8 @@ fn page_works_in_a_browser() {
             }
             "clock back" => map.set_clock_back(7200),
             "clock forward" => map.set_clock_back(-7200),
-            "expire" => map.advance(84 * 3600),
+            "advance 3" => map.advance(3 * 3600),
+            "expire" => map.advance(78 * 3600),
             _ => panic!("{action}"),
         }
         answers.write_all(b"done\n").unwrap();

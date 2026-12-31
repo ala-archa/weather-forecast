@@ -191,21 +191,53 @@ export function describe(hour) {
 export const STATES = {
   fresh: 'свежий',
   aging: 'начинает устаревать',
-  stale: 'УСТАРЕЛ, пользоваться с осторожностью',
+  stale: 'устарел',
 };
 
 export const REASONS = {
   empty: 'Прогноза ещё нет: узел не получил ни одного выпуска.',
   expired: 'Срок прогноза истёк, новых выпусков не было. Показывать нечего.',
   clock_unknown: 'Часы узла недостоверны. Прогноз скрыт, чтобы не показать чужой час.',
+  unconfirmed: 'Проверяем, не устарел ли прогноз…',
   offline: 'Нет связи с узлом карты. Прогноз скрыт до её восстановления.',
   broken: 'Узел не может отдать прогноз. Показывать нечего.',
 };
 
-export const BANNERS = {
+const BANNERS = {
   synthetic: 'ДЕМО · погода вымышленная · для выхода в горы не использовать',
   shadow: 'ТЕНЕВОЙ РЕЖИМ · прогноз не проверен · для выхода в горы не использовать',
 };
+
+/** Only an operational release goes without a banner, an unknown kind is not trusted. */
+export const bannerOf = (kind) =>
+  kind === 'operational' ? null : BANNERS[kind] ?? 'НЕИЗВЕСТНЫЙ ВИД ВЫПУСКА · для выхода в горы не использовать';
+
+/** For how long the last answer of the node may be relied on. */
+export const TRUST_MS = 120_000;
+
+/**
+ * What may still be said about a release some time after the node has described it.
+ * `block` is the reason to hide it, `moved` tells that another hour has begun.
+ */
+export function trust(status, manifest, elapsed) {
+  const passed = Date.parse(status.now) - Date.parse(manifest.anchor);
+  const hours = (ms) => Math.max(0, Math.floor(ms / HOUR_MS));
+  const age = hours(passed + elapsed);
+  let block = null;
+  if (age >= manifest.hours) block = 'expired';
+  else if (elapsed >= TRUST_MS) block = 'unconfirmed';
+  return { age, block, moved: age > hours(passed) };
+}
+
+/** Input data of a release: it may be new and still rest on old runs. */
+export function sourcesText(manifest, age) {
+  const inits = manifest.sources.map(({ init }) => Date.parse(init));
+  const oldest = Math.min(...inits);
+  const { day, time } = local(oldest);
+  const old = age + Math.floor((Date.parse(manifest.anchor) - oldest) / HOUR_MS);
+  const names = [...new Set(manifest.sources.map(({ id }) => id))].join(', ');
+  return `Источники: ${names}. Самый старый расчёт моделей начат ${day}, ${time}, ${old} ч назад.`;
+}
 
 const GLACIERS = 'Ледники: RGI 7.0 Consortium (2023), doi:10.5067/f6jmovy5navz, CC BY 4.0, пересчитаны в долю ячейки.';
 const TERRAINS = {
