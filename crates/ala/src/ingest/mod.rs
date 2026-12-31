@@ -3,6 +3,7 @@
 mod checks;
 mod decode;
 mod demo;
+mod drift;
 mod ensembles;
 mod excerpt;
 mod iodc;
@@ -21,6 +22,7 @@ pub mod wis2;
 pub use self::checks::{LOOKBACK, Suspicions, check_jumps, check_stuck, check_temperature};
 pub use self::decode::{DecodeError, Decoder};
 pub use self::demo::DemoDecoder;
+pub use self::drift::{DriftPlace, past_errors};
 pub use self::ensembles::{ENSEMBLE_FIELDS, EnsembleFields};
 pub use self::excerpt::Excerpt;
 pub use self::iodc::{Cycle, IodcEntry, IodcError, IodcProduct, iodc_entry};

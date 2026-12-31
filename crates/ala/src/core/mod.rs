@@ -7,6 +7,7 @@ mod blend;
 mod chances;
 mod cold;
 mod column;
+mod drift;
 mod facts;
 mod forecast;
 mod ground;
@@ -30,6 +31,7 @@ pub use self::cold::{COLD_C, ColdCase, Risk, Spell, cold_risk, cold_spells};
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
+pub use self::drift::{Drift, DriftWay, PastError, drifts};
 pub use self::facts::at_least;
 pub use self::forecast::{
     GustVoice, HourAir, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
