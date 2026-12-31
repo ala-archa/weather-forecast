@@ -321,7 +321,11 @@ async fn foreign_file_has_no_numbers() {
     stand.add(Product::CloudBase, SCAN, example("CloudBase-km"));
     let (report, lines) = stand.load().await;
     assert_eq!((report.new, report.rejected), (6, 1));
-    assert!(lines.iter().any(|line| line.contains("the unit of CldBaseHght is not known")));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("the unit of CldBaseHght is not known"))
+    );
 
     // Another product has other fields.
     let stand = Stand::new("foreign");
