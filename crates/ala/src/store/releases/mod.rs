@@ -15,8 +15,8 @@ use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, join_blocks, received_byte
 use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
 use crate::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use crate::wire::{
-    AdmissionError, BlockId, Expected, MANIFEST_MAX_BYTES, Manifest, Missing, Object, ObjectEntry,
-    ObjectError, ObjectId, VerifiedRelease, VerifyError,
+    AdmissionError, BlockId, Expected, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing,
+    Object, ObjectEntry, ObjectError, ObjectId, VerifiedRelease, VerifyError,
 };
 
 mod receive;
@@ -66,6 +66,8 @@ pub enum ReleaseError {
     DatabaseLost(PathBuf),
     #[error("release database holds a wrong value: {0}")]
     DatabaseValue(String),
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
     #[error(transparent)]
     NotAdmitted(#[from] AdmissionError),
     #[error("release {0} is known with other contents")]
@@ -202,6 +204,20 @@ impl ReleaseStore {
         read: impl FnMut(&ObjectEntry) -> io::Result<Vec<u8>>,
     ) -> Result<Installed, ReleaseError> {
         self.install_with(manifest, now, read, |_| {})
+    }
+
+    /// Installs a release from a directory with `manifest.json` and its objects.
+    pub fn import(
+        &mut self,
+        dir: &Path,
+        now: UtcInstant,
+    ) -> Result<(Seq, Installed), ReleaseError> {
+        let path = dir.join(MANIFEST);
+        let body = read_bounded(&path, MANIFEST_MAX_BYTES as u64).map_err(at(&path))?;
+        let manifest = Manifest::parse(body)?;
+        let seq = manifest.release().seq;
+        let installed = self.install(manifest, now, |entry| read_object(dir, entry))?;
+        Ok((seq, installed))
     }
 
     fn install_with(
@@ -714,6 +730,17 @@ impl StoredRelease {
             .unpack(&bytes)
             .map_err(|error| damaged(seq, format_args!("{id}: {error}")))?;
         Ok(Some(object))
+    }
+
+    /// Compressed bytes of one object, exactly as the manifest describes them.
+    pub fn packed(&self, entry: &ObjectEntry) -> Result<Vec<u8>, ReleaseError> {
+        let seq = self.manifest.release().seq;
+        let bytes = read_object(&self.dir, entry)
+            .map_err(|error| read_error(&self.dir, seq, &object_name(entry.id), error))?;
+        if Sha256Digest::of(&bytes) != entry.sha256 {
+            return Err(damaged(seq, format_args!("{} is changed", entry.id)));
+        }
+        Ok(bytes)
     }
 
     /// Checks every object, as before the installation.

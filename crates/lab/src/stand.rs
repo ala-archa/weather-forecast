@@ -117,7 +117,7 @@ pub fn up(config: &Path) -> Outcome<()> {
         stand.lab.logs_dir().canonicalize()?.display()
     );
     println!(
-        "link limits are not applied yet: {} bit/s, RTT {} ms, failure after {} blocks",
+        "link: {} bit/s, RTT {} ms, breaks after {} blocks",
         link.rate_bps, link.rtt_ms, link.fail_after_blocks
     );
     Ok(())
@@ -160,6 +160,20 @@ pub fn advance(config: &Path, seconds: u32) -> Outcome<()> {
     let clock = LabClock::open(stand.lab.clock_file());
     clock.advance(seconds)?;
     println!("stand time {}", clock.read()?.utc.second());
+    Ok(())
+}
+
+/// Breaks or restores the link between the nodes, also while they are stopped.
+pub fn link(config: &Path, is_up: bool) -> Outcome<()> {
+    let stand = Stand::open(config)?;
+    stand.ensure_prepared()?;
+    let file = stand.lab.link_down_file();
+    if !is_up {
+        fs::write(file, b"")?;
+    } else if file.exists() {
+        fs::remove_file(file)?;
+    }
+    println!("the link is {}", if is_up { "up" } else { "down" });
     Ok(())
 }
 

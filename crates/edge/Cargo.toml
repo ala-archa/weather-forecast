@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 ala.workspace = true
 axum = { workspace = true, features = ["query"] }
-hyper.workspace = true
+hyper = { workspace = true, features = ["server"] }
 hyper-util.workspace = true
 rustls.workspace = true
 serde.workspace = true

@@ -1,20 +1,27 @@
 //! Valley server: ingest, forecast and delivery.
 
+mod courier;
 mod demo_inputs;
 
 use std::convert::Infallible;
 use std::error::Error;
 use std::ffi::OsString;
+use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
 use ala::config::{ConfigError, Loaded, ValleySettings, load_valley, load_valley_in_lab};
 use ala::node::{Node, log};
-use ala::store::{Ledger, SnapshotStore};
+use ala::store::{Installed, Ledger, ReleaseStore, SnapshotStore};
+use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
 
 const USAGE_ERROR: u8 = 2;
+/// Releases that wait for the delivery, below the state directory.
+const OUTBOX: &str = "outbox";
+/// The last release and those that the hut may still be receiving.
+const OUTBOX_KEEP: u32 = 3;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -35,14 +42,26 @@ fn main() -> ExitCode {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             run(config)
         }
-        [command, ..] if command == "run" => {
-            eprintln!("valley: only the test stand is supported yet, use run --lab");
+        [command, lab_flag, lab, project, node, release]
+            if command == "import" && lab_flag == "--lab" =>
+        {
+            let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
+            import(config, Path::new(release))
+        }
+        [command, ..] if command == "run" || command == "import" => {
+            eprintln!(
+                "valley: only the test stand is supported yet, use {} --lab",
+                command.display()
+            );
             ExitCode::from(USAGE_ERROR)
         }
         _ => {
             eprintln!("Usage: valley --version");
             eprintln!("       valley check-config <project.yaml> <valley.yaml>");
             eprintln!("       valley run --lab <lab.yaml> <project.yaml> <valley.yaml>");
+            eprintln!(
+                "       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>"
+            );
             ExitCode::from(USAGE_ERROR)
         }
     }
@@ -55,6 +74,41 @@ fn run(config: Result<Loaded<ValleySettings>, ConfigError>) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Hands a ready release over to the delivery, the node must be stopped.
+fn import(config: Result<Loaded<ValleySettings>, ConfigError>, release: &Path) -> ExitCode {
+    let imported = config.map_err(Into::into).and_then(|config| {
+        let mut node = Node::start("valley", &config)?;
+        let mut outbox = open_outbox(&config)?;
+        Ok::<_, Box<dyn Error>>(outbox.import(release, node.now()?)?)
+    });
+    match imported {
+        Ok((seq, Installed::New)) => println!("release {seq} waits for the delivery"),
+        Ok((seq, Installed::Unchanged)) => println!("release {seq} is already there"),
+        Err(error) => {
+            eprintln!("valley: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn Error>> {
+    let root = config.node.root.join(OUTBOX);
+    fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let expected = Expected {
+        mode: config.node.mode,
+        stream: config.node.stream.clone(),
+        grid: config.project.area.grid(),
+    };
+    let clock_error_s = config.project.clock.clock_error_s;
+    Ok(ReleaseStore::open(
+        &root,
+        expected,
+        clock_error_s,
+        OUTBOX_KEEP,
+    )?)
+}
+
 /// Closes every hour with a snapshot of its inputs.
 fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> {
     let node = Node::start("valley", config)?;
@@ -64,6 +118,15 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
     if let Some(cutoff) = store.last_cutoff()? {
         ledger.restore_cutoff(cutoff);
     }
+    let mut outbox = open_outbox(config)?;
+    // A damaged release must not stop the server, the next one may still come.
+    if let Err(error) = outbox.check_active() {
+        log(
+            "valley",
+            format_args!("the last release is unusable: {error}"),
+        );
+    }
+    courier::start(config, config.node.root.join(OUTBOX))?;
     let mut inputs = config
         .lab
         .as_ref()

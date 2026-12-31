@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Manifest, ObjectEntry, ObjectId};
 use crate::domain::{Seq, Sha256Digest};
@@ -37,14 +37,16 @@ impl ObjectEntry {
 }
 
 /// What a node still needs to have a release, nothing when it is whole.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Missing {
     pub seq: Seq,
     pub manifest_sha256: Sha256Digest,
     pub missing: Vec<MissingBlocks>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MissingBlocks {
     pub id: ObjectId,
     pub blocks: Vec<u32>,

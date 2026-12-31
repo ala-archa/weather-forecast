@@ -124,10 +124,65 @@ impl Stand {
     }
 
     fn import(&self, release: &str) {
+        self.import_to("edge", release);
+    }
+
+    /// Changes the configuration of the stopped stand.
+    fn configure(&self, name: &str, changes: &[(&str, &str)]) {
+        let file = self.dir.join(format!("config/{name}.yaml"));
+        let mut text = fs::read_to_string(&file).unwrap();
+        for (old, new) in changes {
+            assert_eq!(text.matches(old).count(), 1, "{old}");
+            text = text.replace(old, new);
+        }
+        fs::write(file, text).unwrap();
+    }
+
+    fn link(&self, state: &str) {
+        let output = self.lab("link", &[state]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    /// Gives the stopped valley server a release of the current hour. One of its objects
+    /// has four blocks. The size is that of all objects.
+    fn publish(&self, seq: u64) -> u64 {
+        let source = format!("{SPEC}/fixtures/complete");
+        let dir = self.dir.join(format!("release-{seq}"));
+        fs::create_dir(&dir).unwrap();
+        let manifest = fs::read(format!("{source}/manifest.json")).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        let status = text(&self.lab("status", &[]));
+        let now = status.split_once("stand time ").unwrap().1.trim();
+        let hour = format!("{}:00:00Z", &now[..13]);
+        manifest["seq"] = seq.into();
+        manifest["anchor"] = hour.clone().into();
+        manifest["cutoff"] = hour.into();
+        manifest["generated"] = now.into();
+        let mut bytes = 0;
+        for object in manifest["objects"].as_array_mut().unwrap() {
+            let name = format!("{}.zst", object["id"].as_str().unwrap());
+            let file = dir.join(&name);
+            if name == "h003.zst" {
+                let packed = fs::read(format!("{source}/{name}")).unwrap();
+                let plain = without_compression(object, &packed);
+                object["bytes"] = plain.len().into();
+                object["sha256"] = ala::domain::Sha256Digest::of(&plain).to_string().into();
+                fs::write(file, plain).unwrap();
+            } else {
+                std::os::unix::fs::symlink(format!("{source}/{name}"), file).unwrap();
+            }
+            bytes += object["bytes"].as_u64().unwrap();
+        }
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        self.import_to("valley", dir.to_str().unwrap());
+        bytes
+    }
+
+    fn import_to(&self, node: &str, release: &str) {
         let config = self.dir.join("config");
-        let output = Command::new(Path::new(LAB).with_file_name("edge"))
+        let output = Command::new(Path::new(LAB).with_file_name(node))
             .args(["import", "--lab"])
-            .args(["lab", "project", "edge"].map(|name| config.join(format!("{name}.yaml"))))
+            .args(["lab", "project", node].map(|name| config.join(format!("{name}.yaml"))))
             .arg(release)
             .output()
             .unwrap();
@@ -186,6 +241,25 @@ impl Stand {
         files.sort();
         files
     }
+}
+
+/// The same hour in a valid frame that is not compressed.
+fn without_compression(entry: &serde_json::Value, packed: &[u8]) -> Vec<u8> {
+    let entry: ala::wire::ObjectEntry = serde_json::from_value(entry.clone()).unwrap();
+    let ala::wire::Object::Hour(hour) = entry.unpack(packed).unwrap() else {
+        panic!("not an hour");
+    };
+    let raw = hour.as_bytes();
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+    frame.extend(u32::try_from(raw.len()).unwrap().to_le_bytes());
+    let mut parts = raw.chunks(1 << 17).peekable();
+    while let Some(part) = parts.next() {
+        let last = u32::from(parts.peek().is_none());
+        let header = last | u32::try_from(part.len()).unwrap() << 3;
+        frame.extend(&header.to_le_bytes()[..3]);
+        frame.extend(part);
+    }
+    frame
 }
 
 impl Drop for Stand {
@@ -1083,4 +1157,261 @@ fn published_release_replaces_the_shown_one_at_once() {
     assert!(log.contains("went back to an earlier release"), "{log}");
     let (_, status) = private_call(&stand, PRIVATE_STATUS, b"");
     assert_eq!(status["high_water"], first + 2);
+}
+
+/// Stand whose link is fast, but breaks after every seventh block.
+fn with_breaking_link(test: &str) -> Stand {
+    let stand = Stand::prepared(test);
+    stand.configure(
+        "lab",
+        &[
+            ("rate_bps: 800000", "rate_bps: 80000000"),
+            ("rtt_ms: 300", "rtt_ms: 4"),
+        ],
+    );
+    stand.configure(
+        "valley",
+        &[
+            ("poll_seconds: 120", "poll_seconds: 1"),
+            ("max_backoff_s: 300", "max_backoff_s: 2"),
+        ],
+    );
+    stand
+}
+
+fn numbers(stand: &Stand) -> [u64; 3] {
+    let (_, status) = private_call(stand, PRIVATE_STATUS, b"");
+    ["active", "pending", "high_water"].map(|name| status[name].as_u64().unwrap())
+}
+
+/// Objects that the node still needs.
+fn needed(stand: &Stand, seq: u64) -> usize {
+    let (code, answer) = private_call(stand, &format!("GET /sync/v1/releases/{seq}"), b"");
+    if code == 200 {
+        answer["missing"].as_array().unwrap().len()
+    } else {
+        usize::MAX
+    }
+}
+
+fn wait_for_active(stand: &Stand, seq: u64) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while numbers(stand)[0] != seq {
+        assert!(Instant::now() < deadline, "{seq}: {}", stand.log("valley"));
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Runs until the node has some of the release, but no more than the given share of
+/// it is missing, and breaks the link.
+fn receive_a_part(stand: &Stand, seq: u64, objects_left: usize) -> usize {
+    stand.link("up");
+    stand.up();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while needed(stand, seq) > objects_left {
+        assert!(Instant::now() < deadline, "{}", stand.log("valley"));
+        thread::sleep(Duration::from_millis(20));
+    }
+    stand.link("down");
+    // What was on its way has to arrive.
+    thread::sleep(Duration::from_millis(300));
+    needed(stand, seq)
+}
+
+#[test]
+fn breaking_link_does_not_repeat_confirmed_blocks() {
+    let stand = with_breaking_link("breaking");
+    let bytes = stand.publish(1);
+    stand.up();
+    wait_for_active(&stand, 1);
+    assert_eq!(stand.status().1, Some(1));
+    wait_until("the delivery is reported", || {
+        stand.log("valley").contains("release 1 is delivered")
+    });
+    // The next poll finds nothing to do.
+    thread::sleep(Duration::from_secs(2));
+    let polls = |log: &str| log.matches("connection").count();
+    assert!(polls(&stand.log("relay")) > 5);
+    stand.down();
+
+    let log = stand.log("relay");
+    let breaks = log.matches("broken on purpose").count() as u64;
+    assert!(breaks >= bytes / (7 * 262_144), "{log}");
+    let sent: u64 = log
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" bytes to the edge")?
+                .0
+                .rsplit(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .sum();
+    // Every break loses one block at most, 10 kB are for the requests of a connection.
+    let connections = polls(&log) as u64;
+    let allowed = bytes + bytes / 20 + breaks * 262_144 + connections * 10_000;
+    assert!(sent > bytes && sent < allowed, "{sent} of {bytes}: {log}");
+}
+
+#[test]
+fn outage_of_six_hours() {
+    miss_releases("outage-6", 6);
+}
+
+#[test]
+fn outage_of_two_days() {
+    miss_releases("outage-48", 48);
+}
+
+#[test]
+fn outage_of_a_week() {
+    miss_releases("outage-168", 7 * 24);
+}
+
+fn miss_releases(test: &str, hours: u64) {
+    let stand = with_breaking_link(test);
+    stand.publish(1);
+    // Breaks so often that even a busy machine stops it long before the half.
+    let (often, seldom) = ("fail_after_blocks: 2", "fail_after_blocks: 7");
+    stand.configure("lab", &[(seldom, often)]);
+    let left = receive_a_part(&stand, 1, 84);
+    assert!(left > 43, "{left}");
+    assert_eq!(numbers(&stand), [0, 1, 1]);
+    stand.down();
+    stand.configure("lab", &[(often, seldom)]);
+    // The valley server makes two more releases, only the last one is of use.
+    for (seq, hours) in [(2, hours - 1), (3, 1)] {
+        let seconds = (hours * 3600).to_string();
+        assert!(stand.lab("advance", &[&seconds]).status.success());
+        stand.publish(seq);
+    }
+    // Certificates of the stand live for two days.
+    stand.prepare();
+    stand.link("up");
+    stand.up();
+    wait_for_active(&stand, 3);
+    assert_eq!(numbers(&stand), [3, 0, 3]);
+    let log = stand.log("edge");
+    assert!(!log.contains("release 2 is announced"), "{log}");
+    assert!(!log.contains("release 1 is active"), "{log}");
+}
+
+#[test]
+fn nearly_received_release_is_finished_first() {
+    let stand = with_breaking_link("nearly");
+    stand.publish(1);
+    let left = receive_a_part(&stand, 1, 40);
+    assert!(left > 0 && left <= 40, "{left}");
+    stand.down();
+    stand.publish(2);
+    stand.link("up");
+    stand.up();
+    wait_for_active(&stand, 2);
+    let log = stand.log("edge");
+    let active: Vec<_> = log
+        .lines()
+        .filter(|line| line.ends_with("is active"))
+        .collect();
+    assert_eq!(
+        active,
+        ["sync: release 1 is active", "sync: release 2 is active"]
+    );
+}
+
+#[test]
+fn refused_release_is_offered_once() {
+    let stand = with_breaking_link("refused");
+    stand.publish(1);
+    stand.up();
+    wait_for_active(&stand, 1);
+    stand.down();
+    // The hut has gone further, for example after the database of the valley was lost.
+    stand.import_to("edge", stand.dir.join("release-1").to_str().unwrap());
+    let ahead = stand.dir.join("release-9");
+    stand.publish(9);
+    stand.import_to("edge", ahead.to_str().unwrap());
+    fs::remove_dir_all(stand.state("valley/outbox")).unwrap();
+    stand.publish(5);
+    stand.up();
+    wait_until("the problem is reported", || {
+        stand
+            .log("valley")
+            .contains("the node has accepted number 9, release 5 is not newer")
+    });
+    assert_eq!(numbers(&stand), [9, 0, 9]);
+    stand.down();
+    stand.publish(10);
+    // It ends while the stand is stopped, so the node will not take it.
+    assert!(
+        stand
+            .lab("advance", &[&(90 * 3600).to_string()])
+            .status
+            .success()
+    );
+    stand.prepare();
+    stand.up();
+    wait_until("the refusal is reported", || {
+        stand
+            .log("valley")
+            .contains("release 10 is refused: release_expired")
+    });
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        stand
+            .log("edge")
+            .matches("all hours of the release")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn valley_server_gives_nothing_to_another_node() {
+    let stand = with_breaking_link("impostor");
+    stand.publish(1);
+    // Our authority has signed it, but for another name.
+    for kind in ["pem", "key"] {
+        let from = stand.state(&format!("pki/impostor.{kind}"));
+        fs::copy(from, stand.state(&format!("pki/edge.{kind}"))).unwrap();
+    }
+    stand.up();
+    wait_until("the certificate is refused", || {
+        stand.log("valley").contains("not valid for name")
+    });
+    let log = stand.log("edge");
+    assert!(!log.contains("announced"), "{log}");
+}
+
+#[test]
+fn delivery_waits_for_the_time_of_the_node() {
+    let stand = with_breaking_link("no-time");
+    stand.publish(1);
+    stand.link("down");
+    stand.up();
+    stand.set_clock_back(1800);
+    stand.link("up");
+    wait_until("the reason is reported", || {
+        stand
+            .log("valley")
+            .contains("the node does not know the time")
+    });
+    assert_eq!(numbers(&stand), [0, 0, 0]);
+    stand.set_clock_back(-1800);
+    wait_for_active(&stand, 1);
+}
+
+#[test]
+fn valley_server_learns_that_its_certificate_is_refused() {
+    let stand = with_breaking_link("refused-client");
+    for kind in ["pem", "key"] {
+        let from = stand.state(&format!("pki/stranger.{kind}"));
+        fs::copy(from, stand.state(&format!("pki/valley.{kind}"))).unwrap();
+    }
+    stand.up();
+    wait_until("the refusal is reported", || {
+        stand
+            .log("valley")
+            .contains("received fatal alert: BadCertificate")
+    });
 }

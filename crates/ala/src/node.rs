@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use crate::clock::{Clock, ClockError, ClockGuard, LabClock};
 use crate::config::{Loaded, NodeSettings};
 use crate::domain::UtcInstant;
 use crate::store::{FileLock, Owner};
+use crate::wire::Moment;
 
 /// Written to the standard output once the node has started.
 pub const READY: &str = "ready";
@@ -49,6 +51,36 @@ impl TrustedClock {
 
     pub fn now(&mut self) -> Result<UtcInstant, ClockError> {
         self.guard.now(&self.clock)
+    }
+}
+
+/// Small corrections of an idle clock must not add up to a jump.
+const WATCH_PERIOD: Duration = Duration::from_secs(30);
+
+/// Clock of the node, shared by the threads of one process.
+#[derive(Debug)]
+pub struct SharedClock(Mutex<TrustedClock>);
+
+impl SharedClock {
+    /// Trusts the time that is shown now and watches it from then on.
+    pub fn open<T>(config: &Loaded<T>) -> Result<Arc<Self>, Box<dyn Error>> {
+        let shared = Arc::new(Self(Mutex::new(TrustedClock::open(config)?)));
+        let watched = Arc::clone(&shared);
+        thread::Builder::new().spawn(move || {
+            loop {
+                watched.moment().ok();
+                thread::sleep(WATCH_PERIOD);
+            }
+        })?;
+        Ok(shared)
+    }
+
+    pub fn moment(&self) -> Result<Moment, ClockError> {
+        let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        clock
+            .now()
+            .map(Moment::Trusted)
+            .or_else(|_| clock.shown().map(Moment::Untrusted))
     }
 }
 

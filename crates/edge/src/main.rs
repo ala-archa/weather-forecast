@@ -1,6 +1,5 @@
 //! Hut node: observation journal, package receiver and map.
 
-mod clock;
 mod http;
 mod map;
 mod page;
@@ -16,8 +15,8 @@ use std::process::ExitCode;
 
 use ala::config::{ConfigError, EdgeSettings, Loaded, load_edge, load_edge_in_lab};
 use ala::node::{Node, log};
-use ala::store::{Installed, ReleaseStore, read_bounded};
-use ala::wire::{Expected, MANIFEST_MAX_BYTES, Manifest, OBJECT_MAX_BYTES};
+use ala::store::{Installed, ReleaseStore};
+use ala::wire::Expected;
 
 const USAGE_ERROR: u8 = 2;
 
@@ -147,17 +146,9 @@ fn import(config: Result<Loaded<EdgeSettings>, ConfigError>, release: &Path) -> 
 
 /// Installs a release from a directory, as long as none can be received.
 fn import_release(config: &Loaded<EdgeSettings>, release: &Path) -> Result<String, Box<dyn Error>> {
-    let path = release.join("manifest.json");
-    let body = read_bounded(&path, MANIFEST_MAX_BYTES as u64)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    let manifest = Manifest::parse(body)?;
-    let seq = manifest.release().seq;
     let mut node = Node::start("edge", config)?;
     let mut store = open_store(config)?;
-    let installed = store.install(manifest, node.now()?, |entry| {
-        let path = release.join(format!("{}.zst", entry.id));
-        read_bounded(&path, u64::from(OBJECT_MAX_BYTES))
-    })?;
+    let (seq, installed) = store.import(release, node.now()?)?;
     Ok(match installed {
         Installed::New => format!("release {seq} is active"),
         Installed::Unchanged => format!("release {seq} is already active"),

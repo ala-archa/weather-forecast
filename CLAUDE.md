@@ -36,7 +36,10 @@ make lab-test       # чтение всех фикстур без сети
 make lab-up         # оба узла и карта в изолированной сети, состояние в var/lab
 make lab-status     # и lab-down: остановка с сохранением состояния
 cargo run -p lab -- advance config 3600  # сдвинуть время стенда на час
-# Поставить выпуск на остановленный стенд
+cargo run -p lab -- link config down     # разорвать связь между узлами, up — восстановить
+# Поставить выпуск в очередь долины на остановленном стенде, дальше он доставится сам
+cargo run -p valley -- import --lab config/lab.yaml config/project.yaml config/valley.yaml <каталог с manifest.json>
+# То же прямо на узел хижины, без доставки
 cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml

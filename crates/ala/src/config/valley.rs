@@ -8,6 +8,9 @@ use super::check::{Check, has_credentials};
 use crate::domain::{Mode, StreamId};
 use crate::wire::BLOCK_BYTES;
 
+/// A block has to pass in the 30 s that the node waits for it.
+pub(super) const MIN_LINK_BPS: u32 = 80_000;
+
 #[derive(Debug, Clone)]
 pub struct ValleySettings {
     pub mode: Mode,
@@ -143,7 +146,7 @@ fn check_link(check: &mut Check<'_>, raw: RawLink, mode: Mode) -> Option<ValleyL
     check.absolute("link.client_cert", &raw.client_cert);
     check.absolute("link.client_key", &raw.client_key);
     check.absolute("link.ca", &raw.ca);
-    check.range("link.rate_bps", raw.rate_bps, 8_000..=80_000_000);
+    check.range("link.rate_bps", raw.rate_bps, MIN_LINK_BPS..=80_000_000);
     check.range("link.poll_seconds", raw.poll_seconds, 1..=3600);
     check.equal("link.block_bytes", raw.block_bytes, BLOCK_BYTES);
     check.range("link.timeout_s", raw.timeout_s, 1..=300);

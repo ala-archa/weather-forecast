@@ -1,6 +1,6 @@
 # Test certificates for the time of the stand: NEW_DIRECTORY NOT_BEFORE NOT_AFTER.
 # The same set as lab/make-test-pki.sh of the specification makes for the host time, and
-# clients that have to be refused.
+# others that have to be refused.
 set -eu
 umask 077
 mkdir -- "$1"
@@ -27,6 +27,7 @@ certificate() {
 authority test-ca
 authority foreign-ca
 certificate edge edge.test serverAuth test-ca "$from" "$until"
+certificate impostor other.test serverAuth test-ca "$from" "$until"
 certificate valley valley.test clientAuth test-ca "$from" "$until"
 certificate stranger stranger.test clientAuth test-ca "$from" "$until"
 certificate foreign valley.test clientAuth foreign-ca "$from" "$until"

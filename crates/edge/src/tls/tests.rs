@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
 
 use super::*;
 

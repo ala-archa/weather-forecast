@@ -1,8 +1,9 @@
 //! Runs inside of the isolated namespaces and owns both nodes.
 
 use std::fs;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,12 +22,12 @@ const POLL: Duration = Duration::from_millis(100);
 /// Any identifier except root works, files still belong to the developer.
 const NODE_USER: &str = "1000";
 
-/// Processes of the stand: the name of the log, the program and its command. Those of
-/// one program share its place.
-const PROCESSES: [(&str, &str, &str); 3] = [
-    ("valley", "valley", "run"),
-    ("edge", "edge", "run"),
-    ("map", "edge", "map"),
+/// Processes of the stand: the name of the log, the place, the program and its command.
+const PROCESSES: [(&str, &str, &str, &str); 4] = [
+    ("relay", "valley", "lab", "relay"),
+    ("valley", "valley", "valley", "run"),
+    ("edge", "edge", "edge", "run"),
+    ("map", "edge", "edge", "map"),
 ];
 
 struct Place {
@@ -45,20 +46,22 @@ pub fn supervise(config: &Path) -> Outcome<()> {
 
     let cpus = allowed_cpus(&fs::read_to_string("/proc/self/status")?)?;
     let (valley, edge) = (&stand.lab.valley, &stand.lab.edge);
+    // Several stands at once must not crowd on the same processors.
+    let first = RandomState::new().build_hasher().finish() as u32 % 1024;
     let (valley_address, edge_address) = (VALLEY_ADDRESS.to_string(), EDGE_ADDRESS.to_string());
     let places = [
         Place {
             name: "valley",
             address: valley_address.clone(),
             peer: edge_address.clone(),
-            cpus: take_cpus(&cpus, 0, valley.threads),
+            cpus: take_cpus(&cpus, first, valley.threads),
             memory_mib: valley.memory_mib,
         },
         Place {
             name: "edge",
             address: edge_address,
             peer: valley_address,
-            cpus: take_cpus(&cpus, valley.threads, edge.threads),
+            cpus: take_cpus(&cpus, first + valley.threads, edge.threads),
             memory_mib: edge.memory_mib,
         },
     ];
@@ -75,9 +78,9 @@ pub fn supervise(config: &Path) -> Outcome<()> {
     }
 
     let mut nodes = Vec::new();
-    for (name, program, command) in PROCESSES {
-        for place in places.iter().filter(|place| place.name == program) {
-            let mut child = start_node(&stand, place, &lab, name, command)?;
+    for (name, node, program, command) in PROCESSES {
+        for place in places.iter().filter(|place| place.name == node) {
+            let mut child = start_node(&stand, place, &lab.with_file_name(program), name, command)?;
             wait_ready(&mut child, NODE_TIMEOUT)
                 .map_err(|error| format!("{name} did not start, {error}, see its log"))?;
             nodes.push((name, child));
@@ -140,10 +143,11 @@ fn hide_host_services() -> Outcome<()> {
             run(&["-t", "tmpfs", "-o", "mode=755", "tmpfs", dir])?;
         }
     }
+    // The valley server reaches the other node only through the relay.
     let hosts = "/run/hosts";
     fs::write(
         hosts,
-        format!("127.0.0.1 localhost\n{EDGE_ADDRESS} {EDGE_HOST}\n"),
+        format!("127.0.0.1 localhost\n{VALLEY_ADDRESS} {EDGE_HOST}\n"),
     )?;
     run(&["--bind", hosts, "/etc/hosts"])
 }
@@ -196,11 +200,10 @@ fn inside(place: &Place, program: &Path) -> Outcome<Command> {
 fn start_node(
     stand: &Stand,
     place: &Place,
-    lab: &Path,
+    program: &Path,
     name: &str,
     subcommand: &str,
 ) -> Outcome<Child> {
-    let program: PathBuf = lab.with_file_name(place.name);
     if !program.is_file() {
         return Err(format!("{} is not built", program.display()).into());
     }

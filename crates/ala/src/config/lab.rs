@@ -5,6 +5,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::check::Check;
+use super::valley::MIN_LINK_BPS;
 use super::{Algorithm, EdgeSettings, LocalUrl, Problem, ProjectSettings, Terrain, ValleySettings};
 use crate::domain::{Mode, StreamId, UtcSecond};
 
@@ -14,7 +15,7 @@ pub const EDGE_ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
 /// Name of the edge node in its test certificate.
 pub const EDGE_HOST: &str = "edge.test";
 
-const SYNC_PORT: u16 = 9443;
+pub const SYNC_PORT: u16 = 9443;
 const SYNC_URL: &str = "https://edge.test:9443/sync/v1";
 const VALLEY_SAN: &str = "valley.test";
 const PROMETHEUS_URL: &str = "http://127.0.0.1:9090";
@@ -65,6 +66,11 @@ impl LabSettings {
 
     pub fn clock_file(&self) -> PathBuf {
         self.root.join("clock.json")
+    }
+
+    /// Its presence breaks the link between the nodes.
+    pub fn link_down_file(&self) -> PathBuf {
+        self.root.join("link.down")
     }
 
     pub(super) fn apply_project(&self, project: &mut ProjectSettings) {
@@ -162,7 +168,11 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<LabSettings, Vec<Problem>> 
     check.range("valley.memory_mib", raw.valley.memory_mib, 512..=1_048_576);
     check.range("edge.threads", raw.edge.threads, 1..=1024);
     check.range("edge.memory_mib", raw.edge.memory_mib, 64..=1_048_576);
-    check.range("link.rate_bps", raw.link.rate_bps, 8_000..=80_000_000);
+    check.range(
+        "link.rate_bps",
+        raw.link.rate_bps,
+        MIN_LINK_BPS..=80_000_000,
+    );
     check.range("link.rtt_ms", raw.link.rtt_ms, 0..=60_000);
     let urls = check
         .parsed("link", Url::parse(SYNC_URL))

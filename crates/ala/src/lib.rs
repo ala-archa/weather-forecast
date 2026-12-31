@@ -10,6 +10,7 @@ pub mod geo;
 pub mod ingest;
 pub mod node;
 pub mod store;
+pub mod tls;
 pub mod wire;
 
 /// Version of the forecast package format, the `schema` field of a manifest.

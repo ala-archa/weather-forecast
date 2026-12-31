@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{MIN_HOURS, Manifest};
 use crate::domain::{Seq, StreamId, UtcInstant, UtcSecond};
@@ -120,7 +120,8 @@ impl PublicStatus {
 }
 
 /// Answer of the private status request, numbers are 0 when there is no release.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SyncStatus {
     pub stream: StreamId,
     /// The largest number ever accepted.

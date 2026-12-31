@@ -23,16 +23,15 @@ use tokio::time;
 
 use ala::config::{EdgeSettings, Loaded};
 use ala::domain::{Seq, Sha256Digest, StreamId, UtcInstant};
-use ala::node::log;
+use ala::node::{SharedClock, log};
 use ala::store::{Installed, ReleaseError, ReleaseStore, free_bytes};
 use ala::wire::{
     AdmissionError, BLOCK_BYTES, BlockId, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing,
     Moment, ObjectError, ObjectId, SyncStatus,
 };
 
-use crate::clock::SharedClock;
 use crate::http::{Limits, Listener, Refusal, blocking, changing_json};
-use crate::tls::Identity;
+use crate::tls;
 
 /// There is one client. The rest is for its connections that are not closed yet.
 const LIMITS: Limits = Limits {
@@ -95,7 +94,7 @@ pub fn start(
         );
     }
     let clock = SharedClock::open(config)?;
-    let (identity, tls) = Identity::load(&config.node.sync, Arc::clone(&clock))?;
+    let (identity, tls) = tls::acceptor(&config.node.sync, Arc::clone(&clock))?;
     let sync = Arc::new(Sync {
         stream: config.node.stream.clone(),
         root: config.node.root.clone(),
@@ -183,10 +182,10 @@ async fn put_block(
     request: Request,
 ) -> Result<Response, Refusal> {
     let size = request.body().size_hint().exact();
-    if size.is_some_and(|size| size > u64::from(BLOCK_BYTES)) {
-        return Err(TOO_LARGE);
-    }
     let known = async {
+        if size.is_some_and(|size| size > u64::from(BLOCK_BYTES)) {
+            return Err(TOO_LARGE);
+        }
         let Path((seq, object, block)) = path.map_err(|_| BAD_REQUEST)?;
         let seq = Seq::try_from(seq).map_err(|_| BAD_REQUEST)?;
         let id = BlockId { object, block };
@@ -235,9 +234,10 @@ fn one_digest(headers: &HeaderMap) -> Option<Sha256Digest> {
     values.next().is_none().then_some(digest)
 }
 
-/// Reads a body without keeping it, not more than one block.
+/// Reads a body without keeping it, not more than two blocks: the client also has to
+/// learn that a block is too large.
 async fn skip(mut body: Body) {
-    let mut left = BLOCK_BYTES as usize;
+    let mut left = 2 * BLOCK_BYTES as usize;
     while let Some(Ok(frame)) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await {
         match left.checked_sub(frame.data_ref().map_or(0, Bytes::len)) {
             Some(rest) => left = rest,

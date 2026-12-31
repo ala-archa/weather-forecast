@@ -4,6 +4,7 @@ mod demo;
 mod fetch;
 mod prepare;
 mod probe;
+mod relay;
 mod stand;
 mod supervise;
 mod tools;
@@ -23,6 +24,7 @@ Usage: lab prepare <config-dir> <spec-dir>
        lab up <config-dir>
        lab status <config-dir>
        lab advance <config-dir> <seconds>
+       lab link <config-dir> <up|down>
        lab down <config-dir>";
 
 fn main() -> ExitCode {
@@ -50,10 +52,21 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         ("advance", [config, seconds]) => {
             stand::advance(Path::new(config), seconds.to_str()?.parse().ok()?)
         }
+        ("link", [config, state]) => {
+            let is_up = match state.to_str()? {
+                "up" => true,
+                "down" => false,
+                _ => return None,
+            };
+            stand::link(Path::new(config), is_up)
+        }
         ("down", [config]) => stand::down(Path::new(config)),
         // Internal commands, started inside of the isolated namespaces.
         ("check-fixtures", [dir]) => fixtures::check(Path::new(dir)),
         ("supervise", [config]) => supervise::supervise(Path::new(config)),
+        ("relay", [flag, lab, project, _]) if flag == "--lab" => {
+            relay::relay(Path::new(lab), Path::new(project)).map(|never| match never {})
+        }
         ("fetch", [address, path]) => fetch::fetch(address.to_str()?.parse().ok()?, path.to_str()?),
         ("probe", [peer, forbidden @ ..]) => {
             let forbidden: Option<Vec<SocketAddr>> = forbidden

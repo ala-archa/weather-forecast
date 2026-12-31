@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["fs", "time"] }
+rustls.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
@@ -16,6 +17,7 @@ sha2.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["parsing"] }
 url.workspace = true
+webpki.workspace = true
 zstd.workspace = true
 
 [lints]
