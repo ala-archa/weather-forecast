@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use super::limits::is_signal;
 use crate::domain::{Interval, Sha256Digest, UtcHour};
 
@@ -78,7 +80,8 @@ pub fn first_signal(parts: &[Option<f64>], cut: f64) -> Option<Option<usize>> {
 }
 
 /// What two forecasts must have in common to be compared.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Target {
     /// Set of the comparison, how its inputs count as available, and its trial.
     pub trial: String,

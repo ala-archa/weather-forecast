@@ -12,8 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ala::config::EDGE_HOST;
-use ala::domain::Mode;
-use ala::store::{Catalog, Event, EventLog};
+use ala::domain::{
+    Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Interval, Level, Mode, Origin,
+    Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcInstant, UtcSecond,
+};
+use ala::ingest::{Excerpt, IFS_ENSEMBLE, IFS_GRID};
+use ala::store::{Catalog, Event, EventLog, OutingEntry, OutingLog, SnapshotStore};
 
 const LAB: &str = env!("CARGO_BIN_EXE_lab");
 const SPEC: &str = concat!(
@@ -2119,10 +2123,10 @@ fn published_release_does_not_depend_on_the_candidates() {
         assert!(!log.contains("candidates of the temperature for 2026-01-01T01"));
         assert!(log.contains("forecast of the hut for 2026-01-01T01:00:00Z: 84 hours"));
     }
-    let wanted = published(&off);
+    let wanted = published(&off, 1);
     assert_eq!(wanted.objects.len(), 85);
     for stand in &stands[1..] {
-        let found = published(stand);
+        let found = published(stand, 1);
         let name = stand.dir.display();
         assert_eq!(found.manifest, wanted.manifest, "{name}");
         // Not compared as a whole, the bytes would fill the screen.
@@ -2135,6 +2139,180 @@ fn published_release_does_not_depend_on_the_candidates() {
         assert_eq!(numbers(stand), [1, 0, 1]);
         assert_eq!(told_events(stand).1, [1], "{name}");
     }
+}
+
+/// J20: the forecasts for whole outings change nothing that is published, whether they are
+/// calculated, never end, fail or have no place left.
+#[test]
+fn published_release_does_not_depend_on_the_outings() {
+    let original = Stand::with_models("outings");
+    // So that the values of the ensemble are read by the outings only.
+    let ensembles = ("ensembles: [ifs_ens025, gefs025]", "ensembles: [gefs025]");
+    original.configure("project", &[ensembles]);
+    original.up();
+    original.wait_for(FIRST_RUN);
+    original.advance(11);
+    wait_for_active(&original, 1);
+    original.wait_for("ifs025 of 2026-01-01T06:00:00Z: ");
+    original.down();
+    let own = add_ensemble(&original, "2026-01-01T00:00:00Z", "2026-01-01T11:30:00Z");
+
+    let example = fs::read_to_string(format!("{REPOSITORY}/config/window-eval.yaml")).unwrap();
+    let shadow = example.replace("mode: \"off\"", "mode: shadow");
+    let copy = |name: &str, settings: &str| {
+        let dir = original.dir.with_file_name(format!("outings-{name}"));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        let (from, to) = (original.dir.display(), dir.display());
+        assert!(sh(&format!("cp -a '{from}' '{to}'")).status.success());
+        fs::remove_dir_all(dir.join("state/models")).unwrap();
+        fs::write(dir.join("config/window-eval.yaml"), settings).unwrap();
+        Stand { dir }
+    };
+    let off = copy("off", &example);
+    let calculated = copy("shadow", &shadow);
+    let stopped = copy("stopped", &shadow);
+    for name in &own {
+        let object = stopped.state("valley/objects").join(name.to_string());
+        fs::remove_file(&object).unwrap();
+        let output = sh(&format!("mkfifo '{}'", object.display()));
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    let failed = copy("failed", &shadow);
+    fs::create_dir(failed.state("valley/outings")).unwrap();
+    fs::write(failed.state("valley/outings/outings.db"), "damaged").unwrap();
+    let full = copy("full", &shadow);
+    fs::create_dir(full.state("valley/outings")).unwrap();
+    let ballast = fs::File::create(full.state("valley/outings/ballast")).unwrap();
+    ballast.set_len(1 << 30).unwrap();
+
+    let stands = [&off, &calculated, &stopped, &failed, &full];
+    for stand in stands {
+        stand.up();
+        stand.advance(1);
+    }
+    for stand in stands {
+        wait_for_active(stand, 2);
+    }
+    let evening = "2026-01-01T12:00:00Z";
+    calculated.wait_for(&format!(
+        "outings after {evening}: 207 forecasts, 12 without a share"
+    ));
+    failed.wait_for("no outings: outing database: file is not a database");
+    full.wait_for(&format!(
+        "outings after {evening} are left out: the quota of the experiment is used up"
+    ));
+    assert!(!off.state("valley/outings").exists());
+    assert!(!stopped.log("valley").contains("outings after"));
+    // The thread has begun and hangs on the first value.
+    let log = OutingLog::open(&stopped.state("valley/outings")).unwrap();
+    assert_eq!(log.read(evening.parse().unwrap()).unwrap(), []);
+    let log = OutingLog::open(&calculated.state("valley/outings")).unwrap();
+    let entries = log.read(evening.parse().unwrap()).unwrap();
+    let mut entries = entries.iter().map(|one| &one.entry);
+    assert!(entries.any(|one| matches!(one, OutingEntry::Forecast(one) if one.share == Ok(1.0))));
+
+    let wanted = published(&off, 2);
+    assert_eq!(wanted.objects.len(), 85);
+    for stand in &stands[1..] {
+        let found = published(stand, 2);
+        let name = stand.dir.display();
+        assert_eq!(found.manifest, wanted.manifest, "{name}");
+        // Not compared as a whole, the bytes would fill the screen.
+        assert!(found.objects == wanted.objects, "{name}: objects");
+        assert!(
+            found.received == wanted.received,
+            "{name}: received objects"
+        );
+        assert_eq!(found.answers, wanted.answers, "{name}");
+        assert_eq!(numbers(stand), [2, 0, 2]);
+        assert_eq!(told_events(stand).1, [1, 2], "{name}");
+    }
+    // The hours do not wait for the thread that hangs.
+    stopped.advance(1);
+    stopped.wait_for("forecast of the hut for 2026-01-01T13:00:00Z");
+    wait_for_active(&stopped, 3);
+}
+
+/// Adds everything that the outings need of a run to the catalog of the stopped stand:
+/// strong wind in all members and no cold. Returns the names of the values.
+fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> {
+    let ready: UtcInstant = ready.parse().unwrap();
+    let run: UtcSecond = run.parse().unwrap();
+    let root = stand.state("valley");
+    let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
+    let mut catalog = Catalog::open(&root, Mode::Synthetic).unwrap();
+    let node = SurfaceNode {
+        index: 1,
+        lat: 42.5,
+        lon: 74.5,
+        surface_m: Some(3618.0),
+    };
+    let geometry = Geometry::new(vec![node], HeightCorrection::None).unwrap();
+    catalog.put_geometry(&geometry).unwrap();
+    let lead = |hours: i64| run.checked_add(hours * 3600).unwrap();
+    let over =
+        |from, to, statistic| Timing::Over(Interval::new(lead(from), lead(to)).unwrap(), statistic);
+    let mut records = Vec::new();
+    let mut own = HashSet::new();
+    for (member, hours) in (0..51).flat_map(|member| (24..=84).map(move |hours| (member, hours))) {
+        if hours % 3 != 0 {
+            continue;
+        }
+        let ten = Level::AboveGroundM(10);
+        let sum = over(0, hours, Statistic::Sum);
+        for (variable, level, timing, unit, value) in [
+            (
+                "2t",
+                Level::AboveGroundM(2),
+                Timing::Instant(lead(hours)),
+                SourceUnit::Kelvin,
+                271.5,
+            ),
+            (
+                "10fg",
+                ten,
+                over(hours - 3, hours, Statistic::Max),
+                SourceUnit::MetrePerSecond,
+                21.5,
+            ),
+            ("tp", Level::Surface, sum, SourceUnit::MetreOfWater, 0.0),
+        ] {
+            let contents = Excerpt::new(0.0, vec![Some(value)]).unwrap();
+            let contents = contents.encode().unwrap();
+            let sha256 = store.put_object(&contents).unwrap();
+            own.insert(sha256);
+            records.push(FieldRecord {
+                key: FieldKey {
+                    source: IFS_ENSEMBLE.parse().unwrap(),
+                    access: Access::NativeGrib,
+                    grid: IFS_GRID.to_owned(),
+                    place: geometry.place(),
+                    run,
+                    member: Some(member),
+                    variable: variable.to_owned(),
+                    level,
+                    timing,
+                },
+                geometry: geometry.id(),
+                unit,
+                model_version: None,
+                parser: "demo-1".to_owned(),
+                uri: "demo:ensemble".to_owned(),
+                published_at: None,
+                first_seen: ready,
+                received_at: ready,
+                decoded_at: ready,
+                sha256,
+                bytes: contents.len() as u64,
+                rejection: None,
+            });
+        }
+    }
+    let admitted = catalog.admit(Origin::Demo, &records, || Some(ready));
+    assert_eq!(admitted.unwrap().len(), 51 * 21 * 3);
+    own
 }
 
 /// Adds the same run of the model without a voice, only its temperatures are other ones.
@@ -2164,7 +2342,7 @@ fn add_aifs(stand: &Stand, run: &str) {
     write("index.json", &index);
 }
 
-/// Everything about the first release that leaves the valley server.
+/// Everything about a release that leaves the valley server.
 struct Published {
     /// Without the time of the calculation.
     manifest: serde_json::Value,
@@ -2174,7 +2352,7 @@ struct Published {
     answers: Vec<serde_json::Value>,
 }
 
-fn published(stand: &Stand) -> Published {
+fn published(stand: &Stand, seq: u64) -> Published {
     let objects = |place: &str| {
         let files = fs::read_dir(stand.state(place)).unwrap();
         let files = files.map(|file| file.unwrap());
@@ -2188,17 +2366,18 @@ fn published(stand: &Stand) -> Published {
         files.sort();
         files
     };
-    let mut manifest = stand.issued(1);
+    let mut manifest = stand.issued(seq);
     let generated = manifest.as_object_mut().unwrap().remove("generated");
     assert!(generated.is_some());
+    let release = format!("/map/v1/releases/{seq}");
     let paths = [
-        "/map/v1/status",
-        "/map/v1/releases/1",
-        "/map/v1/releases/1/point?col=25&row=17&first=0&count=72",
-        "/map/v1/releases/1/point?col=100&row=150&first=0&count=72",
+        "/map/v1/status".to_owned(),
+        format!("{release}/point?col=25&row=17&first=0&count=72"),
+        format!("{release}/point?col=100&row=150&first=0&count=72"),
+        release.clone(),
     ];
     let answers = paths.map(|path| {
-        let mut answer = stand.fetch(path);
+        let mut answer = stand.fetch(&path);
         // They follow the time of the calculation and the clock.
         for field in ["now", "generated"] {
             answer.as_object_mut().unwrap().remove(field);
@@ -2207,8 +2386,8 @@ fn published(stand: &Stand) -> Published {
     });
     Published {
         manifest,
-        objects: objects("valley/outbox/releases/1"),
-        received: objects("edge/releases/1"),
+        objects: objects(&format!("valley/outbox/releases/{seq}")),
+        received: objects(&format!("edge/releases/{seq}")),
         answers: answers.into(),
     }
 }

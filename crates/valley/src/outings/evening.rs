@@ -1,0 +1,363 @@
+//! Everything that is planned for one evening. A forecast without its values and a rule
+//! without its scores stay in the plan with the reason.
+
+use ala::config::WindowExperiment;
+use ala::core::{
+    Chances, Drift, DriftWay, Outing, PastError, Review, Samples, SimpleScores, Target, Votes,
+    Window, choose_by_score, choose_date, drifts, is_refused, review,
+};
+use ala::domain::{Interval, Sha256Digest, Timing, UtcHour, UtcSecond};
+use ala::ingest::{DriftPlace, EnsembleId, IFS_ENSEMBLE, IFS_GRID, Kept, Lost, OutingQuantity};
+use ala::store::{Chosen, Fixed, OutingChoice, OutingEntry, OutingForecast, Phase};
+
+use super::NODE;
+
+/// Forecasts as they are really made on the server, never those of the archive.
+pub const TRIAL: &str = "window-live-v1/operational/window-w1";
+const DAYS: [u32; 3] = [1, 2, 3];
+/// Of an outing in hours, and of its part: the first hour of the local time, the hours.
+/// Every part has events of its own.
+const PARTS: [(u32, u32, u32); 5] = [
+    (12, 6, 12),
+    (12, 6, 6),
+    (12, 12, 6),
+    (18, 6, 18),
+    (18, 18, 6),
+];
+/// The outings whose dates are compared.
+const MAIN_H: u32 = 12;
+/// Of the events and their limits. Another version is another series.
+const EVENTS: &str = "w15-c10-1";
+const WIND_OR_COLD: &str = "wind_or_cold";
+const HOUR_S: i64 = 3600;
+/// Outings with the rain of the lower station. They need a calibration that nobody has
+/// made for the server.
+const REGION: &str = "ifs_ens025/wcr21";
+const REGION_AREA: &str = "isoc/Adygene+wis2/0-417-0-38486";
+const REGION_EVENTS: [&str; 4] = ["mark", "any", "two", "three"];
+
+pub struct Plan<'a> {
+    pub cutoff: UtcHour,
+    pub settings: &'a WindowExperiment,
+    pub inputs: Result<&'a Kept, &'a String>,
+    pub past: &'a [PastError],
+    /// Entries of the evening before.
+    pub before: &'a [Fixed],
+}
+
+/// Values of a run with everything that it lacks.
+struct Known<'a> {
+    id: EnsembleId,
+    inputs: Sha256Digest,
+    lift: f64,
+    samples: Samples<EnsembleId>,
+    losses: Vec<Lost>,
+    past: &'a [PastError],
+}
+
+/// Part of an outing on one of the days.
+#[derive(Clone, Copy)]
+struct Part {
+    days: u32,
+    outing: Interval,
+    hours: Window,
+}
+
+struct Event {
+    name: &'static str,
+    votes: Option<Votes>,
+    mean: Option<f64>,
+    needs: &'static [OutingQuantity],
+}
+
+impl Plan<'_> {
+    /// Entries of every candidate, to be fixed together.
+    pub fn candidates(&self) -> Vec<Vec<OutingEntry>> {
+        let known = self.inputs.map_err(Clone::clone).and_then(|kept| {
+            let lift = DriftPlace::Adygene.lift(&kept.inputs.surface);
+            Ok(Known {
+                id: kept.inputs.id,
+                inputs: kept.id,
+                lift: lift.ok_or("the height of the model is not known")?,
+                samples: kept.inputs.samples(),
+                losses: kept.inputs.losses(),
+                past: self.past,
+            })
+        });
+        let ways = DriftWay::ALL.into_iter();
+        let mut all: Vec<_> = ways.map(|way| self.candidate(&known, way)).collect();
+        all.push(self.region());
+        all
+    }
+
+    fn candidate(&self, known: &Result<Known<'_>, String>, way: DriftWay) -> Vec<OutingEntry> {
+        let candidate = format!("{IFS_ENSEMBLE}/{}", way.name());
+        let mut entries = Vec::new();
+        let mut main = Vec::new();
+        for part in self.parts() {
+            let (events, history, inputs) = match known {
+                Ok(known) => {
+                    let (outing, history) = known.outing(part, way);
+                    (events(&outing), history, Some(known.inputs))
+                }
+                Err(_) => (events(&nothing(part.hours)), Vec::new(), None),
+            };
+            for event in &events {
+                let share = match (event.votes, known) {
+                    (Some(votes), _) => Ok(votes.share()),
+                    (None, Ok(known)) => Err(known.reason(part, event.needs)),
+                    (None, Err(reason)) => Err(reason.clone()),
+                };
+                entries.push(OutingEntry::Forecast(OutingForecast {
+                    target: target(part, &candidate, &DriftPlace::Adygene.id(), event.name),
+                    cutoff: self.cutoff,
+                    days: part.days,
+                    share,
+                    votes: event.votes.map(Votes::count),
+                    mean: event.mean,
+                    inputs,
+                    history: history.clone(),
+                }));
+            }
+            if part.is_main() {
+                main.push((part.outing.start(), events));
+            }
+        }
+        entries.extend(self.choices(&candidate, way, &main));
+        entries
+    }
+
+    fn choices(
+        &self,
+        candidate: &str,
+        way: DriftWay,
+        main: &[(UtcSecond, [Event; 5])],
+    ) -> Vec<OutingEntry> {
+        let Ok(days): Result<&[_; 3], _> = main.try_into() else {
+            return Vec::new();
+        };
+        let starts = days.each_ref().map(|(start, _)| *start);
+        let score = |of: &dyn Fn(&Event) -> Option<f64>, name| {
+            days.each_ref()
+                .map(|(_, events)| of(events.iter().find(|one| one.name == name)?))
+        };
+        let shares = score(&|one| one.votes.map(Votes::share), WIND_OR_COLD);
+        let date = |place: Option<usize>| match place.and_then(|place| starts.get(place)) {
+            Some(start) => Chosen::Date(*start),
+            None => Chosen::Missing,
+        };
+        let first = |policy: String, scores: [Option<f64>; 3], chosen| OutingChoice {
+            trial: TRIAL.to_owned(),
+            cutoff: self.cutoff,
+            plan: self.cutoff,
+            candidate: candidate.to_owned(),
+            policy,
+            phase: Phase::First,
+            parent: None,
+            scores: starts.into_iter().zip(scores).collect(),
+            chosen,
+        };
+        let (margin, limit) = (self.settings.move_margin, self.settings.abstain_limit);
+        let refused = match is_refused(shares, limit) {
+            Some(true) => Chosen::Refused,
+            Some(false) => date(choose_date(shares, 0.0)),
+            None => Chosen::Missing,
+        };
+        let mut choices = vec![
+            first(by_margin(margin), shares, date(choose_date(shares, margin))),
+            first(format!("least_up_to_{limit:.2}"), shares, refused),
+        ];
+        // The simple rules are for the model as it is.
+        if way == DriftWay::Raw {
+            let gust = score(&|one| one.mean, "wind");
+            let cold = score(&|one| one.mean.map(|mean| -mean), "cold");
+            for (policy, scores) in [("least_gust", gust), ("least_cold", cold)] {
+                let chosen = date(choose_by_score(scores, 0.0));
+                choices.push(first(policy.to_owned(), scores, chosen));
+            }
+        }
+        choices.extend(self.second_evening(candidate, [shares[0], shares[1]], starts));
+        choices.into_iter().map(OutingEntry::Choice).collect()
+    }
+
+    /// Looks again at the later dates of the evening before, both out of the new run.
+    fn second_evening(
+        &self,
+        candidate: &str,
+        fresh: [Option<f64>; 2],
+        starts: [UtcSecond; 3],
+    ) -> Option<OutingChoice> {
+        let margin = self.settings.move_margin;
+        let policy = by_margin(margin);
+        let parent = self.before.iter().find_map(|one| match &one.entry {
+            OutingEntry::Choice(choice)
+                if choice.phase == Phase::First
+                    && (choice.candidate.as_str(), &choice.policy) == (candidate, &policy) =>
+            {
+                Some(choice)
+            }
+            _ => None,
+        })?;
+        let Chosen::Date(kept) = parent.chosen else {
+            return None;
+        };
+        let place = parent.scores.iter().position(|(start, _)| *start == kept);
+        // The dates of the first evening come one place earlier now.
+        let start = |place: usize| starts.get(place.checked_sub(1)?).copied();
+        let chosen = match review(place, fresh, margin) {
+            Review::NotNeeded => return None,
+            Review::Unavailable(place) => Chosen::NotReviewed(start(place)?),
+            Review::Compared(place) => Chosen::Date(start(place)?),
+        };
+        Some(OutingChoice {
+            trial: TRIAL.to_owned(),
+            cutoff: self.cutoff,
+            plan: parent.plan,
+            candidate: candidate.to_owned(),
+            policy,
+            phase: Phase::Review,
+            parent: parent.digest().ok(),
+            scores: starts.into_iter().zip(fresh).collect(),
+            chosen,
+        })
+    }
+
+    /// Without a calibration the rain is not known. That is not a dry day.
+    fn region(&self) -> Vec<OutingEntry> {
+        let reason = match &self.settings.region_fit_id {
+            None => "no calibration is chosen".to_owned(),
+            Some(name) => format!("no_fit: the server has no calibration {name}"),
+        };
+        let main = self.parts().filter(|part| part.is_main());
+        let forecast = |(part, name)| {
+            OutingEntry::Forecast(OutingForecast {
+                target: target(part, REGION, REGION_AREA, name),
+                cutoff: self.cutoff,
+                days: part.days,
+                share: Err(reason.clone()),
+                votes: None,
+                mean: None,
+                inputs: None,
+                history: Vec::new(),
+            })
+        };
+        main.flat_map(|part| REGION_EVENTS.map(|name| (part, name)))
+            .map(forecast)
+            .collect()
+    }
+
+    /// Those that end within the horizon.
+    fn parts(&self) -> impl Iterator<Item = Part> {
+        let start_hour = self.settings.start_local_hour;
+        let part = move |days, (whole, from, hours)| {
+            Some(Part {
+                days,
+                outing: Window::after(self.cutoff, days, start_hour, whole)?.interval(),
+                hours: Window::after(self.cutoff, days, from, hours)?,
+            })
+        };
+        DAYS.into_iter()
+            .flat_map(move |days| PARTS.into_iter().filter_map(move |one| part(days, one)))
+    }
+}
+
+impl Part {
+    fn is_main(self) -> bool {
+        let is_whole = self.hours.interval() == self.outing;
+        is_whole && self.outing.duration_s() == i64::from(MAIN_H) * HOUR_S
+    }
+}
+
+impl Known<'_> {
+    /// The members in the hours of the part, and what the correction of each moment
+    /// rests on.
+    fn outing(&self, part: Part, way: DriftWay) -> (Outing, Vec<(usize, Option<f64>)>) {
+        let outing = Outing::new(part.hours, &self.id, &self.samples);
+        if way == DriftWay::Raw {
+            return (outing, Vec::new());
+        }
+        let drifts = drifts(part.hours, part.days, self.past);
+        let history = |one: &Drift| (one.dates, one.median);
+        let history = drifts.iter().map(history).collect();
+        let changed = outing.with_drift(self.lift, &drifts, way);
+        // The drifts are of the same hours, so it is always there.
+        (changed.unwrap_or(nothing(part.hours)), history)
+    }
+
+    /// What the needed quantities lack in the hours of the part.
+    fn reason(&self, part: Part, needs: &[OutingQuantity]) -> String {
+        let hours = part.hours.interval();
+        let is_inside = |timing| match timing {
+            Timing::Instant(time) => hours.start() <= time && time <= hours.end(),
+            Timing::Over(one, _) => hours.start() <= one.start() && one.end() <= hours.end(),
+        };
+        let mut lost = self.losses.iter().filter(|one| {
+            let support = &one.support;
+            support.days == part.days
+                && needs.contains(&support.quantity)
+                && is_inside(support.target)
+        });
+        let Some(first) = lost.next() else {
+            return "a value is damaged".to_owned();
+        };
+        let count = lost.count() + 1;
+        let (quantity, reason) = (first.support.quantity, &first.reason);
+        format!("{count} values are absent, the first is {quantity:?}: {reason:?}")
+    }
+}
+
+fn target(part: Part, candidate: &str, area: &str, event: &str) -> Target {
+    Target {
+        trial: TRIAL.to_owned(),
+        candidate: candidate.to_owned(),
+        area: area.to_owned(),
+        // Of the planned node, whatever the run has: it is known without a run too.
+        geometry: Sha256Digest::of(format!("{IFS_GRID} {} {}", NODE[0], NODE[1]).as_bytes()),
+        window: part.outing,
+        part: part.hours.interval(),
+        event: format!("{event}/{EVENTS}"),
+    }
+}
+
+fn nothing(hours: Window) -> Outing {
+    Outing {
+        window: hours,
+        temperature: Err(Vec::new()),
+        gust: Err(Vec::new()),
+        water: Err(Vec::new()),
+    }
+}
+
+/// The rain of the model is left out: nobody has compared it with the reports.
+fn events(outing: &Outing) -> [Event; 5] {
+    const BOTH: &[OutingQuantity] = &[OutingQuantity::Gust, OutingQuantity::Temperature];
+    let chances = Chances::of(outing);
+    let scores = SimpleScores::of(outing);
+    let event = |name, votes, needs| Event {
+        name,
+        votes,
+        mean: None,
+        needs,
+    };
+    [
+        Event {
+            mean: scores.gust,
+            ..event("wind", chances.wind, &BOTH[..1])
+        },
+        Event {
+            mean: scores.cold.map(|cold| -cold),
+            ..event("cold", chances.cold, &BOTH[1..])
+        },
+        event(WIND_OR_COLD, chances.wind_or_cold, BOTH),
+        event("wind_and_cold", chances.wind_and_cold, BOTH),
+        event(
+            "wind_and_cold_in_a_block",
+            chances.wind_and_cold_in_a_block,
+            BOTH,
+        ),
+    ]
+}
+
+fn by_margin(margin: f64) -> String {
+    format!("move_by_{margin:.2}")
+}

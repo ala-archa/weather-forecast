@@ -11,6 +11,7 @@ mod geodata;
 mod hut;
 mod isoc;
 mod nwp;
+mod outings;
 mod pace;
 mod release;
 mod replay;
@@ -29,9 +30,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use ala::config::{
-    ConfigError, EvalMode, Loaded, ValleySettings, load_temp_eval, load_valley, load_valley_in_lab,
-    load_window_eval,
+    ConfigError, EvalMode, Loaded, ValleySettings, WindowEval, load_temp_eval, load_valley,
+    load_valley_in_lab, load_window_eval,
 };
+use ala::domain::Sha256Digest;
 use ala::ingest::isoc::ISOC;
 use ala::ingest::wis2::WIS2;
 use ala::node::{Node, log};
@@ -193,6 +195,14 @@ struct Experiments<'a> {
     window: Option<&'a Path>,
 }
 
+/// What the experiments that are on need.
+struct Enabled {
+    /// Name of the temperature evaluation.
+    temperature: Option<String>,
+    /// Settings of the window evaluation.
+    window: Option<(WindowEval, Sha256Digest)>,
+}
+
 impl<'a> Experiments<'a> {
     fn parse(options: &'a [OsString]) -> Option<Self> {
         let mut found = Self::default();
@@ -210,9 +220,9 @@ impl<'a> Experiments<'a> {
         Some(found)
     }
 
-    /// Reports the states. Returns the name of the temperature evaluation if it is on.
-    fn report(&self) -> Option<String> {
-        let mut temperature = None;
+    /// Reports the states. Returns those that are on.
+    fn report(&self) -> Enabled {
+        let (mut temperature, mut enabled) = (None, None);
         if let Some(file) = self.temperature {
             let state = load_temp_eval(file).map(|one| (one.mode, one.experiment_id));
             if let Ok((EvalMode::Shadow, name)) = &state {
@@ -222,12 +232,19 @@ impl<'a> Experiments<'a> {
         }
         if let Some(file) = self.window {
             let state = load_window_eval(file).map(|(one, digest)| {
-                let name = format!("{}, settings {digest}", one.experiment_id);
-                (one.mode, name)
+                let state = (
+                    one.mode,
+                    format!("{}, settings {digest}", one.experiment_id),
+                );
+                enabled = (one.mode == EvalMode::Shadow).then_some((one, digest));
+                state
             });
             report_experiment("window evaluation", state);
         }
-        temperature
+        Enabled {
+            temperature,
+            window: enabled,
+        }
     }
 }
 
@@ -246,8 +263,8 @@ fn run(
 ) -> ExitCode {
     // A node never finishes by itself, only an error ends it.
     let Err(error) = config.map_err(Into::into).and_then(|config| {
-        let temperature = experiments.report();
-        serve(&config, temperature)
+        let enabled = experiments.report();
+        serve(&config, enabled)
     });
     eprintln!("valley: {error}");
     ExitCode::FAILURE
@@ -296,10 +313,7 @@ fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn 
 }
 
 /// Closes every hour with a snapshot of its inputs.
-fn serve(
-    config: &Loaded<ValleySettings>,
-    temperature: Option<String>,
-) -> Result<Infallible, Box<dyn Error>> {
+fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible, Box<dyn Error>> {
     let node = Node::start("valley", config)?;
     let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;
@@ -356,9 +370,14 @@ fn serve(
         Diary::open(&config.node.root),
         high_water,
     )?;
-    let mut candidates = temperature.and_then(|experiment| {
+    let mut candidates = enabled.temperature.and_then(|experiment| {
         let started = candidates::start(config, experiment);
         let report = |error| log("valley", format_args!("no candidates: {error}"));
+        started.map_err(report).ok()
+    });
+    let mut outings = enabled.window.and_then(|settings| {
+        let started = outings::start(config, settings);
+        let report = |error| log("valley", format_args!("no outings: {error}"));
         started.map_err(report).ok()
     });
     if let Some(lab) = &config.lab {
@@ -425,6 +444,12 @@ fn serve(
             {
                 log("valley", "the calculation of the candidates has stopped");
                 candidates = None;
+            }
+            if let Some(queue) = &outings
+                && queue.send((cutoff, snapshot)).is_err()
+            {
+                log("valley", "the calculation of the outings has stopped");
+                outings = None;
             }
         }
         Ok(())

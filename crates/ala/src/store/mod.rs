@@ -10,6 +10,7 @@ mod ledger;
 mod lock;
 mod models;
 mod outage;
+mod outings;
 mod owner;
 mod releases;
 mod scenes;
@@ -32,6 +33,10 @@ pub use self::ledger::{Admission, Arrival, Ledger, LedgerError};
 pub use self::lock::{FileLock, LockError};
 pub use self::models::{ModelError, Models};
 pub use self::outage::{Hut, OutageError, Shown};
+pub use self::outings::{
+    Basis, Chosen, Delivery, Evening, Fixed, NotEligible, OutingChoice, OutingEntry,
+    OutingForecast, OutingLog, OutingLogError, Phase,
+};
 pub use self::owner::{Owner, OwnerError};
 pub use self::releases::{
     CheckedActive, Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,
