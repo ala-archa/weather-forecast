@@ -1,6 +1,6 @@
 """Report on the scenarios A01-A16 of the specification, docs/04-test-release.md, and T01-T16
 of its addendum on temperature, ACCEPTANCE.md. T17 and T18 belong to later steps.
-J01-J20 are those of the outings, TESTS.md of the addendum 1.3.1. J06-J08 are about the page.
+J01-J21 are those of the outings, TESTS.md of the addendum 1.3.1. J06-J08 are about the page.
 
 Reads the logs of finished checks and runs nothing itself:
     python3 -B tools/acceptance.py target/checks/offline.log target/checks/page.log
@@ -356,6 +356,16 @@ SCENARIOS = {
         "refuses": ["valley:full_quota_stops_only_the_calculation",
                     "valley:conflict_leaves_the_first_forecast_and_the_other_candidates"],
     }),
+    "J21": ("report on the outings", {
+        "works": ["valley:j21_scores_can_be_counted_again_from_the_rows",
+                  "valley:j21_same_question_has_the_same_answer_and_changes_nothing",
+                  "ala:j21_only_a_complete_trial_gives_a_reason_to_look"],
+        "refuses": ["ala:j21_smaller_error_does_not_pay_for_a_missed_event",
+                    "ala:j21_archive_does_not_accept_the_correction",
+                    "ala:j21_nothing_is_divided_by_zero",
+                    "ala:j21_loss_on_a_day_with_gaps_has_to_be_excluded",
+                    "valley:j21_command_never_concludes_in_favour_of_a_candidate"],
+    }),
 }
 PASSED, FAILED, SKIPPED, ABSENT = "passed", "failed", "not run", "no such test"
 RESULTS = {"ok": PASSED, "FAILED": FAILED, "ignored": SKIPPED}
@@ -431,8 +441,8 @@ def main():
         sys.exit(f"no tests in {logs[0]}")
     facts = build(places[0])
 
-    root = ET.Element("testsuites", name="A01-A16, T01-T16, J01-J20")
-    lines = ["# A01-A16, T01-T16, J01-J20", "",
+    root = ET.Element("testsuites", name="A01-A16, T01-T16, J01-J21")
+    lines = ["# A01-A16, T01-T16, J01-J21", "",
              *(f"- {name}: `{value}`" for name, value in facts.items()), "",
              "| Scenario | Kind | Test | Result |", "|---|---|---|---|"]
     bad = []
