@@ -1,21 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use serde_json::{Value, json};
 
-use ala::domain::{Mode, Quality, UtcInstant, UtcSecond};
-use ala::store::{Limits, Traffic};
+use ala::domain::Quality;
 
-use super::grafana::{AnswerError, Question, Rows, read};
-use super::poll::PollError;
+use super::grafana::{Rows, read};
 use super::*;
+use crate::stations::PollError;
+use crate::stations::emulator::{Emulator, Valley, second};
 
 const FIXTURE: &str =
     include_str!("../../../../doc/ala-archa-rust-spec-v1.0/inputs/isoc.synthetic.json");
@@ -25,10 +19,6 @@ const T: &str = "data_Temperature";
 const DAY: i64 = 1_798_502_400;
 const MINUTE: i64 = 60;
 const HOUR: i64 = 3600;
-
-fn second(unix: i64) -> UtcSecond {
-    UtcSecond::from_unix(unix).unwrap()
-}
 
 fn question() -> Question {
     Question {
@@ -244,7 +234,7 @@ fn gaps_and_instruments_stay_visible() {
 fn question_names_only_what_is_asked() {
     let mut question = question();
     question.fields.insert("a\"b\\".to_owned());
-    let body: Value = serde_json::from_slice(&question.json().unwrap()).unwrap();
+    let body: Value = serde_json::from_slice(&grafana::json(&question).unwrap()).unwrap();
     assert_eq!(body["from"], "1798502400000");
     assert_eq!(body["to"], "1798506000000");
     let rows = body["queries"][0]["query"].as_str().unwrap();
@@ -252,23 +242,6 @@ fn question_names_only_what_is_asked() {
     assert!(!rows.contains("aggregateWindow") && !rows.contains("count"));
     let counts = body["queries"][1]["query"].as_str().unwrap();
     assert_eq!(counts, format!("{rows}\n |> count()"));
-}
-
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("valley-isoc-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 /// A question as the panel sees it.
@@ -280,131 +253,37 @@ struct Asked {
     to: i64,
 }
 
-type Respond = Box<dyn FnMut(&Asked) -> (u16, String) + Send>;
-
-/// Answers every question by a function and remembers it.
-struct Panel {
-    url: String,
-    asked: Arc<Mutex<Vec<Asked>>>,
-}
-
-impl Panel {
-    fn new(mut respond: Respond) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&asked);
-        thread::spawn(move || {
-            while let Ok((mut socket, _)) = listener.accept() {
-                let mut request = Vec::new();
-                let mut byte = [0];
-                while !request.ends_with(b"\r\n\r\n") {
-                    socket.read_exact(&mut byte).unwrap();
-                    request.push(byte[0]);
-                }
-                let head = String::from_utf8(request).unwrap().to_lowercase();
-                assert!(
-                    head.starts_with("post /api/ds/query http/1.1\r\n"),
-                    "{head}"
-                );
-                assert!(head.contains("x-grafana-org-id: 3\r\n"));
-                assert!(head.contains("content-type: application/json\r\n"));
-                let length = head.split("content-length: ").nth(1).unwrap();
-                let length: usize = length.lines().next().unwrap().parse().unwrap();
-                let mut body = vec![0; length];
-                socket.read_exact(&mut body).unwrap();
-                let one = Self::understand(&serde_json::from_slice(&body).unwrap());
-                let (status, answer) = respond(&one);
-                seen.lock().unwrap().push(one);
-                let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n",
-                    answer.len()
-                );
-                let _ = socket.write_all(&[head.as_bytes(), answer.as_bytes()].concat());
-            }
-        });
-        Self { url, asked }
-    }
-
-    fn understand(body: &Value) -> Asked {
-        let query = body["queries"][0]["query"].as_str().unwrap();
-        let quoted = |after: &str| -> Vec<String> {
-            let found = query.split(after).skip(1);
-            found
-                .map(|rest| rest.split('"').next().unwrap().to_owned())
-                .collect()
-        };
-        let time = |name: &str| body[name].as_str().unwrap().parse::<i64>().unwrap() / 1000;
-        Asked {
-            topic: quoted("r.topic == \"").remove(0),
-            fields: quoted("r._field == \""),
-            from: time("from"),
-            to: time("to"),
-        }
-    }
-
-    fn asked(&self) -> Vec<Asked> {
-        std::mem::take(&mut self.asked.lock().unwrap())
+fn understand(head: &str, body: &[u8]) -> Asked {
+    let head = head.to_lowercase();
+    assert!(
+        head.starts_with("post /api/ds/query http/1.1\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("x-grafana-org-id: 3\r\n"));
+    assert!(head.contains("content-type: application/json\r\n"));
+    let body: Value = serde_json::from_slice(body).unwrap();
+    let query = body["queries"][0]["query"].as_str().unwrap();
+    let quoted = |after: &str| -> Vec<String> {
+        let found = query.split(after).skip(1);
+        found
+            .map(|rest| rest.split('"').next().unwrap().to_owned())
+            .collect()
+    };
+    let time = |name: &str| body[name].as_str().unwrap().parse::<i64>().unwrap() / 1000;
+    Asked {
+        topic: quoted("r.topic == \"").remove(0),
+        fields: quoted("r._field == \""),
+        from: time("from"),
+        to: time("to"),
     }
 }
 
-struct Valley {
-    dir: Dir,
-    poller: Poller,
-    clock: Arc<AtomicI64>,
+fn emulated(respond: impl FnMut(&Asked) -> (u16, String) + Send + 'static) -> Emulator<Asked> {
+    Emulator::new(understand, respond)
 }
 
-impl Valley {
-    fn new(name: &str, panel: &Panel) -> Self {
-        let dir = Dir::new(name);
-        let clock = Arc::new(AtomicI64::new(0));
-        let shared = Arc::clone(&clock);
-        let now: crate::nwp::Now = Arc::new(move || {
-            let seconds = shared.load(Ordering::SeqCst);
-            UtcInstant::from_unix(seconds, 0).ok()
-        });
-        let limits = Limits {
-            all: 5_000_000_000,
-            nwp: 2_000_000,
-            service: 1_000_000,
-        };
-        let traffic = Traffic::open(&dir.0, limits, second(0).into()).unwrap();
-        let for_downloads = Arc::clone(&now);
-        let downloader =
-            crate::download::Downloader::plain(traffic, 80_000_000, move || for_downloads());
-        let store = SnapshotStore::open(&dir.0, Mode::Shadow).unwrap();
-        let stations = Stations::open(&dir.0, Mode::Shadow).unwrap();
-        let mut poller = Poller::new(downloader, &panel.url, store, stations, now).unwrap();
-        poller.hurry();
-        Self { dir, poller, clock }
-    }
-
-    fn at(&mut self, time: i64) -> &mut Self {
-        self.clock.store(time, Ordering::SeqCst);
-        self
-    }
-
-    fn poll(&mut self) -> Report {
-        block_on(self.poller.poll())
-    }
-
-    fn load(&mut self, from: i64, to: i64) -> Report {
-        block_on(self.poller.load((second(from), second(to))))
-    }
-
-    fn known(&self) -> KnownSeries {
-        let window = (second(DAY - 400 * 24 * HOUR), second(DAY + 24 * HOUR));
-        self.poller.loaded(window).unwrap()
-    }
-
-    fn objects(&self) -> usize {
-        fs::read_dir(self.dir.0.join("objects")).unwrap().count()
-    }
-}
-
-fn block_on<T>(work: impl Future<Output = T>) -> T {
-    let runtime = runtime::Builder::new_current_thread().enable_all().build();
-    runtime.unwrap().block_on(work)
+fn server(name: &str, panel: &Emulator<Asked>) -> Valley<Panel> {
+    Valley::new(name, Panel::new(&panel.url).unwrap())
 }
 
 /// A measurement of every asked field every ten minutes.
@@ -429,7 +308,7 @@ fn ok(answer: &Value) -> (u16, String) {
 fn repeated_import_changes_nothing() {
     // The bytes of the real panel differ every time as well.
     let mut number = 0;
-    let panel = Panel::new(Box::new(move |asked| {
+    let panel = emulated(move |asked| {
         let mut answer = if asked.topic == HELIX {
             fixture()
         } else {
@@ -438,8 +317,8 @@ fn repeated_import_changes_nothing() {
         number += 1;
         answer["number"] = json!(number);
         ok(&answer)
-    }));
-    let mut valley = Valley::new("repeat", &panel);
+    });
+    let mut valley = server("repeat", &panel);
     valley.at(DAY + 2 * HOUR);
     let first = valley.load(DAY, DAY + HOUR);
     assert!(first.is_complete(), "{first:?}");
@@ -465,8 +344,8 @@ fn repeated_import_changes_nothing() {
 /// useless ones.
 #[test]
 fn every_topic_in_use_is_asked_once() {
-    let panel = Panel::new(Box::new(|asked| ok(&regular(asked))));
-    let mut valley = Valley::new("topics", &panel);
+    let panel = emulated(|asked| ok(&regular(asked)));
+    let mut valley = server("topics", &panel);
     let report = valley.at(DAY + 12 * HOUR).poll();
     assert!(report.is_complete(), "{report:?}");
     let asked = panel.asked();
@@ -500,8 +379,8 @@ fn every_topic_in_use_is_asked_once() {
 /// After a break the last hours come first, the missed ones after them.
 #[test]
 fn missed_time_is_loaded_after_the_last_hours() {
-    let panel = Panel::new(Box::new(|asked| ok(&regular(asked))));
-    let mut valley = Valley::new("holes", &panel);
+    let panel = emulated(|asked| ok(&regular(asked)));
+    let mut valley = server("holes", &panel);
     valley.at(DAY).poll();
     panel.asked();
     let report = valley.at(DAY + 10 * HOUR).poll();
@@ -531,15 +410,15 @@ fn missed_time_is_loaded_after_the_last_hours() {
 fn incomplete_answer_leaves_a_hole() {
     let is_broken = Arc::new(Mutex::new(true));
     let shared = Arc::clone(&is_broken);
-    let panel = Panel::new(Box::new(move |asked| {
+    let panel = emulated(move |asked| {
         let mut answer = regular(asked);
         if asked.topic == HELIX && *shared.lock().unwrap() {
             let values = &mut answer["results"]["A"]["frames"][0]["data"];
             values["nanos"][0].as_array_mut().unwrap().pop();
         }
         ok(&answer)
-    }));
-    let mut valley = Valley::new("incomplete", &panel);
+    });
+    let mut valley = server("incomplete", &panel);
     let report = valley.at(DAY).load(DAY - 3 * HOUR, DAY - 2 * HOUR);
     assert_eq!(report.failures.len(), 1);
     assert_eq!(report.failures[0].channel, HELIX);
@@ -575,7 +454,7 @@ fn doubtful_answers_are_asked_again() {
         (Fault::Empty, 2, true, 0),
     ] {
         let mut left = times;
-        let panel = Panel::new(Box::new(move |asked| {
+        let panel = emulated(move |asked| {
             let mut answer = regular(asked);
             if asked.topic == HELIX && left > 0 {
                 left -= 1;
@@ -589,8 +468,8 @@ fn doubtful_answers_are_asked_again() {
                 }
             }
             ok(&answer)
-        }));
-        let mut valley = Valley::new("doubt", &panel);
+        });
+        let mut valley = server("doubt", &panel);
         let report = valley.at(DAY).load(DAY - 2 * HOUR, DAY - HOUR);
         assert_eq!(report.is_complete(), is_fine);
         let known = valley.known();
@@ -615,14 +494,14 @@ fn vanished_measurements_are_checked_twice() {
     // Minutes that the next answers lack.
     let missing = Arc::new(Mutex::new(Vec::new()));
     let shared = Arc::clone(&missing);
-    let panel = Panel::new(Box::new(move |asked| {
+    let panel = emulated(move |asked| {
         let mut shorter = asked.clone();
         if asked.topic == HELIX {
             shorter.from += shared.lock().unwrap().pop().unwrap_or(0) * MINUTE;
         }
         ok(&regular(&shorter))
-    }));
-    let mut valley = Valley::new("vanished", &panel);
+    });
+    let mut valley = server("vanished", &panel);
     let window = (DAY - 2 * HOUR, DAY - HOUR);
     valley.at(DAY).load(window.0, window.1);
     for (lacked, is_fine, withdrawn) in [
@@ -643,14 +522,14 @@ fn vanished_measurements_are_checked_twice() {
 /// The panel answers a question with too many rows with an error.
 #[test]
 fn too_many_rows_divide_the_window() {
-    let panel = Panel::new(Box::new(|asked| {
+    let panel = emulated(|asked| {
         if asked.topic == HELIX && asked.to - asked.from > 2 * HOUR {
             (400, "{}".to_owned())
         } else {
             ok(&regular(asked))
         }
-    }));
-    let mut valley = Valley::new("divide", &panel);
+    });
+    let mut valley = server("divide", &panel);
     let report = valley.at(DAY).load(DAY - 9 * HOUR, DAY - HOUR);
     assert!(report.is_complete(), "{report:?}");
     let asked = panel.asked();
@@ -679,8 +558,8 @@ fn too_many_rows_divide_the_window() {
     assert_eq!(one.1.len(), 48);
 
     // One that refuses everything is not asked for every single hour.
-    let panel = Panel::new(Box::new(|_| (400, "{}".to_owned())));
-    let mut valley = Valley::new("refuse", &panel);
+    let panel = emulated(|_| (400, "{}".to_owned()));
+    let mut valley = server("refuse", &panel);
     let report = valley.at(DAY).load(DAY - 25 * HOUR, DAY - HOUR);
     assert_eq!(report.failures.len(), 8);
     assert_eq!(panel.asked().len(), 8 * 6);
@@ -691,8 +570,8 @@ fn too_many_rows_divide_the_window() {
 /// Another question to a panel that refuses access would only annoy its owners.
 #[test]
 fn refused_access_ends_the_poll() {
-    let panel = Panel::new(Box::new(|_| (403, String::new())));
-    let mut valley = Valley::new("access", &panel);
+    let panel = emulated(|_| (403, String::new()));
+    let mut valley = server("access", &panel);
     let report = valley.at(DAY).poll();
     assert!(matches!(report.stopped, Some(PollError::Download(_))));
     assert_eq!(panel.asked().len(), 1);
@@ -703,8 +582,8 @@ fn refused_access_ends_the_poll() {
 
 #[test]
 fn windows_must_be_over() {
-    let panel = Panel::new(Box::new(|asked| ok(&regular(asked))));
-    let mut valley = Valley::new("windows", &panel);
+    let panel = emulated(|asked| ok(&regular(asked)));
+    let mut valley = server("windows", &panel);
     valley.at(DAY);
     for (from, to) in [
         (DAY - HOUR, DAY),
@@ -720,7 +599,7 @@ fn windows_must_be_over() {
 /// A new host does not continue the approved series, and nobody can overlook it.
 #[test]
 fn other_hosts_are_kept_apart_and_shown() {
-    let panel = Panel::new(Box::new(|asked| {
+    let panel = emulated(|asked| {
         if asked.topic != HELIX {
             return ok(&reply(&asked.topic, &[]));
         }
@@ -729,8 +608,8 @@ fn other_hosts_are_kept_apart_and_shown() {
             HELIX,
             &[(T, "heidi", points(-5.0)), (T, "klara", points(99.0))],
         ))
-    }));
-    let mut valley = Valley::new("hosts", &panel);
+    });
+    let mut valley = server("hosts", &panel);
     let window = (DAY - 2 * HOUR, DAY - HOUR);
     assert!(valley.at(DAY).load(window.0, window.1).is_complete());
     let known = valley.known();

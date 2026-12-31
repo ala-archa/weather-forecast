@@ -10,6 +10,8 @@ mod isoc;
 mod nwp;
 mod pace;
 mod satellite;
+mod stations;
+mod wis2;
 
 use std::convert::Infallible;
 use std::error::Error;
@@ -22,6 +24,8 @@ use ala::config::{
     ConfigError, EvalMode, Loaded, ValleySettings, load_temp_eval, load_valley, load_valley_in_lab,
     load_window_eval,
 };
+use ala::ingest::isoc::ISOC;
+use ala::ingest::wis2::WIS2;
 use ala::node::{Node, log};
 use ala::store::{
     Archive, Catalog, Event, Installed, Ledger, ReleaseReader, ReleaseStore, Scenes, SnapshotStore,
@@ -77,14 +81,20 @@ fn main() -> ExitCode {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             import(config, Path::new(release))
         }
-        [command, project, node, source] if command == "fetch" && source == isoc::ISOC => {
-            isoc::fetch(load_valley(Path::new(project), Path::new(node)), None)
-        }
-        [command, project, node, source, from, to]
-            if command == "fetch" && source == isoc::ISOC =>
+        [command, project, node, source, window @ ..]
+            if command == "fetch" && (source == ISOC || source == WIS2) =>
         {
+            let window = match window {
+                [] => None,
+                [from, to] => Some((from.as_os_str(), to.as_os_str())),
+                _ => return usage(),
+            };
             let config = load_valley(Path::new(project), Path::new(node));
-            isoc::fetch(config, Some((from, to)))
+            if source == ISOC {
+                stations::fetch(config, window, isoc::Panel::new(isoc::HOST), isoc::summary)
+            } else {
+                stations::fetch(config, window, wis2::Node::new(wis2::HOST), wis2::summary)
+            }
         }
         [command, project, node, source, run] if command == "fetch" => fetch::fetch(
             load_valley(Path::new(project), Path::new(node)),
@@ -111,7 +121,7 @@ fn usage() -> ExitCode {
          <directory of HMA> <new directory>"
     );
     eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
-    eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc [<from> <to>]");
+    eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc|wis2 [<from> <to>]");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> sentinel2 <first time>");
     eprintln!(
         "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \

@@ -52,6 +52,9 @@ fn add(known: &mut KnownSeries, time: UtcInstant, [gust, speed, from]: [f64; 3])
         known.entry(series).or_default().push(KnownSample {
             sample: StationSample {
                 observed_at: time,
+                since: None,
+                text: None,
+                message: None,
                 is_rounded: false,
                 value: Some(value),
                 qc: Quality::Ok,

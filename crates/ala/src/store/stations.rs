@@ -22,7 +22,7 @@ use crate::domain::{
 
 const DIRECTORY: &str = "stations";
 const DATABASE: &str = "stations.db";
-const DATABASE_VERSION: i64 = 1;
+const DATABASE_VERSION: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SCHEMA: &str = "
@@ -47,8 +47,11 @@ const SCHEMA: &str = "
         number INTEGER PRIMARY KEY,
         series INTEGER NOT NULL REFERENCES series (id),
         observed_ns INTEGER NOT NULL,
+        since_ns INTEGER CHECK (since_ns < observed_ns),
         is_rounded INTEGER NOT NULL,
         value REAL,
+        text TEXT,
+        message TEXT,
         qc TEXT NOT NULL,
         received_at TEXT NOT NULL,
         ready_at TEXT NOT NULL,
@@ -63,6 +66,12 @@ const SCHEMA: &str = "
         from_s INTEGER NOT NULL,
         to_s INTEGER NOT NULL CHECK (to_s > from_s),
         PRIMARY KEY (source, channel, fields, from_s)
+    ) STRICT;
+    CREATE TABLE rereads (
+        source TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        at_s INTEGER NOT NULL,
+        PRIMARY KEY (source, channel)
     ) STRICT;
 ";
 
@@ -98,13 +107,23 @@ pub type Window = (UtcSecond, UtcSecond);
 pub struct StationAnswer {
     pub source: SourceId,
     pub channel: String,
-    /// All that were asked for, those without any measurement too.
+    /// All that were asked for, those without any measurement too. Empty if the network
+    /// always gives everything that the channel has.
     pub fields: BTreeSet<String>,
     pub window: Window,
+    /// Later measurements of the window may still be on their way, so that part of it
+    /// stays a hole.
+    pub settled_until: UtcSecond,
     pub series: BTreeMap<StationSeries, Vec<StationSample>>,
     /// The bytes as they came, they have to be stored before.
     pub sha256: Sha256Digest,
     pub received_at: UtcInstant,
+}
+
+impl StationAnswer {
+    fn asks(&self, field: &str) -> bool {
+        self.fields.is_empty() || self.fields.contains(field)
+    }
 }
 
 /// What an answer has brought.
@@ -129,8 +148,12 @@ pub struct KnownSample {
 /// In the order of time.
 pub type KnownSeries = BTreeMap<StationSeries, Vec<KnownSample>>;
 
+/// Tells the measurements of a series apart: one report may have sums of different
+/// lengths that end together.
+type Key = (UtcInstant, Option<UtcInstant>);
+
 /// Known measurements that an answer lacks.
-pub type Gone = BTreeSet<(StationSeries, UtcInstant)>;
+pub type Gone = BTreeSet<(StationSeries, Key)>;
 
 /// Every thread that needs it opens its own one.
 #[derive(Debug)]
@@ -301,6 +324,36 @@ impl Stations {
         Ok(holes)
     }
 
+    /// When a channel was last read again much further back than usual.
+    pub fn reread_at(
+        &self,
+        source: &SourceId,
+        channel: &str,
+    ) -> Result<Option<UtcSecond>, StationsError> {
+        let at: Option<i64> = self
+            .database
+            .query_row(
+                "SELECT at_s FROM rereads WHERE source = ?1 AND channel = ?2",
+                params![source.to_string(), channel],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(at.map(UtcSecond::from_unix).transpose()?)
+    }
+
+    pub fn note_reread(
+        &self,
+        source: &SourceId,
+        channel: &str,
+        at: UtcSecond,
+    ) -> Result<(), StationsError> {
+        self.database.execute(
+            "INSERT OR REPLACE INTO rereads VALUES (?1, ?2, ?3)",
+            params![source.to_string(), channel, at.unix()],
+        )?;
+        Ok(())
+    }
+
     /// Where the covered time begins.
     pub fn covered_from(
         &self,
@@ -341,15 +394,15 @@ impl Changes {
             let kept = kept.remove(series).unwrap_or_default();
             let mut left: BTreeMap<_, _> = kept
                 .into_iter()
-                .map(|one| (one.sample.observed_at, one.sample))
+                .map(|one| (key(&one.sample), one.sample))
                 .collect();
             for sample in samples {
-                match left.remove(&sample.observed_at) {
-                    Some(old) if (old.value, old.qc) == (sample.value, sample.qc) => {
+                match left.remove(&key(sample)) {
+                    Some(old) if is_same(&old, sample) => {
                         changes.known += 1;
                     }
                     old => {
-                        let change = (series.clone(), *sample, old.is_some());
+                        let change = (series.clone(), sample.clone(), old.is_some());
                         changes.samples.push(change);
                     }
                 }
@@ -357,7 +410,7 @@ impl Changes {
             changes.withdraw(series, left.into_values());
         }
         for (series, samples) in kept {
-            if answer.fields.contains(&series.field) {
+            if answer.asks(&series.field) {
                 changes.withdraw(&series, samples.into_iter().map(|one| one.sample));
             }
         }
@@ -371,7 +424,7 @@ impl Changes {
     fn gone(&self) -> Gone {
         let vanished = self.vanished.iter();
         vanished
-            .map(|(series, gap)| (series.clone(), gap.observed_at))
+            .map(|(series, gap)| (series.clone(), key(gap)))
             .collect()
     }
 
@@ -379,6 +432,7 @@ impl Changes {
         for sample in left.filter(|one| one.qc != Quality::Missing) {
             let gap = StationSample {
                 value: None,
+                text: None,
                 qc: Quality::Missing,
                 ..sample
             };
@@ -387,19 +441,31 @@ impl Changes {
     }
 }
 
+fn key(sample: &StationSample) -> Key {
+    (sample.observed_at, sample.since)
+}
+
+/// The name of the message does not count: a corrected report numbers its parts anew.
+fn is_same(old: &StationSample, new: &StationSample) -> bool {
+    (old.value, &old.text, old.qc) == (new.value, &new.text, new.qc)
+}
+
 /// Refuses what would spoil the history.
 fn check(answer: &StationAnswer) -> Result<(), StationsError> {
     let (from, to) = answer.window;
     let inside = UtcInstant::from(from)..UtcInstant::from(to);
     let fits = |one: &StationSample| match one.qc {
-        Quality::Ok => one.value.is_some_and(f64::is_finite),
-        Quality::Missing | Quality::Invalid => one.value.is_none(),
+        Quality::Ok => {
+            one.value.is_none_or(f64::is_finite) && (one.value.is_some() || one.text.is_some())
+        }
+        Quality::Missing | Quality::Invalid => one.value.is_none() && one.text.is_none(),
         Quality::Suspect | Quality::ClockUnknown => false,
     };
+    let has_length = |one: &StationSample| one.since.is_none_or(|since| since < one.observed_at);
     let is_foreign = |series: &StationSeries| {
         series.source != answer.source
             || series.channel != answer.channel
-            || !answer.fields.contains(&series.field)
+            || !answer.asks(&series.field)
     };
     let problem = if from >= to {
         "the window is empty"
@@ -410,11 +476,13 @@ fn check(answer: &StationAnswer) -> Result<(), StationsError> {
     } else if answer
         .series
         .values()
-        .any(|samples| !samples.is_sorted_by(|one, next| one.observed_at < next.observed_at))
+        .any(|samples| !samples.is_sorted_by(|one, next| key(one) < key(next)))
     {
         "times are repeated or out of order"
     } else if !answer.series.values().flatten().all(fits) {
         "a value does not fit its quality"
+    } else if !answer.series.values().flatten().all(has_length) {
+        "a measurement ends before it begins"
     } else if !answer
         .series
         .values()
@@ -468,7 +536,7 @@ fn last_revisions(
     let mut samples = database.prepare(
         "SELECT * FROM samples
          WHERE series = ?1 AND observed_ns BETWEEN ?2 AND ?3 AND available_s <= ?4
-         ORDER BY observed_ns, number",
+         ORDER BY observed_ns, since_ns, number",
     )?;
     let mut series_rows = all_series.query(params![source.to_string(), channel])?;
     while let Some(row) = series_rows.next()? {
@@ -487,7 +555,7 @@ fn last_revisions(
         while let Some(row) = rows.next()? {
             let one = known_sample(row)?;
             match last.last_mut() {
-                Some(kept) if kept.sample.observed_at == one.sample.observed_at => *kept = one,
+                Some(kept) if key(&kept.sample) == key(&one.sample) => *kept = one,
                 _ => last.push(one),
             }
         }
@@ -500,11 +568,15 @@ fn last_revisions(
 
 fn known_sample(row: &Row<'_>) -> Result<KnownSample, StationsError> {
     let text = |column: &str| row.get::<_, String>(column);
+    let since: Option<i64> = row.get("since_ns")?;
     Ok(KnownSample {
         sample: StationSample {
             observed_at: UtcInstant::from_unix_nanos(row.get("observed_ns")?)?,
+            since: since.map(UtcInstant::from_unix_nanos).transpose()?,
             is_rounded: row.get("is_rounded")?,
             value: row.get("value")?,
+            text: row.get("text")?,
+            message: row.get("message")?,
             qc: parsed(&text("qc")?)?,
         },
         received_at: parsed(&text("received_at")?)?,
@@ -520,12 +592,18 @@ fn insert(
     ready_at: UtcInstant,
 ) -> Result<(), StationsError> {
     transaction
-        .prepare("INSERT INTO samples VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+        .prepare(
+            "INSERT INTO samples
+             VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?
         .execute(params![
             series_id(transaction, series)?,
             sample.observed_at.unix_nanos()?,
+            sample.since.map(UtcInstant::unix_nanos).transpose()?,
             sample.is_rounded,
             sample.value,
+            sample.text,
+            sample.message,
             sample.qc.to_string(),
             answer.received_at.to_string(),
             ready_at.to_string(),
@@ -563,11 +641,15 @@ fn series_id(transaction: &Transaction<'_>, series: &StationSeries) -> Result<i6
     Ok(transaction.last_insert_rowid())
 }
 
-/// Joins the window with the covered ones that it touches.
+/// Joins the settled part of the window with the covered ones that it touches.
 fn cover(transaction: &Transaction<'_>, answer: &StationAnswer) -> Result<(), StationsError> {
     let source = answer.source.to_string();
     let fields = joined(&answer.fields);
-    let (from, to) = (answer.window.0.unix(), answer.window.1.unix());
+    let from = answer.window.0.unix();
+    let to = answer.window.1.min(answer.settled_until).unix();
+    if to <= from {
+        return Ok(());
+    }
     let (first, last): (Option<i64>, Option<i64>) = transaction.query_row(
         "SELECT min(from_s), max(to_s) FROM covered
          WHERE source = ?1 AND channel = ?2 AND fields = ?3 AND to_s >= ?4 AND from_s <= ?5",

@@ -8,6 +8,7 @@ pub mod isoc;
 mod label;
 mod local;
 mod profile;
+pub mod wis2;
 
 pub use self::checks::{LOOKBACK, Suspicions, check_jumps, check_stuck, check_temperature};
 pub use self::decode::{DecodeError, Decoder};

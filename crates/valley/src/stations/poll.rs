@@ -1,36 +1,23 @@
-//! Polls the network: first what is new, then the holes of the past.
+//! Polls a network: first what is new, then the holes of the past.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use hyper::body::Bytes;
 use thiserror::Error;
-use url::Url;
 
-use ala::domain::{
-    Origin, Sha256Digest, SourceId, StationSeries, TimeError, UtcInstant, UtcSecond,
-};
-use ala::ingest::isoc::{ISOC, STREAMS, Stream};
+use ala::domain::{Origin, Sha256Digest, SourceId, TimeError, UtcInstant, UtcSecond};
 use ala::store::{
     Channel, Gone, KnownSeries, Purpose, SnapshotStore, StationAnswer, StationWindow, Stations,
     StationsError, StoreError, Taken,
 };
 
-use super::grafana::{AnswerError, Question, Rows, read};
-use crate::download::{Ask, DownloadError, Downloader, Failed, Form, Provider};
+use super::{AnswerError, Network, Question, Samples};
+use crate::download::{Ask, DownloadError, Downloader, Failed, Provider};
 use crate::nwp::Now;
 
-pub const HOST: &str = "https://dashboard.isoc.kg";
-const PATH: &str = "/api/ds/query";
-const HEADERS: &[(&str, &str)] = &[("x-grafana-org-id", "3")];
-/// A week of the densest topic takes a tenth of it.
+/// Several times the largest answer to a usual question.
 const ANSWER_MAX_BYTES: u64 = 4_000_000;
-/// Read again every time, messages may come late.
-const OVERLAP_S: i64 = 2 * 3600;
-/// Rows that come between the two results of one answer would contradict each other.
-const SETTLE_S: i64 = 60;
-const LONGEST_S: i64 = 7 * 24 * 3600;
-/// Windows with too many rows are not divided any further.
-const SHORTEST_S: i64 = 3600;
+const REREAD_EVERY_S: i64 = 24 * 3600;
 /// Of one poll, the rest is left to the next one.
 const HOLES_MAX: usize = 20;
 /// The first answer that looks incomplete is not believed.
@@ -43,6 +30,9 @@ pub enum PollError {
     Clock,
     #[error("the window is empty or not over yet")]
     Window,
+    /// Its silence would pass for measurements that are gone.
+    #[error("the network has forgotten a part of the window")]
+    Forgotten,
     #[error(transparent)]
     Download(#[from] Failed),
     #[error(transparent)]
@@ -55,7 +45,7 @@ pub enum PollError {
     Time(#[from] TimeError),
 }
 
-/// Why a window of one topic stays a hole.
+/// Why a window of one channel stays a hole.
 #[derive(Debug, Error)]
 enum WindowError {
     #[error(transparent)]
@@ -102,39 +92,38 @@ pub struct Failure {
     pub reason: String,
 }
 
-pub struct Poller {
+pub struct Poller<N> {
+    network: N,
     downloader: Downloader,
     provider: Provider,
-    url: Url,
     source: SourceId,
     store: SnapshotStore,
     stations: Stations,
     now: Now,
-    streams: &'static [Stream],
 }
 
-impl Poller {
+impl<N: Network> Poller<N> {
     pub fn new(
+        network: N,
         downloader: Downloader,
-        host: &str,
         store: SnapshotStore,
         stations: Stations,
         now: Now,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let name = N::RULES.source;
         Ok(Self {
+            network,
             downloader,
-            // One question at a time, that is what the owners of the panel can bear.
-            provider: Provider::new(ISOC, Channel::Other, 1, 1),
-            url: Url::parse(host)?.join(PATH)?,
-            source: ISOC.parse()?,
+            // One question at a time, that is what the owners of a network can bear.
+            provider: Provider::new(name, Channel::Other, 1, 1),
+            source: name.parse()?,
             store,
             stations,
             now,
-            streams: STREAMS,
         })
     }
 
-    /// Asks for the last hours of every topic, then for what earlier polls have missed,
+    /// Asks for the last hours of every channel, then for what earlier polls have missed,
     /// the newest first.
     pub async fn poll(&mut self) -> Report {
         let mut report = Report::default();
@@ -145,27 +134,36 @@ impl Poller {
     }
 
     async fn poll_all(&mut self, report: &mut Report) -> Result<(), PollError> {
-        let end = self.now()?.second().unix() - SETTLE_S;
-        let last = (
-            UtcSecond::from_unix(end - OVERLAP_S)?,
-            UtcSecond::from_unix(end)?,
-        );
-        let topics = topics(self.streams, last);
-        let mut holes = Vec::new();
-        for (channel, fields) in &topics {
+        let now = self.now()?.second();
+        let end = now.checked_add(-N::RULES.settle_s)?;
+        let usual = (end.checked_add(-N::RULES.overlap_s)?, end);
+        let (mut last, mut holes) = (Vec::new(), Vec::new());
+        for (channel, fields) in self.network.channels(usual) {
+            let reread = self.reread_from(&channel, now, end)?;
+            let from = reread.unwrap_or(usual.0);
             // Before the first poll nothing was missed.
-            let known_from = self.known_from(channel, fields)?;
-            if let Some(from) = known_from.filter(|from| *from < last.0) {
+            if let Some(known_from) = self.known_from(&channel, &fields)? {
+                let missed = (
+                    oldest::<N>(now)?.map_or(known_from, |old| old.max(known_from)),
+                    from,
+                );
                 let found = self
                     .stations
-                    .holes(&self.source, channel, fields, (from, last.0))
+                    .holes(&self.source, &channel, &fields, missed)
                     .map_err(PollError::Stations)?;
-                let found = found.into_iter().flat_map(parts);
-                holes.extend(found.map(|window| question(channel, fields, window)));
+                let found = found.into_iter().flat_map(parts::<N>);
+                holes.extend(found.map(|window| question(&channel, &fields, window)));
             }
+            last.push((question(&channel, &fields, (from, end)), reread.is_some()));
         }
-        for (channel, fields) in &topics {
-            self.take(question(channel, fields, last), report).await?;
+        for (question, is_reread) in last {
+            let channel = question.channel.clone();
+            let is_taken = self.take(question, report).await?;
+            if is_reread && is_taken {
+                self.stations
+                    .note_reread(&self.source, &channel, now)
+                    .map_err(PollError::Stations)?;
+            }
         }
         holes.sort_by_key(|hole| std::cmp::Reverse(hole.window.1));
         report.waiting = holes.len();
@@ -176,7 +174,7 @@ impl Poller {
         Ok(())
     }
 
-    /// Asks for a given time of all topics, also for those that are not in use any more.
+    /// Asks for a given time of all channels, also for those that are not in use any more.
     pub async fn load(&mut self, (from, to): StationWindow) -> Report {
         let mut report = Report::default();
         if let Err(error) = self.load_all((from, to), &mut report).await {
@@ -190,12 +188,15 @@ impl Poller {
         window: StationWindow,
         report: &mut Report,
     ) -> Result<(), PollError> {
-        let end = self.now()?.second().unix() - SETTLE_S;
-        if window.0 >= window.1 || window.1.unix() > end {
+        let now = self.now()?.second();
+        if window.0 >= window.1 || window.1 > now.checked_add(-N::RULES.settle_s)? {
             return Err(PollError::Window);
         }
-        for (channel, fields) in topics(self.streams, window) {
-            for part in parts(window) {
+        if oldest::<N>(now)?.is_some_and(|oldest| window.0 < oldest) {
+            return Err(PollError::Forgotten);
+        }
+        for (channel, fields) in self.network.channels(window) {
+            for part in parts::<N>(window) {
                 self.take(question(&channel, &fields, part), report).await?;
             }
         }
@@ -210,13 +211,13 @@ impl Poller {
     /// Lets the tests ask without a pause.
     #[cfg(test)]
     pub fn hurry(&mut self) {
-        self.provider = Provider::new(ISOC, Channel::Other, 1, 1000);
+        self.provider = Provider::new(N::RULES.source, Channel::Other, 1, 1000);
     }
 
     #[cfg(test)]
     pub fn holes(&self, window: StationWindow) -> Vec<(String, StationWindow)> {
         let mut found = Vec::new();
-        for (channel, fields) in topics(self.streams, window) {
+        for (channel, fields) in self.network.channels(window) {
             let holes = self.stations.holes(&self.source, &channel, &fields, window);
             let holes = holes.into_iter().flatten();
             found.extend(holes.map(|hole| (channel.clone(), hole)));
@@ -238,8 +239,27 @@ impl Poller {
             .map_err(PollError::Stations)
     }
 
-    /// A failure of one topic does not concern the others.
-    async fn take(&mut self, question: Question, report: &mut Report) -> Result<(), PollError> {
+    /// Where to begin when it is time to read more than the last hours again.
+    fn reread_from(
+        &self,
+        channel: &str,
+        now: UtcSecond,
+        end: UtcSecond,
+    ) -> Result<Option<UtcSecond>, PollError> {
+        let Some(reread_s) = N::RULES.reread_s else {
+            return Ok(None);
+        };
+        let before = self
+            .stations
+            .reread_at(&self.source, channel)
+            .map_err(PollError::Stations)?;
+        let is_due = before.is_none_or(|before| now.unix() - before.unix() >= REREAD_EVERY_S);
+        Ok(is_due.then(|| end.checked_add(-reread_s)).transpose()?)
+    }
+
+    /// Tells whether everything has come. A failure of one channel does not concern the
+    /// others.
+    async fn take(&mut self, question: Question, report: &mut Report) -> Result<bool, PollError> {
         let mut parts = vec![question.window];
         while let Some(window) = parts.pop() {
             let part = Question {
@@ -254,7 +274,7 @@ impl Poller {
                     report.taken.known += taken.known;
                     continue;
                 }
-                Err(WindowError::Refused(reason)) => match halves(window)? {
+                Err(WindowError::Refused(reason)) => match halves::<N>(window)? {
                     Some((earlier, later)) => {
                         parts.extend([earlier, later]);
                         continue;
@@ -271,9 +291,9 @@ impl Poller {
                 window: (from, window.1),
                 reason: reason.to_string(),
             });
-            break;
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Asks again when the first answer looks incomplete.
@@ -285,8 +305,8 @@ impl Poller {
             attempt += 1;
             let bytes = self.ask(question).await?;
             let received_at = self.now()?;
-            let rows = match read(&bytes, question) {
-                Ok(rows) => rows,
+            let samples = match self.network.read(&self.source, &bytes, question) {
+                Ok(samples) => samples,
                 Err(AnswerError::Refused(reason)) => return Err(WindowError::Refused(reason)),
                 Err(AnswerError::Incomplete { .. }) if !is_last => continue,
                 Err(error) => {
@@ -294,8 +314,8 @@ impl Poller {
                     return Err(WindowError::Answer(error, digest));
                 }
             };
-            let is_empty = rows.is_empty();
-            let answer = self.answer(question, rows, &bytes, received_at);
+            let is_empty = samples.is_empty();
+            let answer = self.answer(question, samples, &bytes, received_at)?;
             if !is_last {
                 gone = self.stations.missing_in(&answer)?;
                 if is_empty || !gone.is_empty() {
@@ -314,20 +334,24 @@ impl Poller {
     }
 
     async fn ask(&self, question: &Question) -> Result<Bytes, WindowError> {
+        let (url, form) = self
+            .network
+            .request(question)
+            .map_err(PollError::Question)?;
         let ask = Ask {
-            url: self.url.clone(),
+            url,
             part: None,
             version: None,
             limit: ANSWER_MAX_BYTES,
             purpose: Purpose::Data,
         };
-        let form = Form {
-            json: question.json().map_err(PollError::Question)?.into(),
-            headers: HEADERS,
+        let answer = match &form {
+            Some(form) => self.downloader.post(&self.provider, &ask, form).await,
+            None => self.downloader.get(&self.provider, &ask).await,
         };
-        match self.downloader.post(&self.provider, &ask, &form).await {
+        match answer {
             Ok(answer) => Ok(answer.body),
-            // The panel refuses a question with too many rows as a wrong one.
+            // ISOC refuses a question with too many rows as a wrong one.
             Err(Failed {
                 error: error @ (DownloadError::TooLarge(_) | DownloadError::Status(400)),
                 ..
@@ -339,50 +363,27 @@ impl Poller {
     fn answer(
         &self,
         question: &Question,
-        rows: Rows,
+        series: Samples,
         bytes: &[u8],
         received_at: UtcInstant,
-    ) -> StationAnswer {
-        let series = rows.into_iter().filter_map(|(tags, samples)| {
-            let is_same =
-                |stream: &&Stream| stream.channel == question.channel && stream.field == tags.field;
-            // The station and the unit belong to the topic, whoever has delivered it.
-            let stream = self.streams.iter().find(is_same)?;
-            let series = StationSeries {
-                source: self.source.clone(),
-                station: stream.site.name.to_owned(),
-                channel: question.channel.clone(),
-                host: tags.host,
-                device: tags.device,
-                field: tags.field,
-                unit: stream.quantity.sent_unit().to_owned(),
-            };
-            Some((series, samples))
-        });
-        StationAnswer {
+    ) -> Result<StationAnswer, PollError> {
+        Ok(StationAnswer {
             source: self.source.clone(),
             channel: question.channel.clone(),
             fields: question.fields.clone(),
             window: question.window,
-            series: series.collect(),
+            settled_until: received_at.second().checked_add(-N::RULES.late_s)?,
+            series,
             sha256: Sha256Digest::of(bytes),
             received_at,
-        }
+        })
     }
 }
 
-type Topics = BTreeMap<String, BTreeSet<String>>;
-
-/// Topics with their fields that belong to a window.
-fn topics(streams: &[Stream], window: StationWindow) -> Topics {
-    let mut topics = Topics::new();
-    for stream in streams.iter().filter(|one| one.period.touches(window)) {
-        topics
-            .entry(stream.channel.to_owned())
-            .or_default()
-            .insert(stream.field.to_owned());
-    }
-    topics
+/// Before it the silence of a network says nothing.
+fn oldest<N: Network>(now: UtcSecond) -> Result<Option<UtcSecond>, TimeError> {
+    let kept = N::RULES.kept_s;
+    kept.map(|kept_s| now.checked_add(-kept_s)).transpose()
 }
 
 fn question(channel: &str, fields: &BTreeSet<String>, window: StationWindow) -> Question {
@@ -394,12 +395,12 @@ fn question(channel: &str, fields: &BTreeSet<String>, window: StationWindow) -> 
 }
 
 /// Pieces of a window that are short enough for one question.
-fn parts((from, to): StationWindow) -> Vec<StationWindow> {
+fn parts<N: Network>((from, to): StationWindow) -> Vec<StationWindow> {
     let mut parts = Vec::new();
     let mut end = to;
     while end > from {
         let start = end
-            .checked_add(-LONGEST_S)
+            .checked_add(-N::RULES.longest_s)
             .map_or(from, |start| start.max(from));
         parts.push((start, end));
         end = start;
@@ -407,9 +408,11 @@ fn parts((from, to): StationWindow) -> Vec<StationWindow> {
     parts
 }
 
-fn halves((from, to): StationWindow) -> Result<Option<(StationWindow, StationWindow)>, TimeError> {
+fn halves<N: Network>(
+    (from, to): StationWindow,
+) -> Result<Option<(StationWindow, StationWindow)>, TimeError> {
     let length = to.unix() - from.unix();
-    if length <= SHORTEST_S {
+    if length <= N::RULES.shortest_s {
         return Ok(None);
     }
     let middle = from.checked_add(length / 2)?;

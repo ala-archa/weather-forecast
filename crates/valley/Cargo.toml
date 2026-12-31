@@ -23,6 +23,7 @@ tokio-rustls.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 

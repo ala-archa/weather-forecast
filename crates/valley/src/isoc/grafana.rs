@@ -1,13 +1,14 @@
 //! Questions to the public panel of the network and its answers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use thiserror::Error;
 
 use ala::domain::{Quality, StationSample, TimeError, UtcInstant};
 use ala::store::StationWindow;
+
+use crate::stations::{AnswerError, Question};
 
 const DATASOURCE: &str = "nOqid-XVk";
 const BUCKET: &str = "iot_all-KG";
@@ -25,34 +26,6 @@ const NAME_MAX_LEN: usize = 200;
 /// Of a foreign text in our messages.
 const SHOWN_CHARS: usize = 200;
 
-#[derive(Debug, Error)]
-pub enum AnswerError {
-    #[error("not the answer of a panel: {0}")]
-    Json(#[from] serde_json::Error),
-    /// Also when there are too many rows.
-    #[error("the question is refused: {0:?}")]
-    Refused(String),
-    #[error("wrong table: {0}")]
-    Table(&'static str),
-    #[error("{rows} rows of {field} at {host} came, the database has {counted}")]
-    Incomplete {
-        field: String,
-        host: String,
-        rows: usize,
-        counted: usize,
-    },
-    #[error(transparent)]
-    Time(#[from] TimeError),
-}
-
-/// Some fields of one topic within a window.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Question {
-    pub channel: String,
-    pub fields: BTreeSet<String>,
-    pub window: StationWindow,
-}
-
 /// What tells the rows of one topic apart.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Tags {
@@ -64,43 +37,41 @@ pub struct Tags {
 
 pub type Rows = BTreeMap<Tags, Vec<StationSample>>;
 
-impl Question {
-    pub fn json(&self) -> Result<Vec<u8>, serde_json::Error> {
-        let fields: Vec<_> = self
-            .fields
-            .iter()
-            .map(|field| format!("r._field == {}", quoted(field)))
-            .collect();
-        let rows = format!(
-            "from(bucket: {})
+pub fn json(question: &Question) -> Result<Vec<u8>, serde_json::Error> {
+    let fields: Vec<_> = question
+        .fields
+        .iter()
+        .map(|field| format!("r._field == {}", quoted(field)))
+        .collect();
+    let rows = format!(
+        "from(bucket: {})
  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)
  |> filter(fn: (r) => r._measurement == {})
  |> filter(fn: (r) => r.topic == {} and ({}))",
-            quoted(BUCKET),
-            quoted(MEASUREMENT),
-            quoted(&self.channel),
-            fields.join(" or ")
-        );
-        let counts = format!("{rows}\n |> count()");
-        let queries: Vec<_> = [(ROWS, rows), (COUNTS, counts)]
-            .into_iter()
-            .map(|(id, query)| {
-                json!({
-                    "refId": id,
-                    "datasource": {"type": "influxdb", "uid": DATASOURCE},
-                    "query": query,
-                    "maxDataPoints": MAX_POINTS,
-                    "intervalMs": POINT_MS,
-                })
+        quoted(BUCKET),
+        quoted(MEASUREMENT),
+        quoted(&question.channel),
+        fields.join(" or ")
+    );
+    let counts = format!("{rows}\n |> count()");
+    let queries: Vec<_> = [(ROWS, rows), (COUNTS, counts)]
+        .into_iter()
+        .map(|(id, query)| {
+            json!({
+                "refId": id,
+                "datasource": {"type": "influxdb", "uid": DATASOURCE},
+                "query": query,
+                "maxDataPoints": MAX_POINTS,
+                "intervalMs": POINT_MS,
             })
-            .collect();
-        let ms = |seconds: i64| (i128::from(seconds) * 1000).to_string();
-        serde_json::to_vec(&json!({
-            "from": ms(self.window.0.unix()),
-            "to": ms(self.window.1.unix()),
-            "queries": queries,
-        }))
-    }
+        })
+        .collect();
+    let ms = |seconds: i64| (i128::from(seconds) * 1000).to_string();
+    serde_json::to_vec(&json!({
+        "from": ms(question.window.0.unix()),
+        "to": ms(question.window.1.unix()),
+        "queries": queries,
+    }))
 }
 
 /// The names come from our own list, but a quote would change the whole question.
@@ -157,14 +128,13 @@ struct Data {
     entities: Option<Vec<Option<Map<String, Value>>>>,
 }
 
-/// Reads all rows of an answer. Any doubt refuses all of it: a part must not pass for
-/// the whole.
+/// Reads all rows of an answer.
 pub fn read(answer: &[u8], question: &Question) -> Result<Rows, AnswerError> {
     let mut reply: Reply = serde_json::from_slice(answer)?;
     let mut frames = |id| {
         let outcome = reply.results.remove(id);
         outcome
-            .ok_or(AnswerError::Table("a result is missing"))
+            .ok_or(AnswerError::Contents("a result is missing"))
             .and_then(checked)
     };
     let (rows, counts) = (frames(ROWS)?, frames(COUNTS)?);
@@ -181,8 +151,7 @@ pub fn read(answer: &[u8], question: &Question) -> Result<Rows, AnswerError> {
         let counted = counted.unwrap_or(0);
         if rows != counted {
             return Err(AnswerError::Incomplete {
-                field: tags.field,
-                host: tags.host,
+                what: format!("{} at {}", tags.field, tags.host),
                 rows,
                 counted,
             });
@@ -201,7 +170,7 @@ fn checked(outcome: Outcome) -> Result<Vec<Frame>, AnswerError> {
     }
     let frames = outcome
         .frames
-        .ok_or(AnswerError::Table("there are no tables"))?;
+        .ok_or(AnswerError::Contents("there are no tables"))?;
     let notices = frames
         .iter()
         .filter_map(|frame| frame.schema.meta.as_ref()?.notices.as_ref())
@@ -219,7 +188,9 @@ fn read_rows(frames: Vec<Frame>, question: &Question) -> Result<Rows, AnswerErro
     for frame in frames {
         let columns = &frame.schema.fields;
         if columns.len() != frame.data.values.len() {
-            return Err(AnswerError::Table("columns do not fit their description"));
+            return Err(AnswerError::Contents(
+                "columns do not fit their description",
+            ));
         }
         let (Some((time, columns)), Some((times, values))) =
             (columns.split_first(), frame.data.values.split_first())
@@ -227,16 +198,16 @@ fn read_rows(frames: Vec<Frame>, question: &Question) -> Result<Rows, AnswerErro
             continue;
         };
         if time.kind != "time" {
-            return Err(AnswerError::Table("the first column is not a time"));
+            return Err(AnswerError::Contents("the first column is not a time"));
         }
         let nanos = frame.data.nanos.as_deref().and_then(|all| all.first());
         let times = read_times(times, nanos.and_then(Option::as_deref), question.window)?;
         for (number, (column, values)) in columns.iter().zip(values).enumerate() {
             if column.kind != "number" {
-                return Err(AnswerError::Table("a measurement is not a number"));
+                return Err(AnswerError::Contents("a measurement is not a number"));
             }
             if values.len() != times.len() {
-                return Err(AnswerError::Table("columns have different lengths"));
+                return Err(AnswerError::Contents("columns have different lengths"));
             }
             let entities = frame.data.entities.as_deref();
             let entities = entities.and_then(|all| all.get(number + 1)?.as_ref());
@@ -246,8 +217,11 @@ fn read_rows(frames: Vec<Frame>, question: &Question) -> Result<Rows, AnswerErro
                 let (value, qc) = read_value(value, entities, row)?;
                 samples.push(StationSample {
                     observed_at,
+                    since: None,
                     is_rounded,
                     value,
+                    text: None,
+                    message: None,
                     qc,
                 });
             }
@@ -260,7 +234,7 @@ fn read_rows(frames: Vec<Frame>, question: &Question) -> Result<Rows, AnswerErro
             .windows(2)
             .any(|pair| pair[0].observed_at == pair[1].observed_at)
         {
-            return Err(AnswerError::Table("one time comes twice"));
+            return Err(AnswerError::Contents("one time comes twice"));
         }
     }
     Ok(rows)
@@ -273,23 +247,25 @@ fn read_times(
     (from, to): StationWindow,
 ) -> Result<Vec<(UtcInstant, bool)>, AnswerError> {
     if nanos.is_some_and(|nanos| nanos.len() != times.len()) {
-        return Err(AnswerError::Table("parts of milliseconds do not fit times"));
+        return Err(AnswerError::Contents(
+            "parts of milliseconds do not fit times",
+        ));
     }
     let window = UtcInstant::from(from)..UtcInstant::from(to);
     let read_one = |(row, time): (usize, &Value)| {
         let part = nanos.map_or(0, |nanos| nanos[row]);
         if !(0..NANOS_PER_MS).contains(&part) {
-            return Err(AnswerError::Table("a part is longer than a millisecond"));
+            return Err(AnswerError::Contents("a part is longer than a millisecond"));
         }
         let time = time
             .as_i64()
-            .ok_or(AnswerError::Table("a time is not a whole number"))?
+            .ok_or(AnswerError::Contents("a time is not a whole number"))?
             .checked_mul(NANOS_PER_MS)
             .and_then(|time| time.checked_add(part))
             .ok_or(TimeError::OutOfRange)?;
         let time = UtcInstant::from_unix_nanos(time)?;
         if !window.contains(&time) {
-            return Err(AnswerError::Table("a time was not asked for"));
+            return Err(AnswerError::Contents("a time was not asked for"));
         }
         Ok((time, nanos.is_none()))
     };
@@ -304,7 +280,7 @@ fn read_value(
     if !value.is_null() {
         let value = value
             .as_f64()
-            .ok_or(AnswerError::Table("a value is not a number"))?;
+            .ok_or(AnswerError::Contents("a value is not a number"))?;
         return Ok((Some(value), Quality::Ok));
     }
     let is_not_finite = entities
@@ -327,11 +303,11 @@ fn read_tags(
     question: &Question,
 ) -> Result<Tags, AnswerError> {
     if !question.fields.contains(&field) || labels.get("topic") != Some(&question.channel) {
-        return Err(AnswerError::Table("a series was not asked for"));
+        return Err(AnswerError::Contents("a series was not asked for"));
     }
     let host = labels
         .get("host")
-        .ok_or(AnswerError::Table("a series has no host"))?;
+        .ok_or(AnswerError::Contents("a series has no host"))?;
     let device: Vec<_> = labels
         .iter()
         .filter(|(name, _)| !matches!(name.as_str(), "topic" | "host"))
@@ -341,7 +317,7 @@ fn read_tags(
     // They get into messages and keys.
     let is_clean = |text: &str| text.len() <= NAME_MAX_LEN && !text.contains(char::is_control);
     if host.is_empty() || !is_clean(host) || !is_clean(&device) {
-        return Err(AnswerError::Table("a label is not a name"));
+        return Err(AnswerError::Contents("a label is not a name"));
     }
     Ok(Tags {
         field,
@@ -354,7 +330,7 @@ fn read_counts(
     frames: Vec<Frame>,
     question: &Question,
 ) -> Result<BTreeMap<Tags, usize>, AnswerError> {
-    let wrong = || AnswerError::Table("a count is not clear");
+    let wrong = || AnswerError::Contents("a count is not clear");
     let mut counts = BTreeMap::new();
     for frame in frames {
         for (column, values) in frame.schema.fields.into_iter().zip(frame.data.values) {

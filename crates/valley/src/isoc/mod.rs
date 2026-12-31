@@ -1,102 +1,101 @@
 //! The ISOC network of stations around the area.
 
 mod grafana;
-mod poll;
 #[cfg(test)]
 mod tests;
 
-use std::error::Error;
-use std::ffi::OsStr;
-use std::process::ExitCode;
+use std::collections::{BTreeMap, BTreeSet};
 
-use tokio::runtime;
+use url::Url;
 
-use ala::config::{ConfigError, Loaded, ValleySettings};
-use ala::domain::UtcHour;
+use ala::domain::{SourceId, StationSeries, UtcHour};
 pub use ala::ingest::isoc::ISOC;
-use ala::ingest::isoc::{STREAMS, density};
-use ala::store::{KnownSample, KnownSeries, SnapshotStore, StationWindow, Stations};
+use ala::ingest::isoc::{STREAMS, Stream, density};
+use ala::store::{KnownSample, KnownSeries, StationWindow};
 
-use self::poll::{HOST, Poller, Report};
-use crate::fetch::{start, time};
+use crate::download::Form;
+use crate::stations::{AnswerError, Network, Question, Rules, Samples};
 
-/// Shown after a poll without a given time.
-const SHOWN_S: i64 = 24 * 3600;
+pub const HOST: &str = "https://dashboard.isoc.kg";
+const PATH: &str = "/api/ds/query";
+const HEADERS: &[(&str, &str)] = &[("x-grafana-org-id", "3")];
+const HOUR_S: i64 = 3600;
 const NANOS_PER_MINUTE: f64 = 60e9;
 
-/// Polls the network once or loads a given time, while the server is stopped.
-pub fn fetch(
-    config: Result<Loaded<ValleySettings>, ConfigError>,
-    window: Option<(&OsStr, &OsStr)>,
-) -> ExitCode {
-    let fetched = config
-        .map_err(Into::into)
-        .and_then(|config| run(&config, window));
-    match fetched {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("valley: {error}");
-            ExitCode::FAILURE
-        }
+/// The public panel of the network.
+pub struct Panel {
+    url: Url,
+}
+
+impl Panel {
+    pub fn new(host: &str) -> Result<Self, url::ParseError> {
+        let url = Url::parse(host)?.join(PATH)?;
+        Ok(Self { url })
     }
 }
 
-fn run(
-    config: &Loaded<ValleySettings>,
-    window: Option<(&OsStr, &OsStr)>,
-) -> Result<bool, Box<dyn Error>> {
-    let window = window
-        .map(|(from, to)| Ok::<_, Box<dyn Error>>((time(from)?, time(to)?)))
-        .transpose()?;
-    let (mut node, downloader, now) = start(config)?;
-    let (root, mode) = (&config.node.root, config.node.mode);
-    let mut poller = Poller::new(
-        downloader,
-        HOST,
-        SnapshotStore::open(root, mode)?,
-        Stations::open(root, mode)?,
-        now,
-    )?;
-    let runtime = runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let (report, shown) = match window {
-        Some(window) => (runtime.block_on(poller.load(window)), window),
-        None => {
-            let report = runtime.block_on(poller.poll());
-            let now = node.now()?.second();
-            (report, (now.checked_add(-SHOWN_S)?, now))
-        }
+impl Network for Panel {
+    const RULES: Rules = Rules {
+        source: ISOC,
+        overlap_s: 2 * HOUR_S,
+        // Rows that come between the two results of one answer would contradict each other.
+        settle_s: 60,
+        late_s: 0,
+        reread_s: None,
+        kept_s: None,
+        longest_s: 7 * 24 * HOUR_S,
+        shortest_s: HOUR_S,
     };
-    tell(&report);
-    for line in summary(&poller.loaded(shown)?, shown) {
-        println!("{line}");
-    }
-    Ok(report.is_complete())
-}
 
-fn tell(report: &Report) {
-    let taken = report.taken;
-    println!(
-        "{} new measurements, {} corrected, {} withdrawn, {} known before",
-        taken.new, taken.revised, taken.withdrawn, taken.known
-    );
-    for one in &report.failures {
-        let (from, to) = one.window;
-        eprintln!("{} from {from} to {to}: {}", one.channel, one.reason);
+    fn channels(&self, window: StationWindow) -> BTreeMap<String, BTreeSet<String>> {
+        let mut topics = BTreeMap::<_, BTreeSet<_>>::new();
+        for stream in STREAMS.iter().filter(|one| one.period.touches(window)) {
+            topics
+                .entry(stream.channel.to_owned())
+                .or_default()
+                .insert(stream.field.to_owned());
+        }
+        topics
     }
-    if report.waiting > 0 {
-        eprintln!("{} windows of the past are left", report.waiting);
+
+    fn request(&self, question: &Question) -> Result<(Url, Option<Form>), serde_json::Error> {
+        let form = Form {
+            json: grafana::json(question)?.into(),
+            headers: HEADERS,
+        };
+        Ok((self.url.clone(), Some(form)))
     }
-    if let Some(error) = &report.stopped {
-        eprintln!("stopped: {error}");
+
+    fn read(
+        &self,
+        source: &SourceId,
+        answer: &[u8],
+        question: &Question,
+    ) -> Result<Samples, AnswerError> {
+        let rows = grafana::read(answer, question)?;
+        let series = rows.into_iter().filter_map(|(tags, samples)| {
+            let is_same =
+                |stream: &&Stream| stream.channel == question.channel && stream.field == tags.field;
+            // The station and the unit belong to the topic, whoever has delivered it.
+            let stream = STREAMS.iter().find(is_same)?;
+            let series = StationSeries {
+                source: source.clone(),
+                station: stream.site.name.to_owned(),
+                channel: question.channel.clone(),
+                host: tags.host,
+                device: tags.device,
+                field: tags.field,
+                unit: stream.quantity.sent_unit().to_owned(),
+            };
+            Some((series, samples))
+        });
+        Ok(series.collect())
     }
 }
 
 /// Tells how dense every series is, first the approved ones, silent or not, then those
 /// that nobody has approved. No values, only their numbers.
-fn summary(known: &KnownSeries, window: StationWindow) -> Vec<String> {
+pub fn summary(known: &KnownSeries, window: StationWindow) -> Vec<String> {
     let mut lines = Vec::new();
     // Hours of the clock, the first and the last one may be incomplete.
     let end = window.1.checked_add(-1).unwrap_or(window.1);

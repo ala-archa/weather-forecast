@@ -73,8 +73,11 @@ fn known(observed_at: UtcInstant, value: f64) -> KnownSample {
     KnownSample {
         sample: StationSample {
             observed_at,
+            since: None,
             is_rounded: false,
             value: Some(value),
+            text: None,
+            message: None,
             qc: Quality::Ok,
         },
         received_at,

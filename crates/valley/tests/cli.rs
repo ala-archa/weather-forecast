@@ -62,18 +62,15 @@ fn fetch_refuses_times_that_are_not_clear() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
     let project = format!("{config}/project.yaml");
     let node = format!("{config}/valley.yaml");
-    let out = run(&[
-        "fetch",
-        &project,
-        &node,
-        "isoc",
-        "2026-12-29",
-        "2026-12-30T00:00:00Z",
-    ])
-    .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let text = String::from_utf8(out.stderr).unwrap();
-    assert!(text.contains("\"2026-12-29\" is not a valid"), "{text}");
+    for source in ["isoc", "wis2"] {
+        let fetch = |times: &[&str]| run(&[&["fetch", &project, &node, source], times].concat());
+        let out = fetch(&["2026-12-29", "2026-12-30T00:00:00Z"]).unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert!(text.contains("\"2026-12-29\" is not a valid"), "{text}");
+        let half = fetch(&["2026-12-29T00:00:00Z"]).unwrap();
+        assert_eq!(half.status.code(), Some(2));
+    }
 }
 
 #[test]

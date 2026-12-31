@@ -52,9 +52,19 @@ fn series(host: &str, field: &str) -> StationSeries {
 fn sample(time: &str, value: f64) -> StationSample {
     StationSample {
         observed_at: at(time),
+        since: None,
         is_rounded: false,
         value: Some(value),
+        text: None,
+        message: None,
         qc: Quality::Ok,
+    }
+}
+
+fn over(since: &str, sample: StationSample) -> StationSample {
+    StationSample {
+        since: Some(at(since)),
+        ..sample
     }
 }
 
@@ -65,6 +75,7 @@ fn answer(arrival: u32, series: Vec<(StationSeries, Vec<StationSample>)>) -> Sta
         channel: "helix".to_owned(),
         fields: ["T", "P"].map(str::to_owned).into(),
         window: (hour(10).start(), hour(11).start()),
+        settled_until: hour(11).start(),
         series: series.into_iter().collect(),
         sha256: Sha256Digest::of(b"answer"),
         received_at: at(&format!("{arrival:02}:20:00")),
@@ -194,18 +205,25 @@ fn vanished_measurement_is_withdrawn_only_when_confirmed() {
     let dir = Dir::new("vanished");
     let mut stations = dir.open();
     let (stays, goes) = (sample("10:10:00", -5.0), sample("10:20:00", -5.5));
-    take(&mut stations, &temperatures(11, &[stays, goes])).unwrap();
+    take(
+        &mut stations,
+        &temperatures(11, &[stays.clone(), goes.clone()]),
+    )
+    .unwrap();
     stations.close(hour(12)).unwrap();
-    for less in [temperatures(12, &[stays]), answer(12, Vec::new())] {
+    for less in [
+        temperatures(12, std::slice::from_ref(&stays)),
+        answer(12, Vec::new()),
+    ] {
         assert!(stations.is_news(&less).unwrap());
         let refused = take(&mut stations, &less);
         assert!(matches!(refused, Err(StationsError::Vanished(_))));
     }
     assert_eq!(known(&stations, 13).len(), 2);
 
-    let less = temperatures(13, &[stays]);
+    let less = temperatures(13, std::slice::from_ref(&stays));
     let gone = stations.missing_in(&less).unwrap();
-    assert_eq!(gone, [(series("heidi", "T"), goes.observed_at)].into());
+    assert_eq!(gone, [(series("heidi", "T"), key(&goes))].into());
     // What the other answer still had is not confirmed.
     let nothing = answer(13, Vec::new());
     let refused = stations.accept(Origin::Live, &nothing, &gone, || Some(less.received_at));
@@ -216,8 +234,12 @@ fn vanished_measurement_is_withdrawn_only_when_confirmed() {
     assert_eq!(known(&stations, 14), gap);
     assert_eq!(known(&stations, 13)[1].0, Some(-5.5));
     // It is not withdrawn again, and it may come back.
-    assert!(!stations.is_news(&temperatures(14, &[stays])).unwrap());
-    let back = take(&mut stations, &temperatures(14, &[stays, goes]));
+    assert!(
+        !stations
+            .is_news(&temperatures(14, std::slice::from_ref(&stays)))
+            .unwrap()
+    );
+    let back = take(&mut stations, &temperatures(14, &[stays.clone(), goes]));
     assert_eq!(back.unwrap().revised, 1);
 
     // Another precision of the times proves nothing.
@@ -237,6 +259,7 @@ fn holes_are_what_was_never_answered() {
     let mut cover = |from, to| {
         let mut one = answer(23, Vec::new());
         one.window = (hour(from).start(), hour(to).start());
+        one.settled_until = one.window.1;
         take(&mut stations, &one).unwrap();
     };
     cover(5, 6);
@@ -271,18 +294,29 @@ fn wrong_answers_leave_no_trace() {
     let good = sample("10:10:00", 1.0);
     let missing = StationSample {
         value: None,
-        ..good
+        ..good.clone()
     };
+    let words_of_nothing = StationSample {
+        value: None,
+        text: Some("RAIN".to_owned()),
+        qc: Quality::Missing,
+        ..good.clone()
+    };
+    let empty = over("10:10:00", good.clone());
+    let backwards = over("10:10:01", good.clone());
     let infinite = sample("10:10:00", f64::INFINITY);
-    let mut foreign = temperatures(11, &[good]);
+    let mut foreign = temperatures(11, std::slice::from_ref(&good));
     foreign.fields.remove("T");
-    let mut early = temperatures(11, &[good]);
+    let mut early = temperatures(11, std::slice::from_ref(&good));
     early.received_at = at("10:59:59");
     let mut answers = vec![foreign, early];
     for samples in [
-        &[good, good][..],
-        &[sample("10:20:00", 1.0), good],
+        &[good.clone(), good.clone()][..],
+        &[sample("10:20:00", 1.0), good.clone()],
         &[missing],
+        &[words_of_nothing],
+        &[empty],
+        &[backwards],
         &[infinite],
         &[sample("11:00:00", 1.0)],
         &[sample("09:59:59.999999999", 1.0)],
@@ -307,4 +341,98 @@ fn wrong_answers_leave_no_trace() {
             .unwrap(),
         None
     );
+}
+
+/// A report may have two sums that end together, and a word instead of a number.
+#[test]
+fn lengths_and_words_belong_to_a_measurement() {
+    let dir = Dir::new("lengths");
+    let mut stations = dir.open();
+    let long = over("00:00:00", sample("10:30:00", 9.0));
+    let short = over("09:30:00", sample("10:30:00", 2.0));
+    let moment = StationSample {
+        value: None,
+        text: Some("SNOW".to_owned()),
+        message: Some("report-1".to_owned()),
+        ..sample("10:30:00", 0.0)
+    };
+    let all = [moment.clone(), long.clone(), short.clone()];
+    assert_eq!(take(&mut stations, &temperatures(11, &all)).unwrap().new, 3);
+    let window = (hour(10).start(), hour(11).start());
+    let kept = |stations: &Stations| -> Vec<StationSample> {
+        let loaded = stations.loaded(&source(), window).unwrap();
+        let samples = loaded.into_values().flatten();
+        samples.map(|one| one.sample).collect()
+    };
+    assert_eq!(kept(&stations), all);
+
+    // The parts of a corrected report have other numbers, that is no news.
+    let renamed = StationSample {
+        message: Some("report-2".to_owned()),
+        ..moment.clone()
+    };
+    let other_words = StationSample {
+        text: Some("RAIN".to_owned()),
+        ..moment
+    };
+    let same = temperatures(12, &[renamed, long.clone(), short.clone()]);
+    assert!(!stations.is_news(&same).unwrap());
+    let corrected = temperatures(12, &[other_words.clone(), long.clone(), short.clone()]);
+    assert_eq!(take(&mut stations, &corrected).unwrap().revised, 1);
+
+    // Another length is another sum, the old one is gone.
+    let longer = over("06:00:00", sample("10:30:00", 2.0));
+    let changed = temperatures(13, &[other_words, long.clone(), longer]);
+    let gone = stations.missing_in(&changed).unwrap();
+    assert_eq!(gone, [(series("heidi", "T"), key(&short))].into());
+    let taken = stations.accept(Origin::Live, &changed, &gone, || Some(changed.received_at));
+    let taken = taken.unwrap();
+    assert_eq!((taken.new, taken.withdrawn, taken.known), (1, 1, 2));
+    let sums: Vec<_> = kept(&stations).iter().map(|one| one.value).collect();
+    assert_eq!(sums, [None, Some(9.0), Some(2.0), None]);
+    // Words are withdrawn with everything else.
+    let nothing = temperatures(14, &[]);
+    let gone = stations.missing_in(&nothing).unwrap();
+    let taken = stations.accept(Origin::Live, &nothing, &gone, || Some(nothing.received_at));
+    assert_eq!(taken.unwrap().withdrawn, 3);
+    assert!(kept(&stations).iter().all(|one| one.text.is_none()));
+}
+
+#[test]
+fn whole_channel_and_late_reports() {
+    let dir = Dir::new("channel");
+    let mut stations = dir.open();
+    let whole = |arrival, settled, samples: &[StationSample]| {
+        let mut one = temperatures(arrival, samples);
+        one.fields.clear();
+        one.settled_until = hour(settled).start();
+        one
+    };
+    let first = whole(11, 10, &[sample("10:10:00", 1.0)]);
+    take(&mut stations, &first).unwrap();
+    let fields = BTreeSet::new();
+    let holes = |stations: &Stations| {
+        let window = (hour(10).start(), hour(11).start());
+        stations.holes(&source(), "helix", &fields, window).unwrap()
+    };
+    // Nothing of it is settled yet, but what is known must not vanish.
+    assert_eq!(holes(&stations), [first.window]);
+    let less = whole(12, 11, &[]);
+    assert!(matches!(
+        take(&mut stations, &less),
+        Err(StationsError::Vanished(1))
+    ));
+    take(&mut stations, &whole(12, 23, &[sample("10:10:00", 1.0)])).unwrap();
+    assert!(holes(&stations).is_empty());
+    let covered = stations.covered_from(&source(), "helix", &fields).unwrap();
+    assert_eq!(covered, Some(hour(10).start()));
+
+    let reread = |channel| stations.reread_at(&source(), channel).unwrap();
+    assert_eq!(reread("helix"), None);
+    for number in [3, 4] {
+        let time = hour(number).start();
+        stations.note_reread(&source(), "helix", time).unwrap();
+        assert_eq!(reread("helix"), Some(time));
+    }
+    assert_eq!(reread("wind"), None);
 }

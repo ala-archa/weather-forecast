@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 ala = { path = "crates/ala" }
 axum = { version = "0.8.9", default-features = false }
+flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }
 http-body-util = "0.1.5"
 gdal = "0.19.0"
 # The default codecs are C libraries. The one that our sources need also exists in Rust.
