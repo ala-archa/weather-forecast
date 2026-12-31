@@ -8,6 +8,22 @@ root=$PWD
 out=$root/target/checks
 mkdir -p "$out/clean"
 
+# The tests write and sync thousands of small files, a busy disk makes them run out of time.
+# They never cut the power, so memory is as good. The pictures of the page stay on the disk.
+if [ -z "${CHECK_IN_MEMORY:-}" ] && unshare -rm true 2>/dev/null; then
+    mkdir -p "$root/target/tmp"
+    for copy in offline clean broken-0 broken-1 broken-2 broken-3 broken-4 broken-5; do
+        mkdir -p "$out/t-$copy/tmp"
+    done
+    CHECK_IN_MEMORY="$(id -u) $(id -g)" exec unshare -rm sh -euc '
+        for place in /tmp target/tmp target/checks/t-*/tmp; do
+            [ "$place" = target/checks/t-page/tmp ] ||
+                mount -t tmpfs -o size=8g,mode=1777 tmpfs "$place"
+        done
+        exec unshare --user --map-user="${CHECK_IN_MEMORY% *}" \
+            --map-group="${CHECK_IN_MEMORY#* }" sh "$0" "$@"' "$0" "$@"
+fi
+
 # Contents decide what is copied. Copied times would hide a change from cargo.
 rsync -rlpc --delete --exclude=/target --exclude=/var --exclude=/.git --exclude=/.claude ./ "$out/clean/"
 
