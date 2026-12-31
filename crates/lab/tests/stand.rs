@@ -9,7 +9,7 @@ use std::mem::ManuallyDrop;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,10 @@ impl Stand {
             let text = text.replace("root: ../var/lab", "root: ../state");
             let text = text.replace("../doc/", &format!("{REPOSITORY}/doc/"));
             fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
+        }
+        // T17: the same scenarios while the candidates of the temperature are calculated.
+        if std::env::var_os("LAB_SHADOW").is_some() {
+            fs::write(dir.join("config/temp-eval.yaml"), shadow_settings()).unwrap();
         }
         let stand = Self {
             dir: dir.canonicalize().unwrap(),
@@ -1402,13 +1406,13 @@ fn wait_for_active(stand: &Stand, seq: u64) {
         assert!(Instant::now() < deadline, "{seq}: {}", stand.log("valley"));
         thread::sleep(Duration::from_millis(200));
     }
+    // The map prepares it first.
+    wait_until("the release is shown", || stand.status().1 == Some(seq));
 }
 
 /// Runs until the node has some of the release, but no more than the given share of
 /// it is missing, and breaks the link.
 fn receive_a_part(stand: &Stand, seq: u64, objects_left: usize) -> usize {
-    // The map prepares it first.
-    wait_until("the release is shown", || stand.status().1 == Some(seq));
     stand.link("up");
     stand.up();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -2138,7 +2142,7 @@ fn published_release_does_not_depend_on_the_candidates() {
 
     // Every copy goes on from the same inputs, they are in the catalog already.
     let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
-    let shadow = example.replace("mode: \"off\"", "mode: shadow");
+    let shadow = shadow_settings();
     let copy = |name: &str, settings: &str| {
         let dir = original.dir.with_file_name(format!("candidates-{name}"));
         if dir.exists() {
@@ -2370,6 +2374,101 @@ fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> 
     let admitted = catalog.admit(Origin::Demo, &records, || Some(ready));
     assert_eq!(admitted.unwrap().len(), 51 * 21 * 3);
     own
+}
+
+fn shadow_settings() -> String {
+    let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
+    assert!(example.contains("mode: \"off\""));
+    example.replace("mode: \"off\"", "mode: shadow")
+}
+
+/// Small disk under the state of the valley server, it lives as long as this process.
+struct SmallDisk(Child);
+
+impl SmallDisk {
+    fn under(stand: &Stand) -> Self {
+        let valley = stand.state("valley");
+        let script = r#"
+            mkdir -p "$0" "$0.kept"
+            mount --bind "$0" "$0.kept"
+            mount -t tmpfs -o size=64m tmpfs "$0"
+            cp -a "$0.kept/." "$0"
+            echo ready
+            read -r _"#;
+        let mut process = Command::new("unshare")
+            .args(["-rm", "sh", "-euc", script])
+            .arg(valley)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let output = process.stdout.take().unwrap();
+        BufReader::new(output).read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        Self(process)
+    }
+
+    /// Runs a shell command that sees this disk.
+    fn sh(&self, script: &str) -> Output {
+        let pid = self.0.id();
+        Command::new("nsenter")
+            .arg("--preserve-credentials")
+            .arg(format!("--user=/proc/{pid}/ns/user"))
+            .arg(format!("--mount=/proc/{pid}/ns/mnt"))
+            .args(["sh", "-c", script])
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// T17 and the failure of a disk: the valley server tells the reason and goes on by itself
+/// when there is room again, with the candidates and without them.
+#[test]
+fn full_disk_of_the_valley_keeps_what_is_published() {
+    for settings in [None, Some(shadow_settings())] {
+        let stand = Stand::with_models("valley-disk-full");
+        if let Some(settings) = settings {
+            fs::write(stand.dir.join("config/temp-eval.yaml"), settings).unwrap();
+        }
+        let disk = SmallDisk::under(&stand);
+        let config = stand.dir.join("config");
+        let up = format!("'{LAB}' up '{}'", config.display());
+        let valley = stand.state("valley");
+        assert!(disk.sh(&up).status.success());
+        stand.wait_for(FIRST_RUN);
+        stand.advance(1);
+        wait_for_active(&stand, 1);
+
+        let fill = format!("cat /dev/zero > '{}/filler'", valley.display());
+        assert!(text(&disk.sh(&fill)).contains("No space left on device"));
+        stand.advance(1);
+        // The stand treats the end of a node as its own failure.
+        wait_until("the server has stopped", || !stand.is_running());
+        let reason = "database or disk is full";
+        assert!(stand.log("valley").contains(reason));
+        // Starting it again, as a service manager does, changes nothing.
+        disk.sh(&up);
+        wait_until("the server has stopped again", || !stand.is_running());
+        assert_eq!(stand.log("valley").matches(reason).count(), 2);
+
+        let clean = format!("rm '{}/filler'", valley.display());
+        assert!(disk.sh(&clean).status.success());
+        assert!(disk.sh(&up).status.success());
+        assert_eq!(stand.status().1, Some(1));
+        wait_for_active(&stand, 2);
+        let made = format!("cat '{}/outbox/releases/2/manifest.json'", valley.display());
+        let made: serde_json::Value = serde_json::from_str(&text(&disk.sh(&made))).unwrap();
+        assert_eq!(made["anchor"], "2026-01-01T02:00:00Z");
+        stand.down();
+    }
 }
 
 /// Adds the same run of the model without a voice, only its temperatures are other ones.

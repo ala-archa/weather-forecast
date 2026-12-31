@@ -36,6 +36,9 @@ struct Stand {
     cutoff: UtcHour,
     store: SnapshotStore,
     catalog: RefCell<Catalog>,
+    origin: Origin,
+    /// Hours after the cutoff when the fields come.
+    ready_h: i64,
 }
 
 impl Drop for Stand {
@@ -73,6 +76,8 @@ impl Stand {
             cutoff: cutoff(),
             store: SnapshotStore::open(&root, Mode::Shadow).unwrap(),
             catalog: RefCell::new(Catalog::open(&root, Mode::Shadow).unwrap()),
+            origin: Origin::Live,
+            ready_h: -1,
             base,
         }
     }
@@ -86,7 +91,7 @@ impl Stand {
         let geometry = nodes(one.source);
         let mut catalog = self.catalog.borrow_mut();
         catalog.put_geometry(&geometry).unwrap();
-        let ready: UtcInstant = self.hour(-1).into();
+        let ready: UtcInstant = self.hour(self.ready_h).into();
         let mut records = Vec::new();
         for field in fields {
             let leads: Vec<_> = field.leads.all().filter(|lead| *lead <= last_h).collect();
@@ -137,7 +142,7 @@ impl Stand {
             }
         }
         catalog
-            .admit(Origin::Live, &records, || Some(ready))
+            .admit(self.origin, &records, || Some(ready))
             .unwrap();
     }
 
@@ -635,23 +640,42 @@ fn server_runs_by_the_real_clock_and_the_prepared_ground() {
     assert!((0..120).contains(&late), "{late}");
 }
 
-/// Prints how long the whole grid takes with all sources and how much memory. Run with
-/// `cargo test --release -p valley --test release speed -- --ignored --nocapture`.
+/// Not a check: `tools/perf.py` takes the state of a stand from here, with the fields of
+/// all models and both ensembles for two days. They come with the delay of the real ones.
 #[test]
-#[ignore = "a measurement, it needs a quiet machine"]
-fn speed() {
-    for threads in [1, 10] {
-        let stand = Stand::new(&format!("speed-{threads}"), threads);
-        for start in [-6, -12, -18] {
-            for model in &MODELS {
-                stand.model(model.source, start, 96);
+#[ignore = "prepares the measurements of tools/perf.py"]
+fn state_for_measurements() {
+    let root = PathBuf::from(std::env::var_os("PERF_ROOT").unwrap());
+    let mut stand = Stand::new("measurements", 1);
+    stand.cutoff = std::env::var("PERF_START").unwrap().parse().unwrap();
+    stand.store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
+    stand.catalog = RefCell::new(Catalog::open(&root, Mode::Synthetic).unwrap());
+    stand.origin = Origin::Demo;
+    let ifs = MODELS.iter().find(|one| one.source == "ifs025").unwrap();
+    // The ensembles start twice a day and arrive last.
+    let models = (-24..=42).step_by(6).map(|start| (start + 5, start, false));
+    let ensembles = (-24..=36).step_by(12).map(|start| (start + 8, start, true));
+    let mut runs: Vec<_> = models.chain(ensembles).collect();
+    runs.sort_unstable();
+    for (ready_h, start, is_ensemble) in runs {
+        stand.ready_h = ready_h;
+        if is_ensemble {
+            for ensemble in Ensemble::ALL {
+                stand.ensemble(ensemble, start, 96);
             }
+            continue;
         }
-        for ensemble in Ensemble::ALL {
-            stand.ensemble(ensemble, -6, 96);
+        for model in &MODELS {
+            stand.model(model.source, start, 96);
         }
-        let out = stand.forecast(&stand.cutoff.to_string());
-        assert!(out.status.success(), "{}", text(&out.stderr));
-        println!("{}", text(&out.stdout));
+        // The fields are the same, only the candidates of the temperature take them.
+        let mut fields = ifs.moments();
+        fields.extend([ifs.water(), ifs.gust()]);
+        let run = Run {
+            source: "aifs025",
+            start,
+            member: None,
+        };
+        stand.put(&run, &fields, 96);
     }
 }

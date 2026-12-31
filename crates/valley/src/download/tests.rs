@@ -669,3 +669,52 @@ fn all_providers_share_the_places() {
     });
     assert_eq!(requests.try_iter().count(), 0);
 }
+
+/// Prints how fast models and other sources come together with the limits of the
+/// specification, and what the counter of the traffic says. Run with
+/// `cargo test --release -p valley speed_of_loading -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, it needs a quiet machine"]
+fn speed_of_loading() {
+    const BODY: usize = 10_000_000;
+    let dir = Dir::new("speed");
+    let limits = Limits {
+        all: 1_000_000_000,
+        nwp: 800_000_000,
+        service: 1_000_000,
+    };
+    let traffic = Traffic::open(&dir.0, limits, now().unwrap()).unwrap();
+    let mut downloader = Downloader::plain(traffic, 40_000_000, now);
+    downloader.nwp = Pace::new(32_000_000);
+    downloader.timeout = Duration::from_secs(60);
+    let load = async |name, channel, count| {
+        let provider = Provider::new(name, channel, 4, 1000);
+        let (url, _requests) = serve(vec![answer("200 OK", "", &vec![0; BODY]); count]);
+        let ask = Ask {
+            limit: BODY as u64,
+            ..whole(url)
+        };
+        let start = Instant::now();
+        for _ in 0..count {
+            downloader.get(&provider, &ask).await.unwrap();
+        }
+        let mbit_s = (count * BODY * 8) as f64 / start.elapsed().as_secs_f64() / 1e6;
+        println!("{name}: {count} bodies, {mbit_s:.2} Mbit/s");
+    };
+    let start = Instant::now();
+    block_on(async {
+        tokio::join!(
+            load("gfs", Channel::Nwp, 4),
+            load("dwd", Channel::Nwp, 4),
+            load("ecmwf", Channel::Nwp, 4),
+            load("sentinel", Channel::Other, 3),
+        )
+    });
+    let took = start.elapsed().as_secs_f64();
+    let usage = downloader.traffic().usage(now().unwrap()).unwrap();
+    println!(
+        "together {:.2} Mbit/s, models {:.2} Mbit/s for {took:.1} s, counted {usage:?}",
+        (15 * BODY * 8) as f64 / took / 1e6,
+        (12 * BODY * 8) as f64 / took / 1e6,
+    );
+}
