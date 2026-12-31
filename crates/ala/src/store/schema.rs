@@ -61,6 +61,12 @@ mod tests {
         let sum = "SELECT (SELECT sum(x) FROM a) + (SELECT sum(x) FROM b)";
         let sum: i64 = database.query_row(sum, [], |row| row.get(0)).unwrap();
         assert_eq!(sum, 2);
+        let last = COMPATIBLE - 1;
+        database.pragma_update(None, "user_version", last).unwrap();
+        let transaction = database.transaction().unwrap();
+        assert_eq!(super::update(&transaction, &[first]).unwrap(), None);
+        assert_eq!(version(&transaction).unwrap(), last);
+        transaction.commit().unwrap();
         for other in [-1, COMPATIBLE] {
             database.pragma_update(None, "user_version", other).unwrap();
             let transaction = database.transaction().unwrap();
