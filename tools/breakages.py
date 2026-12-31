@@ -60,6 +60,13 @@ def main():
             raise SystemExit(f"the untouched copy does not build: {built and built[1][-2000:]}")
         copies.put(copy)
 
+    def approve(command):
+        copy = copies.get()
+        result = shell(command, copy)
+        copies.put(copy)
+        if result is None or result[0] != 0:
+            raise SystemExit(f"the untouched copy does not pass: {command}")
+
     def check(one):
         name, file, old, new, command = one
         copy = copies.get()
@@ -77,6 +84,8 @@ def main():
     count = min(COPIES, len(task["breakages"]))
     with ThreadPoolExecutor(count) as pool:
         list(pool.map(prepare, range(count)))
+        # A test that always fails would seem to notice everything.
+        list(pool.map(approve, sorted({one[4] for one in task["breakages"]})))
         noticed = list(pool.map(check, task["breakages"]))
     print(f"noticed {sum(noticed)} of {len(noticed)}")
     sys.exit(not all(noticed))
