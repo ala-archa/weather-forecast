@@ -3,8 +3,10 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use gdal::vector::{LayerAccess, OGRwkbGeometryType};
+use gdal::vector::{Geometry, LayerAccess, OGRwkbGeometryType};
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
+
+use ala::geo::{LonLat, ProjectionError, Utm43};
 
 use super::raster::Raster;
 use super::{GeoError, WGS84_EPSG, wrong};
@@ -14,17 +16,18 @@ const KINDS: [OGRwkbGeometryType::Type; 2] = [
     OGRwkbGeometryType::wkbMultiPolygon,
 ];
 
-/// What is known about all outlines of a file.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Outlines {
-    pub count: usize,
-    /// Days of the oldest and the newest picture.
-    pub dates: (String, String),
+/// Outline of one glacier.
+#[derive(Debug)]
+pub struct Glacier {
+    /// Day of the picture it was drawn from.
+    pub day: String,
+    /// Every polygon is an outer ring and its holes.
+    pub polygons: Vec<Vec<Vec<Utm43>>>,
 }
 
-impl Outlines {
+impl Glacier {
     /// Reads outlines that have been selected by the extent of the surface.
-    pub fn read(path: &Path, surface: &Raster) -> Result<Self, GeoError> {
+    pub fn read_all(path: &Path, surface: &Raster) -> Result<Vec<Self>, GeoError> {
         let failed = GeoError::gdal(path);
         let options = DatasetOptions {
             open_flags: GdalOpenFlags::GDAL_OF_VECTOR | GdalOpenFlags::GDAL_OF_VERBOSE_ERROR,
@@ -43,7 +46,7 @@ impl Outlines {
         let field = |name| layer.defn().field_index(name).map_err(&failed);
         let (id, date) = (field("rgi_id")?, field("src_date")?);
         let mut ids = HashSet::new();
-        let mut dates: Option<(String, String)> = None;
+        let mut glaciers = Vec::new();
         for feature in layer.features() {
             let text = |field| feature.field_as_string(field).map_err(&failed);
             let name = text(id)?.ok_or_else(|| wrong(path, "a glacier has no name"))?;
@@ -62,20 +65,39 @@ impl Outlines {
             let Some(day) = date.get(..10).filter(|day| is_day(day)) else {
                 return Err(wrong(path, format!("{name} has no date")));
             };
-            dates = Some(match dates {
-                None => (day.to_owned(), day.to_owned()),
-                Some((oldest, newest)) => (oldest.min(day.to_owned()), newest.max(day.to_owned())),
+            let polygons = if outline.geometry_type() == OGRwkbGeometryType::wkbPolygon {
+                vec![rings(outline)]
+            } else {
+                let parts = 0..outline.geometry_count();
+                parts
+                    .map(|part| rings(&outline.get_geometry(part)))
+                    .collect()
+            };
+            let polygons: Result<_, _> = polygons.into_iter().collect();
+            glaciers.push(Self {
+                day: day.to_owned(),
+                polygons: polygons.map_err(|error| wrong(path, format!("{name}: {error}")))?,
             });
             if !ids.insert(name) {
                 return Err(wrong(path, "a glacier is repeated"));
             }
         }
-        let dates = dates.ok_or_else(|| wrong(path, "it has no glaciers"))?;
-        Ok(Self {
-            count: ids.len(),
-            dates,
-        })
+        if glaciers.is_empty() {
+            return Err(wrong(path, "it has no glaciers"));
+        }
+        Ok(glaciers)
     }
+}
+
+/// Corners of one polygon in the system of the product.
+fn rings(polygon: &Geometry) -> Result<Vec<Vec<Utm43>>, ProjectionError> {
+    let ring = |index| {
+        let mut points = Vec::new();
+        polygon.get_geometry(index).get_points(&mut points);
+        let place = |(lon, lat, _)| Utm43::try_from(LonLat { lon, lat });
+        points.into_iter().map(place).collect()
+    };
+    (0..polygon.geometry_count()).map(ring).collect()
 }
 
 fn is_day(text: &str) -> bool {

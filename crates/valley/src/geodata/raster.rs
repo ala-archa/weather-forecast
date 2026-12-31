@@ -29,8 +29,8 @@ pub struct Raster {
 }
 
 impl Raster {
-    /// Reads a file that has to be in the given system and of the given type.
-    pub fn read(path: &Path, epsg: u32, kind: GdalDataType) -> Result<Self, GeoError> {
+    /// Reads a file that has to be in the given system and to hold Float32.
+    pub fn read(path: &Path, epsg: u32) -> Result<Self, GeoError> {
         let failed = GeoError::gdal(path);
         let options = DatasetOptions {
             open_flags: GdalOpenFlags::GDAL_OF_RASTER | GdalOpenFlags::GDAL_OF_VERBOSE_ERROR,
@@ -54,8 +54,8 @@ impl Raster {
             return Err(wrong(path, "it is not one band of a reasonable size"));
         }
         let band = file.rasterband(1).map_err(&failed)?;
-        if band.band_type() != kind {
-            return Err(wrong(path, format!("its values are not {kind}")));
+        if band.band_type() != GdalDataType::Float32 {
+            return Err(wrong(path, "its values are not Float32"));
         }
         // Stored numbers must be the values themselves.
         if band.scale().is_some_and(|scale| scale != 1.0)

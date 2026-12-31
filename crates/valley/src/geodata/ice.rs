@@ -1,0 +1,224 @@
+//! Share of ice in every cell, from the outlines of glaciers.
+
+use ala::geo::{CELLS, Grid, PIXEL_M, SIDE, Utm43};
+
+use super::outlines::Glacier;
+
+/// Points along one side of a cell, in the middles of equal parts.
+const PARTS: usize = 10;
+const POINTS: usize = SIDE as usize * PARTS;
+const STEP_M: f64 = PIXEL_M as f64 / PARTS as f64;
+
+/// Ice as it was when the outlines were drawn, not as it is now.
+#[derive(Debug)]
+pub struct Ice {
+    /// Percent of the cell, always a whole number as there are 100 points in it.
+    pub shares: Vec<u8>,
+    /// Day of the oldest outline that covers a part of the cell.
+    pub seen: Vec<Option<String>>,
+    /// Days of the outlines that cover at least one point of the grid.
+    pub days: Vec<String>,
+}
+
+impl Ice {
+    pub fn cover(grid: Grid, glaciers: &[Glacier]) -> Self {
+        let mut covered = vec![false; POINTS * POINTS];
+        let mut seen = vec![None; CELLS];
+        let mut days = Vec::new();
+        for glacier in glaciers {
+            let mut is_here = false;
+            let own = glacier.day.as_str();
+            for polygon in &glacier.polygons {
+                fill(grid, polygon, |row, col| {
+                    if let Some(point) = covered.get_mut(row * POINTS + col) {
+                        *point = true;
+                    }
+                    if let Some(day) = seen.get_mut(row / PARTS * SIDE as usize + col / PARTS) {
+                        // Outlines of different age meet in a few cells, the older one is told.
+                        let oldest = day.take().map_or(own, |day: &str| day.min(own));
+                        *day = Some(oldest);
+                    }
+                    is_here = true;
+                });
+            }
+            if is_here {
+                days.push(glacier.day.clone());
+            }
+        }
+        // A point below two glaciers counts once.
+        let mut shares = vec![0; CELLS];
+        for (row, line) in covered.chunks(POINTS).enumerate() {
+            for (col, points) in line.chunks(PARTS).enumerate() {
+                let count = points.iter().filter(|point| **point).count() as u8;
+                if let Some(share) = shares.get_mut(row / PARTS * SIDE as usize + col) {
+                    *share += count;
+                }
+            }
+        }
+        let seen = seen.into_iter().map(|day| day.map(str::to_owned));
+        Self {
+            shares,
+            seen: seen.collect(),
+            days,
+        }
+    }
+}
+
+/// Tells rows and columns of the points inside of a polygon, its inner rings are holes.
+fn fill(grid: Grid, rings: &[Vec<Utm43>], mut mark: impl FnMut(usize, usize)) {
+    let (west, north) = (f64::from(grid.west()), f64::from(grid.north()));
+    for row in 0..POINTS {
+        let y = north - (row as f64 + 0.5) * STEP_M;
+        let mut crossings: Vec<f64> = Vec::new();
+        for ring in rings {
+            let ends = ring.iter().skip(1).chain(ring.first());
+            for (from, to) in ring.iter().zip(ends) {
+                // An end belongs to the edge above it, so a corner is met once.
+                if (from.north > y) != (to.north > y) {
+                    let part = (y - from.north) / (to.north - from.north);
+                    crossings.push(from.east + part * (to.east - from.east));
+                }
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        for pair in crossings.as_chunks::<2>().0 {
+            // The first point at the crossing or to the east of it.
+            let point = |east: f64| {
+                let steps = ((east - west) / STEP_M - 0.5).ceil();
+                steps.clamp(0.0, POINTS as f64) as usize
+            };
+            for col in point(pair[0])..point(pair[1]) {
+                mark(row, col);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Clippy exempts only test functions, not the helpers they share.
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::Path;
+
+    use super::super::raster::Raster;
+    use super::super::{GLACIERS, SURFACE, WGS84_EPSG};
+    use super::*;
+
+    const DATA: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../doc/ala-archa-rust-spec-v1.0/geo/data"
+    );
+
+    fn grid() -> Grid {
+        Grid::new(460_551, 4_709_805)
+    }
+
+    /// Ring from metres to the east and to the south of the corner of the grid.
+    fn ring(corners: &[(f64, f64)]) -> Vec<Utm43> {
+        let place = |(east, south): &(f64, f64)| Utm43 {
+            east: 460_551.0 + east,
+            north: 4_709_805.0 - south,
+        };
+        corners.iter().map(place).collect()
+    }
+
+    fn square(west: f64, north: f64, side: f64) -> Vec<Utm43> {
+        let (east, south) = (west + side, north + side);
+        ring(&[(west, north), (east, north), (east, south), (west, south)])
+    }
+
+    fn cover(polygons: Vec<Vec<Vec<Utm43>>>) -> Ice {
+        let day = "2002-07-10".to_owned();
+        Ice::cover(grid(), &[Glacier { day, polygons }])
+    }
+
+    /// Both areas of the specification have the same shares in every cell.
+    #[test]
+    fn shares_are_those_of_the_reference() {
+        let dir = Path::new(DATA);
+        let surface = Raster::read(&dir.join(SURFACE), WGS84_EPSG);
+        let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface.unwrap()).unwrap();
+        for (name, grid, count, old) in [
+            ("compact_glacier.u8", grid(), 18, 1),
+            ("glacier_fraction.u8", Grid::new(458_811, 4_711_785), 9, 1),
+        ] {
+            let ice = Ice::cover(grid, &glaciers);
+            let reference = std::fs::read(dir.join(name)).unwrap();
+            let differ = ice.shares.iter().zip(&reference);
+            let differ: Vec<_> = differ.filter(|(one, other)| one != other).collect();
+            assert!(differ.is_empty(), "{name}: {} {differ:?}", differ.len());
+            assert_eq!(ice.days.len(), count, "{name}");
+            let is_dated = |(share, day): (&u8, &Option<String>)| (*share > 0) == day.is_some();
+            assert!(ice.shares.iter().zip(&ice.seen).all(is_dated), "{name}");
+            let is_old = |day: &&String| day.as_str() == "1994-09-01";
+            assert_eq!(ice.days.iter().filter(is_old).count(), old, "{name}");
+        }
+    }
+
+    #[test]
+    fn part_of_a_cell_is_counted() {
+        // 12 of 30 metres in both directions, in the second row and the third column.
+        let ice = cover(vec![vec![square(60.0, 30.0, 12.0)]]);
+        let second = SIDE as usize + 2;
+        assert_eq!(ice.shares[second], 16);
+        assert_eq!(
+            ice.shares
+                .iter()
+                .map(|share| u32::from(*share))
+                .sum::<u32>(),
+            16
+        );
+        assert_eq!(ice.days.len(), 1);
+    }
+
+    /// The middle corners lie on a line of points, each has to be met once.
+    #[test]
+    fn corner_on_a_line_of_points() {
+        let diamond = ring(&[(15.0, 0.0), (30.0, 16.5), (15.0, 30.0), (0.0, 16.5)]);
+        let shares = cover(vec![vec![diamond]]).shares;
+        assert_eq!(shares[0], 50);
+        assert!(shares[1..].iter().all(|share| *share == 0));
+    }
+
+    #[test]
+    fn cell_has_the_day_of_its_oldest_outline() {
+        let glacier = |day: &str, west| Glacier {
+            day: day.to_owned(),
+            polygons: vec![vec![square(west, 0.0, 30.0)]],
+        };
+        let glaciers = [
+            glacier("2002-07-10", 0.0),
+            glacier("1994-09-01", 15.0),
+            glacier("2013-01-01", 30.0),
+        ];
+        let ice = Ice::cover(grid(), &glaciers);
+        assert_eq!(ice.seen[0].as_deref(), Some("1994-09-01"));
+        assert_eq!(ice.seen[1].as_deref(), Some("1994-09-01"));
+        assert_eq!(ice.seen[2], None);
+        assert_eq!(ice.shares[..3], [100, 100, 0]);
+    }
+
+    #[test]
+    fn hole_is_not_ice_and_an_overlap_counts_once() {
+        let rock = vec![square(0.0, 0.0, 90.0), square(30.0, 30.0, 30.0)];
+        let middle = SIDE as usize + 1;
+        assert_eq!(cover(vec![rock.clone()]).shares[middle], 0);
+        assert_eq!(cover(vec![rock.clone()]).shares[0], 100);
+        // Another polygon may cover the hole.
+        let ice = cover(vec![rock, vec![square(15.0, 15.0, 45.0)]]);
+        assert_eq!(ice.shares[middle], 100);
+        assert_eq!(ice.shares[0], 100);
+    }
+
+    #[test]
+    fn ice_outside_of_the_grid_is_not_seen() {
+        let side = f64::from(SIDE * PIXEL_M);
+        let ice = cover(vec![vec![square(-100.0, -100.0, 100.0)]]);
+        assert!(ice.days.is_empty());
+        let ice = cover(vec![vec![square(side, side, 100.0)]]);
+        assert!(ice.days.is_empty());
+        let ice = cover(vec![vec![square(-100.0, -100.0, side + 200.0)]]);
+        assert!(ice.shares.iter().all(|share| *share == 100));
+    }
+}

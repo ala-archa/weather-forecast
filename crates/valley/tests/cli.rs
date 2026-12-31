@@ -76,7 +76,7 @@ fn check_geodata_reports_the_files() {
     for line in [
         "heights 3125.51 to 4875.31 m",
         "ice 38.76 %",
-        "glaciers 141, seen 1994-09-01 to 2002-07-10",
+        "glaciers 18 of 141, seen 1994-09-01 to 2002-07-10",
         "station cell 3369.31 m, site 3370 m, geoid -37.373 m",
     ] {
         assert!(text.lines().any(|found| found == line), "{line}: {text}");

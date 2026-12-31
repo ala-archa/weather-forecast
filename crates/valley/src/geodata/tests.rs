@@ -8,7 +8,6 @@ use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
 
 use ala::config::{Loaded, ValleySettings, load_valley};
-use ala::geo::CELLS;
 
 use super::*;
 
@@ -61,13 +60,7 @@ fn copy_of_data(name: &str) -> Files {
     let dir = std::env::temp_dir().join(format!("ala-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    for file in [
-        SURFACE,
-        GEOID,
-        GLACIERS,
-        "compact_dem.tif",
-        "compact_glacier.tif",
-    ] {
+    for file in [SURFACE, GEOID, GLACIERS, "compact_dem.tif"] {
         std::os::unix::fs::symlink(Path::new(DATA).join(file), dir.join(file)).unwrap();
     }
     Files(dir)
@@ -148,20 +141,12 @@ fn control_points_have_their_cells_and_heights() {
         .between(config.project.station.location())
         .unwrap();
     assert!((geoid + 37.373).abs() < 0.001, "{geoid}");
-    assert_eq!(data.outlines.count, 141);
-    assert_eq!(
-        data.outlines.dates,
-        ("1994-09-01".into(), "2002-07-10".into())
-    );
 }
 
 #[test]
-fn files_have_the_same_values_as_plain_arrays() {
+fn file_has_the_same_heights_as_the_plain_array() {
     let data = Geodata::open(Path::new(DATA), &config().project).unwrap();
     assert_eq!(data.heights.values(), plain_heights());
-    let plain = fs::read(Path::new(DATA).join("compact_glacier.u8")).unwrap();
-    let plain: Vec<_> = plain.into_iter().map(f32::from).collect();
-    assert_eq!(data.ice.values(), plain);
 }
 
 #[test]
@@ -250,21 +235,6 @@ fn geoid_of_the_wrong_sign_is_refused() {
     assert!(refusal(&dir).contains("37 is not possible"));
 }
 
-#[test]
-fn wrong_ice_is_refused() {
-    let dir = copy_of_data("geodata-ice");
-    let path = dir.join("compact_glacier.tif");
-    let ice = |value| Sketch {
-        no_data: Some(255.0),
-        values: vec![value; CELLS],
-        ..Sketch::new()
-    };
-    ice(100.0).write::<u8>(&path, |value| value as u8);
-    Geodata::read(&dir, &config().project).unwrap();
-    ice(101.0).write::<u8>(&path, |value| value as u8);
-    assert!(refusal(&dir).contains("101 is not possible"));
-}
-
 /// The surface that replaces holes must have none itself.
 #[test]
 fn hole_or_short_surface_is_refused() {
@@ -315,7 +285,19 @@ fn wrong_outlines_are_refused() {
     let good = glacier(r#""a""#, "2002-07-10T00:00:00", square);
     write(&[good.clone(), glacier(r#""b""#, "1994-09-01", square)]);
     let data = Geodata::read(&dir, &config().project).unwrap();
-    assert_eq!(data.outlines.dates.0, "1994-09-01");
+    assert_eq!(data.glaciers[1].day, "1994-09-01");
+
+    // Both parts of a glacier are read, the second one with its hole.
+    let hole = "[[74.52,42.52],[74.54,42.52],[74.54,42.54],[74.52,42.54],[74.52,42.52]]";
+    let first = square.replace("74.", "74.0");
+    let parts = format!("[{first}],[{square},{hole}]");
+    let several = good
+        .replace("Polygon", "MultiPolygon")
+        .replace(square, &parts);
+    write(&[several]);
+    let data = Geodata::read(&dir, &config().project).unwrap();
+    let rings: Vec<_> = data.glaciers[0].polygons.iter().map(Vec::len).collect();
+    assert_eq!(rings, [1, 2]);
 
     let write_one = |ring: &str| write(&[glacier(r#""a""#, "2002-07-10", ring)]);
     // Latitude and longitude in the wrong order, then metres.

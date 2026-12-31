@@ -2,15 +2,16 @@
 //!
 //! The only place that uses GDAL.
 
+mod ice;
 mod outlines;
 mod raster;
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use gdal::config::set_config_option;
 use gdal::errors::GdalError;
-use gdal::raster::GdalDataType;
 use thiserror::Error;
 
 use ala::config::ProjectSettings;
@@ -18,7 +19,8 @@ use ala::domain::Sha256Digest;
 use ala::geo::{CELLS, Grid, LonLat, PIXEL_M, SIDE, Utm43};
 use ala::store::read_bounded;
 
-use self::outlines::Outlines;
+use self::ice::Ice;
+use self::outlines::Glacier;
 use self::raster::{PRODUCT_EPSG, Range, Raster};
 
 const SURFACE: &str = "cop_all.tif";
@@ -43,7 +45,6 @@ const WGS84_EPSG: u32 = 4326;
 /// The same with a height above the ellipsoid.
 const WGS84_3D_EPSG: u32 = 4979;
 const NO_HEIGHT: f64 = -9999.0;
-const NO_ICE: f64 = 255.0;
 /// Heights that exist on the Earth.
 const HEIGHTS: Range = Range(-500.0, 9000.0);
 /// The geoid is below the ellipsoid in all of these mountains.
@@ -82,11 +83,12 @@ fn wrong(path: &Path, reason: impl Into<String>) -> GeoError {
 pub struct Geodata {
     /// Heights above EGM2008 in the cells of the product.
     pub heights: Raster,
-    /// Historical share of ice in percent in the same cells.
-    pub ice: Raster,
+    /// Historical share of ice in the same cells.
+    pub ice: Ice,
     /// Height of the geoid above the ellipsoid, in degrees.
     pub geoid: Raster,
-    pub outlines: Outlines,
+    /// All outlines around the area, with those that are outside of it.
+    pub glaciers: Vec<Glacier>,
 }
 
 impl Geodata {
@@ -115,7 +117,7 @@ impl Geodata {
         let area = corners(grid, project.area.halo_cells)?;
 
         let path = dir.join(SURFACE);
-        let surface = Raster::read(&path, WGS84_EPSG, GdalDataType::Float32)?;
+        let surface = Raster::read(&path, WGS84_EPSG)?;
         check_values(&path, &surface, HEIGHTS)?;
         check_cover(&path, &surface, &area)?;
         // The original has no height only at sea level, there is none here.
@@ -124,27 +126,24 @@ impl Geodata {
         }
 
         let path = dir.join(GEOID);
-        let geoid = Raster::read(&path, WGS84_3D_EPSG, GdalDataType::Float32)?;
+        let geoid = Raster::read(&path, WGS84_3D_EPSG)?;
         check_values(&path, &geoid, UNDULATIONS)?;
         check_cover(&path, &geoid, &area)?;
 
-        let outlines = Outlines::read(&dir.join(GLACIERS), &surface)?;
+        let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface)?;
+        let ice = Ice::cover(grid, &glaciers);
 
         let path = dir.join(format!("{}_dem.tif", project.area.id));
-        let heights = Raster::read(&path, PRODUCT_EPSG, GdalDataType::Float32)?;
-        check_prepared(&path, &heights, grid, NO_HEIGHT)?;
+        let heights = Raster::read(&path, PRODUCT_EPSG)?;
+        check_prepared(&path, &heights, grid)?;
         check_values(&path, &heights, HEIGHTS)?;
         check_place(&path, &heights, &surface, grid)?;
 
-        let path = dir.join(format!("{}_glacier.tif", project.area.id));
-        let ice = Raster::read(&path, PRODUCT_EPSG, GdalDataType::UInt8)?;
-        check_prepared(&path, &ice, grid, NO_ICE)?;
-        check_values(&path, &ice, Range(0.0, 100.0))?;
         Ok(Self {
             heights,
             ice,
             geoid,
-            outlines,
+            glaciers,
         })
     }
 }
@@ -153,17 +152,30 @@ impl Geodata {
 pub fn report(dir: &Path, project: &ProjectSettings) -> Result<(), Box<dyn Error>> {
     let data = Geodata::open(dir, project)?;
     let id = &project.area.id;
-    let (heights, ice) = (format!("{id}_dem.tif"), format!("{id}_glacier.tif"));
-    for name in [SURFACE, GEOID, GLACIERS, &heights, &ice] {
+    let heights = format!("{id}_dem.tif");
+    for name in [SURFACE, GEOID, GLACIERS, &heights] {
         println!("{name} sha256 {}", digest(&dir.join(name))?);
     }
     if let Some(range) = Range::of(data.heights.values().iter().copied()) {
         println!("heights {range} m");
     }
-    let ice: f64 = data.ice.values().iter().copied().map(f64::from).sum();
-    println!("ice {:.2} %", ice / CELLS as f64);
-    let Outlines { count, dates } = &data.outlines;
-    println!("glaciers {count}, seen {} to {}", dates.0, dates.1);
+    let ice: u32 = data.ice.shares.iter().copied().map(u32::from).sum();
+    println!("ice {:.2} %", f64::from(ice) / CELLS as f64);
+    let mut cells: BTreeMap<_, u32> = BTreeMap::new();
+    for day in data.ice.seen.iter().flatten() {
+        *cells.entry(day).or_default() += 1;
+    }
+    for (day, count) in cells {
+        println!("ice seen {day} in {count} cells");
+    }
+    let days = &data.ice.days;
+    if let (Some(oldest), Some(newest)) = (days.iter().min(), days.iter().max()) {
+        println!(
+            "glaciers {} of {}, seen {oldest} to {newest}",
+            days.len(),
+            data.glaciers.len()
+        );
+    }
     let geoid = data.geoid.between(project.station.location());
     let cell = project.station_cell()?;
     let height = cell.and_then(|cell| data.heights.values().get(cell.index()));
@@ -176,12 +188,12 @@ pub fn report(dir: &Path, project: &ProjectSettings) -> Result<(), Box<dyn Error
     Ok(())
 }
 
-fn check_prepared(path: &Path, raster: &Raster, grid: Grid, no_data: f64) -> Result<(), GeoError> {
+fn check_prepared(path: &Path, raster: &Raster, grid: Grid) -> Result<(), GeoError> {
     if !raster.is_on(grid) {
         return Err(wrong(path, "its cells are not those of the project"));
     }
-    if raster.no_data() != Some(no_data) {
-        return Err(wrong(path, format!("a missing value is not {no_data}")));
+    if raster.no_data() != Some(NO_HEIGHT) {
+        return Err(wrong(path, format!("a missing value is not {NO_HEIGHT}")));
     }
     if raster
         .values()
