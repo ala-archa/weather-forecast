@@ -4,6 +4,7 @@
 //! This is the correction of the experiment with whole outings. It has its own history
 //! and does not touch the corrections of the hourly forecast.
 
+use super::fading::median;
 use super::window::{Outing, Window};
 use crate::domain::UtcSecond;
 
@@ -89,19 +90,14 @@ pub fn drifts(window: Window, days: u32, past: &[PastError]) -> Vec<Drift> {
         Drift {
             time,
             dates: errors.len(),
-            median: median(errors),
+            median: median_of_enough(errors),
         }
     };
     window.moments().into_iter().map(at).collect()
 }
 
-fn median(mut errors: Vec<f64>) -> Option<f64> {
-    if errors.len() < LEAST_DATES {
-        return None;
-    }
-    errors.sort_unstable_by(f64::total_cmp);
-    let (low, high) = ((errors.len() - 1) / 2, errors.len() / 2);
-    Some(f64::midpoint(*errors.get(low)?, *errors.get(high)?))
+fn median_of_enough(mut errors: Vec<f64>) -> Option<f64> {
+    (errors.len() >= LEAST_DATES).then(|| median(&mut errors))?
 }
 
 impl Outing {
