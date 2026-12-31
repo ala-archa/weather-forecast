@@ -1,9 +1,12 @@
 //! Hut node: observation journal, package receiver and map.
 
+mod clock;
 mod http;
 mod map;
 mod page;
 mod series;
+mod sync;
+mod tls;
 
 use std::convert::Infallible;
 use std::error::Error;
@@ -81,10 +84,10 @@ fn finish(result: Result<Infallible, Box<dyn Error>>) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Keeps its state directory and watches the clock, it cannot receive releases yet.
+/// Owns the state directory and answers to the valley server.
 fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
     let node = Node::start("edge", config)?;
-    let _store = open_store(config)?;
+    let store = open_store(config)?;
     // A damaged release must not stop the node, a new one may still come.
     let active = ReleaseReader::new(&config.node.root).active();
     match active.and_then(|release| release.map(|release| release.verify()).transpose()) {
@@ -96,6 +99,8 @@ fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
         Ok(None) => log("edge", "there is no release yet"),
         Err(error) => log("edge", format_args!("active release is unusable: {error}")),
     }
+    // Dropping the runtime would close the listener.
+    let _sync = sync::start(config, store)?;
     node.run(|_, _| Ok(()))
 }
 

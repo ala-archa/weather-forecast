@@ -191,12 +191,19 @@ fn namespace(pid: u32, kind: &str) -> PathBuf {
 /// Runs a command of the stand in the network of a running node.
 fn in_place_of(supervisor: u32, node: u32, command: &str) -> Output {
     sh(&format!(
-        "exec nsenter --preserve-credentials --user=/proc/{supervisor}/ns/user \
+        "exec {} '{LAB}' {command}",
+        entering(supervisor, node)
+    ))
+}
+
+/// Beginning of a shell command that has to run in the place of a node.
+fn entering(supervisor: u32, node: u32) -> String {
+    format!(
+        "nsenter --preserve-credentials --user=/proc/{supervisor}/ns/user \
          --pid=/proc/{supervisor}/ns/pid \
          --net=/proc/{node}/ns/net --mount=/proc/{node}/ns/mnt \
-         \"$(readlink -f \"$(command -v unshare)\")\" --user --map-user 1000 \
-         '{LAB}' {command}"
-    ))
+         \"$(readlink -f \"$(command -v unshare)\")\" --user --map-user 1000"
+    )
 }
 
 #[test]
@@ -556,4 +563,132 @@ fn unsupported_arguments_are_rejected() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(text(&output).starts_with("Usage: lab"));
     }
+}
+
+/// What the valley server gets from the private listener with the given certificate.
+fn private_request(stand: &Stand, identity: &str, more: &str, request: &str) -> String {
+    let (supervisor, valley) = (
+        stand.process("lab", "supervise"),
+        stand.process("valley", "run"),
+    );
+    let pki = stand.state("pki");
+    let pki = pki.display();
+    let identity = match identity {
+        "" => String::new(),
+        name => format!("-cert '{pki}/{name}.pem' -key '{pki}/{name}.key'"),
+    };
+    // The host lives in another time than the stand.
+    let now = fs::read(stand.state("clock.json")).unwrap();
+    let now: serde_json::Value = serde_json::from_slice(&now).unwrap();
+    let host = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = i64::try_from(host.as_secs()).unwrap()
+        + now["offset_s"].as_i64().unwrap()
+        + now["advanced_s"].as_i64().unwrap();
+    text(&sh(&format!(
+        "printf '{request} HTTP/1.1\\r\\nHost: edge.test\\r\\nConnection: close\\r\\n\\r\\n' | \
+         {} \"$(readlink -f \"$(command -v openssl)\")\" s_client -connect 10.77.0.2:9443 \
+         -servername edge.test -verify_hostname edge.test -attime {now} \
+         -CAfile '{pki}/test-ca.pem' -ign_eof {identity} {more} 2>&1",
+        entering(supervisor, valley)
+    )))
+}
+
+/// The client refuses the node as well, when its certificate is not good.
+const CHECKED: &str = "-verify_return_error";
+const PRIVATE_STATUS: &str = "GET /sync/v1/status";
+
+#[test]
+fn only_the_valley_server_reaches_the_private_listener() {
+    let stand = Stand::prepared("private");
+    stand.up();
+    let answer = private_request(&stand, "valley", CHECKED, PRIVATE_STATUS);
+    assert!(answer.contains("HTTP/1.1 200 OK"), "{answer}");
+    assert!(answer.contains("TLSv1.3") && answer.contains("Verify return code: 0 (ok)"));
+    // A resumed session would skip the check of the certificate.
+    assert!(!answer.contains("New Session Ticket"), "{answer}");
+    let body = answer.lines().find(|line| line.starts_with('{')).unwrap();
+    let body = &body[..=body.find('}').unwrap()];
+    let status: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert!(status["free_bytes"].as_u64().unwrap() > 0);
+    let mut fields = status.as_object().unwrap().clone();
+    fields.remove("free_bytes");
+    let expected = serde_json::json!({
+        "stream": "demo-compact-v1", "high_water": 0, "active": 0, "pending": 0, "clock_ok": true
+    });
+    assert_eq!(serde_json::Value::Object(fields), expected);
+
+    for (identity, more, reason) in [
+        ("", "", "certificate required"),
+        ("stranger", "", "bad certificate"),
+        // Its authority has the same name as ours, only the signature tells them apart.
+        ("foreign", "", "decrypt error"),
+        ("expired", "", "certificate expired"),
+        ("edge", "", "unsupported certificate"),
+        ("valley", "-tls1_2", "protocol version"),
+    ] {
+        let answer = private_request(&stand, identity, more, PRIVATE_STATUS);
+        assert!(!answer.contains("HTTP/1.1"), "{identity}{more}: {answer}");
+        assert!(
+            answer.contains(&format!("alert {reason}")),
+            "{identity}{more}: {answer}"
+        );
+    }
+    // The first refusal is explained, the others only counted for a while.
+    let log = stand.log("edge");
+    assert_eq!(log.matches("client refused").count(), 1, "{log}");
+    assert!(log.contains("peer sent no certificates"), "{log}");
+    assert!(log.contains("own certificate is not valid in 30 days"));
+    assert!(log.contains("certificate of the client ends in 30 days"));
+
+    // Neither listener does the work of the other.
+    let answer = private_request(&stand, "valley", "", "GET /map/v1/status");
+    assert!(answer.contains("HTTP/1.1 404"), "{answer}");
+    let answer = private_request(&stand, "valley", "", "PUT /sync/v1/status");
+    assert!(answer.contains("HTTP/1.1 405"), "{answer}");
+    assert!(stand.answer("/sync/v1/status").starts_with("HTTP/1.1 404"));
+    let (supervisor, valley) = (
+        stand.process("lab", "supervise"),
+        stand.process("valley", "run"),
+    );
+    let outside = in_place_of(supervisor, valley, "fetch 10.77.0.2:9080 /map/v1/status");
+    assert!(!outside.status.success(), "{}", text(&outside));
+}
+
+#[test]
+fn certificates_follow_the_time_of_the_stand() {
+    let stand = Stand::prepared("certificate-time");
+    stand.up();
+    // A wrong clock is told and does not open or close anything by itself.
+    let clock = stand.state("clock.json");
+    let set_back = |seconds: i64| {
+        let mut time: serde_json::Value =
+            serde_json::from_slice(&fs::read(&clock).unwrap()).unwrap();
+        time["offset_s"] = (time["offset_s"].as_i64().unwrap() - seconds).into();
+        fs::write(clock.with_extension("new"), time.to_string()).unwrap();
+        fs::rename(clock.with_extension("new"), &clock).unwrap();
+    };
+    set_back(1800);
+    let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
+    assert!(answer.contains("\"clock_ok\":false"), "{answer}");
+    let answer = private_request(&stand, "stranger", "", PRIVATE_STATUS);
+    assert!(!answer.contains("HTTP/1.1"), "{answer}");
+    set_back(-1800);
+    let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
+    assert!(answer.contains("\"clock_ok\":true"), "{answer}");
+
+    // They end after two days of the stand.
+    let output = stand.lab("advance", &[&(49 * 3600).to_string()]);
+    assert!(output.status.success(), "{}", text(&output));
+    let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
+    assert!(!answer.contains("HTTP/1.1"), "{answer}");
+    assert!(answer.contains("certificate expired"), "{answer}");
+    stand.down();
+    let output = stand.lab("up", &[]);
+    assert!(text(&output).contains("lab-prepare"), "{}", text(&output));
+    stand.prepare();
+    stand.up();
+    let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
+    assert!(answer.contains("HTTP/1.1 200 OK"), "{answer}");
 }

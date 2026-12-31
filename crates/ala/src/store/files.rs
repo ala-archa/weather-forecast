@@ -20,6 +20,12 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Space that this user may still take in the file system of the path.
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+    let space = rustix::fs::statvfs(path)?;
+    Ok(space.f_bavail.saturating_mul(space.f_frsize))
+}
+
 /// Replaces a file so that after a power loss it is either old or new, never partial.
 ///
 /// Expects a single writer per directory.

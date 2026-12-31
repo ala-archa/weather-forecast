@@ -25,10 +25,16 @@ fn start(limits: Limits) -> SocketAddr {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            sender.send(listener.local_addr().unwrap()).unwrap();
+            let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            sender.send(socket.local_addr().unwrap()).unwrap();
             let router = Router::new().route("/", get(async || "answer"));
-            serve(listener, router, limits).await
+            let listener = Listener {
+                name: "test",
+                socket,
+                limits,
+                tls: None,
+            };
+            listener.serve(router).await
         })
     });
     receiver.recv().unwrap()

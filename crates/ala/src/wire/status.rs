@@ -118,3 +118,16 @@ impl PublicStatus {
         }
     }
 }
+
+/// Answer of the private status request, numbers are 0 when there is no release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncStatus {
+    pub stream: StreamId,
+    /// The largest number ever accepted.
+    pub high_water: u64,
+    pub active: u64,
+    pub pending: u64,
+    pub free_bytes: u64,
+    /// Releases can be published only while it is true.
+    pub clock_ok: bool,
+}

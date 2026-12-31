@@ -19,7 +19,7 @@ use crate::tools;
 use lab::Outcome;
 
 /// Enough for a working session, `prepare` renews certificates earlier.
-const CERTIFICATES_MIN_S: u32 = 3600;
+const CERTIFICATES_MIN_S: i64 = 3600;
 /// Both nodes have 10 s inside of the stand.
 const START_TIMEOUT: Duration = Duration::from_secs(25);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -88,7 +88,8 @@ pub fn up(config: &Path) -> Outcome<()> {
         println!("the stand is already running");
         return Ok(());
     }
-    certificates_last(&stand.lab.pki_dir(), CERTIFICATES_MIN_S)
+    let now = LabClock::open(stand.lab.clock_file()).read()?.utc.second();
+    certificates_last(&stand.lab.pki_dir(), now, CERTIFICATES_MIN_S)
         .map_err(|error| format!("{error}, run lab-prepare"))?;
 
     let mut log = stand.log_file("stand")?;

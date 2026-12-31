@@ -258,6 +258,11 @@ impl ReleaseStore {
         Ok(removed)
     }
 
+    /// Number of the active release, known even when its files are damaged.
+    pub fn active(&self) -> Result<Option<Seq>, ReleaseError> {
+        Ok(active_row(&self.database)?.map(|row| row.seq))
+    }
+
     /// The largest number ever accepted, 0 before the first one.
     pub fn high_water(&self) -> Result<u64, ReleaseError> {
         let number: i64 = self

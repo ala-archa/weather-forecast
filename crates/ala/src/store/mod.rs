@@ -7,7 +7,7 @@ mod owner;
 mod releases;
 mod snapshots;
 
-pub use self::files::read_bounded;
+pub use self::files::{free_bytes, read_bounded};
 pub use self::ledger::{Admission, Arrival, Ledger, LedgerError};
 pub use self::lock::{FileLock, LockError};
 pub use self::owner::{Owner, OwnerError};

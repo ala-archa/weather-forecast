@@ -16,19 +16,20 @@ use axum::response::Response;
 use axum::routing::get;
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::{runtime, task, time};
+use tokio::runtime;
 
 use ala::config::{EdgeSettings, Loaded};
 use ala::domain::{Mode, Seq, StreamId};
 use ala::geo::Cell;
-use ala::node::{READY, TrustedClock, log};
+use ala::node::{READY, log};
 use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
 use ala::wire::{
     Freshness, Hour, HourField, MAX_HOURS, MIN_HOURS, Moment, Object, ObjectId, PlaneField, Point,
     PublicStatus, ReleaseState, Static,
 };
 
-use crate::http::{BINARY, JSON, Limits, Refusal, Tag, Tagged, changing_json, serve};
+use crate::clock::SharedClock;
+use crate::http::{BINARY, JSON, Limits, Listener, Refusal, Tag, Tagged, blocking, changing_json};
 use crate::page;
 use crate::series::{Cache, Series};
 
@@ -37,12 +38,9 @@ const LIMITS: Limits = Limits {
     headers: Duration::from_secs(30),
     connection: Duration::from_secs(300),
 };
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const NETWORK_THREADS: usize = 1;
 /// Threads that read the disk.
 const DISK_THREADS: usize = 4;
-/// Small corrections of an idle clock must not add up to a jump.
-const CLOCK_PERIOD: Duration = Duration::from_secs(30);
 
 /// Damages that are remembered to log each of them once.
 const MAX_NOTICED: usize = 1000;
@@ -58,14 +56,6 @@ const FOREIGN: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "release_
 
 pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
     let map = Arc::new(Map::new(config)?);
-    let watched = Arc::clone(&map);
-    thread::Builder::new().spawn(move || {
-        loop {
-            watched.moment().ok();
-            thread::sleep(CLOCK_PERIOD);
-        }
-    })?;
-
     let runtime = runtime::Builder::new_multi_thread()
         .worker_threads(NETWORK_THREADS)
         .max_blocking_threads(DISK_THREADS)
@@ -73,12 +63,18 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
         .build()?;
     let address = config.node.map.listen;
     runtime.block_on(async {
-        let listener = TcpListener::bind(address)
+        let socket = TcpListener::bind(address)
             .await
             .map_err(|error| format!("cannot listen on {address}: {error}"))?;
         log("map", format_args!("listening on {address}"));
         writeln!(io::stdout(), "{READY}")?;
-        Ok(serve(listener, router(map), LIMITS).await)
+        let listener = Listener {
+            name: "map",
+            socket,
+            limits: LIMITS,
+            tls: None,
+        };
+        Ok(listener.serve(router(map)).await)
     })
 }
 
@@ -175,16 +171,6 @@ async fn part(map: Arc<Map>, seq: u64, part: Part, headers: HeaderMap) -> Result
 }
 
 /// Runs work with files outside of the threads that serve the network.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
-) -> Result<T, Refusal> {
-    match time::timeout(REQUEST_TIMEOUT, task::spawn_blocking(work)).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(Refusal::INTERNAL),
-        Err(_) => Err(Refusal::TIMEOUT),
-    }
-}
-
 /// Everything the answers are made of.
 #[derive(Debug)]
 struct Map {
@@ -192,7 +178,7 @@ struct Map {
     stream: StreamId,
     freshness: Freshness,
     releases: ReleaseReader,
-    clock: Mutex<TrustedClock>,
+    clock: Arc<SharedClock>,
     /// The last logged problem, clients repeat their requests endlessly.
     problem: Mutex<Option<String>>,
     /// Damaged parts of releases that are already in the log.
@@ -212,7 +198,7 @@ impl Map {
                 clock_error_s: clock.clock_error_s,
             },
             releases: ReleaseReader::new(&config.node.root),
-            clock: Mutex::new(TrustedClock::open(config)?),
+            clock: SharedClock::open(config)?,
             problem: Mutex::new(None),
             noticed: Mutex::new(BTreeSet::new()),
             cache: Mutex::new(Cache::new((config.node.map.cache_mib as usize) << 20)),
@@ -440,15 +426,10 @@ impl Map {
     }
 
     fn moment(&self) -> Result<Moment, Refusal> {
-        let mut clock = self.clock.lock().unwrap_or_else(PoisonError::into_inner);
-        clock
-            .now()
-            .map(Moment::Trusted)
-            .or_else(|_| clock.shown().map(Moment::Untrusted))
-            .map_err(|error| {
-                self.report(Some(format!("time cannot be read: {error}")));
-                CLOCK_FAILED
-            })
+        self.clock.moment().map_err(|error| {
+            self.report(Some(format!("time cannot be read: {error}")));
+            CLOCK_FAILED
+        })
     }
 
     /// Logs a problem once, until it changes or goes away.

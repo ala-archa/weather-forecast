@@ -20,5 +20,5 @@ pub use self::object::{
 };
 pub use self::planes::{Hour, MISSING, PlaneError, Planes, Static, ValueError};
 pub use self::point::{CellHour, Point};
-pub use self::status::{Freshness, Moment, PublicStatus, ReleaseState, Window};
+pub use self::status::{Freshness, Moment, PublicStatus, ReleaseState, SyncStatus, Window};
 pub use self::verify::{VerifiedRelease, VerifyError};
