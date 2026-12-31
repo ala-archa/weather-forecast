@@ -71,6 +71,8 @@ enum Disturbance {
     None,
     EveryEventTwice,
     ClockStep(i64),
+    /// The disk is full until the last minute.
+    LateSnapshots,
 }
 
 /// Minute from the start, key, end of measurement, content. Every event of the
@@ -107,14 +109,20 @@ fn run_scenario(name: &str, disturbance: Disturbance) -> Vec<(String, Vec<u8>)> 
     let mut guard = ClockGuard::new(120);
     let mut ledger = Ledger::new(Mode::Synthetic);
     let mut cutoffs = Vec::new();
+    let mut unsaved = Vec::new();
 
     for minute in 0..360 {
         let now = guard.now(&clock).unwrap();
         if let Some(cutoff) = ledger.advance(now) {
-            store
-                .save(&ledger.snapshot(cutoff, context()).unwrap())
-                .unwrap();
             cutoffs.push(cutoff);
+            unsaved.push(cutoff);
+        }
+        if disturbance != Disturbance::LateSnapshots || minute == 359 {
+            for cutoff in unsaved.drain(..) {
+                store
+                    .save(&ledger.snapshot(cutoff, context()).unwrap())
+                    .unwrap();
+            }
         }
         for event in EVENTS.iter().filter(|event| event.0 == minute) {
             store.put_object(event.3.as_bytes()).unwrap();
@@ -187,6 +195,7 @@ fn repeats_and_clock_changes_give_the_same_cutoffs_and_snapshots() {
         ("scenario-twice", Disturbance::EveryEventTwice),
         ("scenario-back", Disturbance::ClockStep(-3 * 3600)),
         ("scenario-forward", Disturbance::ClockStep(3 * 3600)),
+        ("scenario-late", Disturbance::LateSnapshots),
     ] {
         assert!(run_scenario(name, disturbance) == expected, "{name}");
     }

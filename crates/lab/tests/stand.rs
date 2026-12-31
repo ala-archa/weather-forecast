@@ -68,9 +68,9 @@ impl Stand {
             let text = text.replace("../doc/", &format!("{REPOSITORY}/doc/"));
             fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
         }
-        // T17: the same scenarios while the candidates of the temperature are calculated.
+        // T17 and J22: the same scenarios with both experiments in the shadow.
         if std::env::var_os("LAB_SHADOW").is_some() {
-            fs::write(dir.join("config/temp-eval.yaml"), shadow_settings()).unwrap();
+            write_shadows(&dir);
         }
         let stand = Self {
             dir: dir.canonicalize().unwrap(),
@@ -2376,6 +2376,16 @@ fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> 
     own
 }
 
+/// Turns both experiments on.
+fn write_shadows(stand: &Path) {
+    for name in ["temp-eval", "window-eval"] {
+        let example = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
+        let shadow = example.replace("mode: \"off\"", "mode: shadow");
+        assert_ne!(shadow, example);
+        fs::write(stand.join(format!("config/{name}.yaml")), shadow).unwrap();
+    }
+}
+
 fn shadow_settings() -> String {
     let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
     assert!(example.contains("mode: \"off\""));
@@ -2429,46 +2439,87 @@ impl Drop for SmallDisk {
     }
 }
 
-/// T17 and the failure of a disk: the valley server tells the reason and goes on by itself
-/// when there is room again, with the candidates and without them.
 #[test]
-fn full_disk_of_the_valley_keeps_what_is_published() {
-    for settings in [None, Some(shadow_settings())] {
-        let stand = Stand::with_models("valley-disk-full");
-        if let Some(settings) = settings {
-            fs::write(stand.dir.join("config/temp-eval.yaml"), settings).unwrap();
-        }
-        let disk = SmallDisk::under(&stand);
-        let config = stand.dir.join("config");
-        let up = format!("'{LAB}' up '{}'", config.display());
-        let valley = stand.state("valley");
-        assert!(disk.sh(&up).status.success());
-        stand.wait_for(FIRST_RUN);
-        stand.advance(1);
-        wait_for_active(&stand, 1);
+fn full_disk_of_the_valley_only_delays_the_hours() {
+    fill_the_disk(&Stand::with_models("valley-disk-full"));
+}
 
-        let fill = format!("cat /dev/zero > '{}/filler'", valley.display());
-        assert!(text(&disk.sh(&fill)).contains("No space left on device"));
-        stand.advance(1);
-        // The stand treats the end of a node as its own failure.
-        wait_until("the server has stopped", || !stand.is_running());
-        let reason = "database or disk is full";
-        assert!(stand.log("valley").contains(reason));
-        // Starting it again, as a service manager does, changes nothing.
-        disk.sh(&up);
-        wait_until("the server has stopped again", || !stand.is_running());
-        assert_eq!(stand.log("valley").matches(reason).count(), 2);
+#[test]
+fn full_disk_of_the_valley_only_delays_the_hours_with_the_shadows() {
+    let stand = Stand::with_models("valley-disk-full-shadows");
+    write_shadows(&stand.dir);
+    fill_the_disk(&stand);
+}
 
-        let clean = format!("rm '{}/filler'", valley.display());
-        assert!(disk.sh(&clean).status.success());
-        assert!(disk.sh(&up).status.success());
-        assert_eq!(stand.status().1, Some(1));
-        wait_for_active(&stand, 2);
-        let made = format!("cat '{}/outbox/releases/2/manifest.json'", valley.display());
-        let made: serde_json::Value = serde_json::from_str(&text(&disk.sh(&made))).unwrap();
-        assert_eq!(made["anchor"], "2026-01-01T02:00:00Z");
-        stand.down();
+/// T17 and the failure of a disk: a full one stops neither the server nor the delivery, and
+/// the hours are closed later as they would have been in time.
+fn fill_the_disk(stand: &Stand) {
+    let disk = SmallDisk::under(stand);
+    let (config, valley) = (stand.dir.join("config"), stand.state("valley"));
+    let up = format!("'{LAB}' up '{}'", config.display());
+    let fill = format!("cat /dev/zero > '{}/filler'", valley.display());
+    let clean = format!("rm '{}/filler'", valley.display());
+    assert!(disk.sh(&up).status.success());
+    stand.wait_for(FIRST_RUN);
+    stand.advance(1);
+    wait_for_active(stand, 1);
+
+    // The next release is ready, but only here.
+    stand.link("down");
+    stand.advance(1);
+    stand.wait_for("release 2 from 2026-01-01T02:00:00Z");
+    assert!(text(&disk.sh(&fill)).contains("No space left on device"));
+    stand.advance(1);
+    let waits = "waiting for room on the disk: ";
+    stand.wait_for(waits);
+    let good = fs::read_to_string(stand.state("inputs/h001.json")).unwrap();
+    // Another content, the disk has the first one already.
+    add_input(stand, "late", &format!("{good}\n"));
+    stand.advance(1);
+    stand.link("up");
+    wait_for_active(stand, 2);
+    // Longer than until the next attempt.
+    thread::sleep(Duration::from_secs(12));
+    assert!(stand.is_running());
+    assert!(!stand.log("valley").contains("T03:00:00Z closed"));
+
+    assert!(disk.sh(&clean).status.success());
+    stand.wait_for("cutoff 2026-01-01T04:00:00Z closed");
+    wait_until("the late input", || {
+        stand.log("valley").contains("inputs: 1 new")
+    });
+    let log = stand.log("valley");
+    for once in [waits, "there is room on the disk again"] {
+        assert_eq!(log.matches(once).count(), 1, "{log}");
     }
+    let place = |line: &str| log.find(line).unwrap();
+    assert!(place("T03:00:00Z closed") < place("T04:00:00Z closed"));
+    let inputs = |hour: &str| {
+        let file = format!("cat '{}/snapshots/20260101T{hour}Z.json'", valley.display());
+        let output = disk.sh(&file);
+        assert!(output.status.success(), "{}", text(&output));
+        let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let inputs = snapshot["inputs"].as_array().unwrap().iter();
+        let test = inputs.filter(|one| one["source"] == "test");
+        test.count()
+    };
+    // It has come after both hours.
+    assert_eq!((inputs("03"), inputs("04")), (0, 0));
+    wait_for_active(stand, 4);
+    stand.advance(1);
+    wait_for_active(stand, 5);
+    assert_eq!(inputs("05"), 1);
+
+    // A restart in the middle of it, as after an update.
+    assert!(disk.sh(&fill).status.code() != Some(0));
+    stand.down();
+    assert!(disk.sh(&up).status.success());
+    stand.advance(1);
+    wait_until("it waits again", || {
+        stand.log("valley").matches(waits).count() == 2
+    });
+    assert!(stand.is_running());
+    stand.down();
 }
 
 /// Adds the same run of the model without a voice, only its temperatures are other ones.

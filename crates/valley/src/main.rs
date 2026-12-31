@@ -15,12 +15,14 @@ mod outings;
 mod pace;
 mod release;
 mod replay;
+mod room;
 mod satellite;
 mod schedule;
 mod stations;
 mod train;
 mod wis2;
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -40,13 +42,14 @@ use ala::ingest::wis2::WIS2;
 use ala::node::{Node, log};
 use ala::store::{
     Archive, Catalog, Event, Granule, Installed, Ledger, ReleaseReader, ReleaseStore, Scene,
-    Scenes, SnapshotStore, Stations,
+    Scenes, SnapshotStore, Stations, is_disk_full,
 };
 use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
 use crate::diary::Diary;
 use crate::release::hourly;
+use crate::room::Room;
 
 const USAGE_ERROR: u8 = 2;
 /// Releases that wait for the delivery, below the state directory.
@@ -445,19 +448,28 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
         .lab
         .as_ref()
         .map(|lab| DemoInputs::new(&lab.inputs_dir));
+    // Hours that have passed and are not closed yet, the earliest first. While the disk is
+    // full, the delivery and everything else go on without them.
+    let mut passed = VecDeque::new();
+    let mut room = Room::default();
     node.run(|now, clock| {
         if let Some(event) = unsure.take() {
             diary.note(event, now);
         }
-        if let Some(cutoff) = ledger.advance(now) {
-            // Before the snapshot, so that nothing can come into a closed hour.
-            archive.close(cutoff)?;
-            catalog.close(cutoff)?;
-            stations.close(cutoff)?;
-            scenes.close(cutoff)?;
-            granules.close(cutoff)?;
-            let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
-            let digest = store.save(&snapshot)?;
+        passed.extend(ledger.advance(now));
+        if let Some(&cutoff) = passed.front()
+            && let Some(digest) = room.attempt(|| {
+                // Before the snapshot, so that nothing can come into a closed hour.
+                archive.close(cutoff)?;
+                catalog.close(cutoff)?;
+                stations.close(cutoff)?;
+                scenes.close(cutoff)?;
+                granules.close(cutoff)?;
+                let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
+                Ok(store.save(&snapshot)?)
+            })?
+        {
+            passed.pop_front();
             if let Some(last) = last_cutoff.replace(cutoff) {
                 diary.note_missed(last, cutoff, now);
             }
@@ -470,7 +482,11 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
             log("valley", format_args!("cutoff {cutoff} closed"));
         }
         if let Some(inputs) = &mut inputs {
-            inputs.receive(clock, &store, &mut ledger)?;
+            match inputs.receive(clock, &store, &mut ledger) {
+                // The next tick reads all of them again.
+                Err(error) if is_disk_full(error.as_ref()) => {}
+                received => received?,
+            }
         }
         if let Some((cutoff, snapshot)) = due.take() {
             if let Some(queue) = &releases

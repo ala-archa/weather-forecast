@@ -1,6 +1,8 @@
+use std::error::Error;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::iter;
 use std::path::Path;
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -27,6 +29,17 @@ pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
 pub fn free_bytes(path: &Path) -> io::Result<u64> {
     let space = rustix::fs::statvfs(path)?;
     Ok(space.f_bavail.saturating_mul(space.f_frsize))
+}
+
+/// Whether an operation has failed only because the disk is full.
+pub fn is_disk_full(error: &(dyn Error + 'static)) -> bool {
+    iter::successors(Some(error), |&error| error.source()).any(|error| {
+        let database = error
+            .downcast_ref()
+            .and_then(rusqlite::Error::sqlite_error_code);
+        let file = error.downcast_ref().map(io::Error::kind);
+        database == Some(rusqlite::ErrorCode::DiskFull) || file == Some(io::ErrorKind::StorageFull)
+    })
 }
 
 /// Replaces a file so that after a power loss it is either old or new, never partial.
@@ -81,7 +94,32 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+
     use super::*;
+    use crate::store::{CatalogError, StoreError};
+
+    #[test]
+    fn full_disk_is_told_from_other_failures() {
+        let full = File::create("/dev/full")
+            .unwrap()
+            .write_all(b"x")
+            .unwrap_err();
+        let path = "/dev/full".into();
+        assert!(is_disk_full(&StoreError::Io { path, source: full }));
+
+        let database = Connection::open_in_memory().unwrap();
+        database.pragma_update(None, "max_page_count", 2).unwrap();
+        let write = "CREATE TABLE one (text); INSERT INTO one VALUES (zeroblob(100000))";
+        let full = database.execute_batch(write).unwrap_err();
+        assert!(is_disk_full(&CatalogError::from(full)));
+
+        let other = database.execute_batch("nonsense").unwrap_err();
+        assert!(!is_disk_full(&CatalogError::from(other)));
+        let other = File::open("/dev/full/nothing").unwrap_err();
+        assert!(!is_disk_full(&other));
+        assert!(!is_disk_full(&CatalogError::Clock));
+    }
 
     #[test]
     fn new_file_is_whole_or_absent_and_never_replaces_another() {
