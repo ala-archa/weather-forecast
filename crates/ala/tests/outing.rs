@@ -12,7 +12,7 @@ use ala::domain::{
     UtcSecond,
 };
 use ala::ingest::{
-    Absence, Excerpt, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs, Quantity, Role, Row,
+    Absence, Excerpt, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs, OutingQuantity, Role, Row,
 };
 use ala::store::{Available, Catalog, SnapshotStore};
 
@@ -187,7 +187,7 @@ fn outing(inputs: &OutingInputs<'_>, days: u32, hours: u32) -> Outing {
 fn row<'a, 'b>(
     inputs: &'b OutingInputs<'a>,
     member: u8,
-    quantity: Quantity,
+    quantity: OutingQuantity,
     timing: Timing,
 ) -> &'b Row<'a> {
     let is_it = |row: &&Row<'_>| {
@@ -202,7 +202,7 @@ fn row<'a, 'b>(
 fn reason(
     inputs: &OutingInputs<'_>,
     member: u8,
-    quantity: Quantity,
+    quantity: OutingQuantity,
     timing: Timing,
 ) -> Option<Absence> {
     row(inputs, member, quantity, timing).found.clone().err()
@@ -266,12 +266,14 @@ fn control_and_fifty_members_give_all_days_with_the_reserve() {
     }
 
     // The source keeps its own value and unit next to ours.
-    let coldest = row(&inputs, 1, Quantity::Temperature, at(36));
+    let coldest = row(&inputs, 1, OutingQuantity::Temperature, at(36));
     let coldest = coldest.found.as_ref().unwrap();
     assert_eq!(coldest.original.to_bits(), 251.0_f32.to_bits());
     assert_eq!(coldest.field.record.unit, SourceUnit::Kelvin);
     assert!((coldest.value + 22.15).abs() < 1e-9);
-    let sum = row(&inputs, 1, Quantity::Water, total(36)).found.as_ref();
+    let sum = row(&inputs, 1, OutingQuantity::Water, total(36))
+        .found
+        .as_ref();
     let sum = sum.unwrap();
     assert!((sum.value - 36.0).abs() < 1e-5 && (sum.error - 0.01).abs() < 1e-9);
     let part = inputs.water(50, hours(33, 36)).unwrap();
@@ -314,7 +316,7 @@ fn run_has_one_control() {
         (key.member, key.timing) != (Some(0), at(36))
     });
     let inputs = stand.read(&known);
-    let lost = reason(&inputs, 0, Quantity::Temperature, at(36));
+    let lost = reason(&inputs, 0, OutingQuantity::Temperature, at(36));
     assert_eq!(lost, Some(Absence::Missing));
     let outing = outing(&inputs, 1, 12);
     assert_eq!(outing.temperature, Err(vec![Loss::Absent(0, hour(36))]));
@@ -389,11 +391,11 @@ fn wind_needs_the_native_maximum_of_the_whole_block() {
         for row in inputs
             .rows
             .iter()
-            .filter(|row| row.quantity == Quantity::Gust)
+            .filter(|row| row.quantity == OutingQuantity::Gust)
         {
             assert!(row.found.is_err());
         }
-        let found = reason(&inputs, 5, Quantity::Gust, largest(33, 36));
+        let found = reason(&inputs, 5, OutingQuantity::Gust, largest(33, 36));
         assert_eq!(found, Some(expected));
         let outing = outing(&inputs, 1, 12);
         assert!(outing.gust.is_err() && outing.temperature.is_ok() && outing.water.is_ok());
@@ -444,12 +446,12 @@ fn one_physical_value_has_one_key() {
         .record
         .key = of_noaa;
     let inputs = stand.read(&known);
-    let found = reason(&inputs, 3, Quantity::Gust, largest(33, 36));
+    let found = reason(&inputs, 3, OutingQuantity::Gust, largest(33, 36));
     assert_eq!(found, Some(Absence::Missing));
     let node = |node| {
         let place = (&stand.geometry, node);
         let inputs = OutingInputs::read(&known, cutoff(), hour(0), place, &stand.store).unwrap();
-        let row = row(&inputs, 1, Quantity::Temperature, at(36));
+        let row = row(&inputs, 1, OutingQuantity::Temperature, at(36));
         (row.key.clone(), row.found.as_ref().unwrap().original)
     };
     let ((first, one), (second, two)) = (node(1), node(2));
@@ -486,7 +488,7 @@ fn later_revision_does_not_change_the_old_cutoff() {
     };
     let before = known(cutoff());
     let old = stand.read(&before);
-    assert_eq!(reason(&old, 4, Quantity::Temperature, at(36)), None);
+    assert_eq!(reason(&old, 4, OutingQuantity::Temperature, at(36)), None);
 
     let mut second = first.clone();
     (second.sha256, second.bytes) = stand.keep(Some(200.0));
@@ -507,7 +509,7 @@ fn later_revision_does_not_change_the_old_cutoff() {
     };
     let corrected = known(hour(13).try_into().unwrap());
     let inputs = read(&corrected, 13).unwrap();
-    let found = row(&inputs, 4, Quantity::Temperature, at(36));
+    let found = row(&inputs, 4, OutingQuantity::Temperature, at(36));
     let found = found.found.as_ref().unwrap();
     assert_eq!(
         (found.field.revision, found.original.to_bits()),
@@ -516,7 +518,7 @@ fn later_revision_does_not_change_the_old_cutoff() {
     // The good revisions before it do not come back.
     let last = known(hour(14).try_into().unwrap());
     let inputs = read(&last, 14).unwrap();
-    let found = reason(&inputs, 4, Quantity::Temperature, at(36));
+    let found = reason(&inputs, 4, OutingQuantity::Temperature, at(36));
     assert_eq!(found, Some(Absence::Rejected("withdrawn".to_owned())));
     assert!(matches!(read(&last, 12), Err(OutingError::AfterCutoff)));
 }
@@ -541,15 +543,18 @@ fn lost_values_are_not_zeros() {
 
     let inputs = stand.read(&known);
     let reason = |member, quantity, timing| reason(&inputs, member, quantity, timing).unwrap();
-    let lost = reason(1, Quantity::Temperature, at(42));
+    let lost = reason(1, OutingQuantity::Temperature, at(42));
     assert!(matches!(lost, Absence::Unreadable(_)));
-    assert_eq!(reason(2, Quantity::Water, total(48)), Absence::NoValue);
-    let unit = reason(3, Quantity::Gust, largest(60, 63));
+    assert_eq!(
+        reason(2, OutingQuantity::Water, total(48)),
+        Absence::NoValue
+    );
+    let unit = reason(3, OutingQuantity::Gust, largest(60, 63));
     assert_eq!(unit, Absence::Incompatible("unit"));
-    let nodes = reason(4, Quantity::Temperature, at(84));
+    let nodes = reason(4, OutingQuantity::Temperature, at(84));
     assert_eq!(nodes, Absence::Unreadable("other nodes".to_owned()));
     let start = Timing::Over(hours(72, 75), Statistic::Sum);
-    let restarted = reason(5, Quantity::Water, total(75));
+    let restarted = reason(5, OutingQuantity::Water, total(75));
     assert_eq!(restarted, Absence::OtherTiming(start));
     let fallen = inputs.water(6, hours(81, 84));
     assert!(matches!(fallen, Err(NoPart::Negative(_))));

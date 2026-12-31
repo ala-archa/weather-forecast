@@ -1,7 +1,7 @@
 //! The ensemble of IFS: one file has all members, but not always the control.
 
 use ala::domain::UtcHour;
-use ala::ingest::{Absence, OutingInputs, Quantity};
+use ala::ingest::{Absence, OutingInputs, OutingQuantity};
 
 use super::super::super::product::{IFS_ENS025, IFS025};
 use super::ifs::{near, publish_of};
@@ -271,7 +271,7 @@ fn outings_find_the_native_values_of_a_loaded_run() {
             let found = row.found.as_ref();
             match (row.member, support.quantity, support.timing) {
                 // Only the last hour of every three is known so early.
-                (0..=2, Quantity::Gust, Timing::Over(block, _)) => {
+                (0..=2, OutingQuantity::Gust, Timing::Over(block, _)) => {
                     let last = Interval::ending_at(block.end(), 3600).unwrap();
                     let last = Timing::Over(last, Statistic::Max);
                     assert_eq!(found, Err(&Absence::OtherTiming(last)));
@@ -279,8 +279,8 @@ fn outings_find_the_native_values_of_a_loaded_run() {
                 (0..=2, quantity, _) => {
                     let found = found.unwrap();
                     let expected = match (quantity, row.member) {
-                        (Quantity::Temperature, 0) => 265.25,
-                        (Quantity::Temperature, member) => 220.0 + f32::from(member),
+                        (OutingQuantity::Temperature, 0) => 265.25,
+                        (OutingQuantity::Temperature, member) => 220.0 + f32::from(member),
                         _ => continue,
                     };
                     assert_eq!(found.original, expected);

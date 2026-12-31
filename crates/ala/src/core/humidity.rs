@@ -14,6 +14,8 @@ pub enum Humidity {
     Relative(f64),
     /// In kg of vapour per kg of moist air.
     Specific(f64),
+    /// In hPa of vapour, what is left after the interpolation in time.
+    Vapour(f64),
 }
 
 impl Humidity {
@@ -27,7 +29,8 @@ impl Humidity {
             Self::Specific(q) if (0.0..=1.0).contains(&q) => {
                 pressure?.hpa() * q / (0.622 + 0.378 * q)
             }
-            Self::Relative(_) | Self::Specific(_) => return None,
+            Self::Vapour(hpa) if hpa >= 0.0 => hpa,
+            Self::Relative(_) | Self::Specific(_) | Self::Vapour(_) => return None,
         };
         vapour.is_finite().then_some(vapour)
     }

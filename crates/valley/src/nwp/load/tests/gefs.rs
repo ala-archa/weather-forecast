@@ -1,7 +1,7 @@
 //! The ensemble of NOAA: every member has its own files.
 
-use ala::config::Family;
 use ala::core::{Total, amount_over};
+use ala::domain::Family;
 
 use super::super::super::product::GEFS025;
 use super::*;

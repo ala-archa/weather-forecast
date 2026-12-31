@@ -441,3 +441,37 @@ fn date_and_hour(run: UtcSecond) -> (String, String) {
     let hour = time.split(':').next().unwrap_or_default();
     (date.replace('-', ""), hour.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use ala::domain::Family;
+    use ala::ingest::MODELS;
+
+    use super::*;
+
+    #[test]
+    fn forecast_reads_what_is_loaded() {
+        for product in all() {
+            let model = MODELS.iter().find(|one| one.source == product.source);
+            // Ensembles and the learned model have no voice of their own.
+            let family = Family::of(&product.source.parse().unwrap());
+            assert_eq!(model.is_some(), family.is_some(), "{}", product.source);
+            let Some(model) = model else {
+                continue;
+            };
+            let mut fields = model.moments();
+            fields.extend([model.water(), model.gust()]);
+            for field in fields {
+                let is_it =
+                    |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
+                let own = product.variables.iter().find(is_it);
+                let own = own.unwrap_or_else(|| panic!("{field:?}"));
+                assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
+                let files = (1..=LAST_LEAD_H).filter(|lead| lead.is_multiple_of(product.step_h));
+                let loaded: Vec<_> = files.filter(|lead| !own.wanted(*lead).is_empty()).collect();
+                let read: Vec<_> = field.leads.all().skip(1).collect();
+                assert_eq!(read, loaded, "{field:?}");
+            }
+        }
+    }
+}

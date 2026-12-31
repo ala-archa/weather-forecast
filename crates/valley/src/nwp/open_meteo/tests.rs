@@ -673,3 +673,17 @@ fn every_unit_comes_back_from_its_text() {
         assert_eq!(unit.to_string().parse::<SourceUnit>().unwrap(), unit);
     }
 }
+
+#[test]
+fn forecast_reads_what_is_loaded() {
+    let model = ala::ingest::MODELS.iter().find(|one| one.source == SOURCE);
+    let model = model.unwrap();
+    let mut fields = model.moments();
+    fields.extend([model.water(), model.gust()]);
+    for field in fields {
+        let is_it = |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
+        let own = VARIABLES.iter().find(is_it).unwrap();
+        assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
+        assert!(field.leads.all().eq(0..=LAST_LEAD_H));
+    }
+}

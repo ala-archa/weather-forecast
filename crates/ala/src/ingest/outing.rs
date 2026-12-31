@@ -32,7 +32,7 @@ const WITH_RESERVE_H: u32 = 18;
 const MILLIMETRES_IN_METRE: f64 = 1000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quantity {
+pub enum OutingQuantity {
     /// Of the air at 2 m, in degrees Celsius.
     Temperature,
     /// The largest one over a period, in metres per second.
@@ -41,7 +41,7 @@ pub enum Quantity {
     Water,
 }
 
-impl Quantity {
+impl OutingQuantity {
     fn variable(self) -> &'static str {
         match self {
             Self::Temperature => "2t",
@@ -95,7 +95,7 @@ pub struct Support {
     pub days: u32,
     /// Needed only for the hours after the main ones.
     pub is_reserve: bool,
-    pub quantity: Quantity,
+    pub quantity: OutingQuantity,
     /// What the outing needs.
     pub target: Timing,
     pub role: Role,
@@ -136,7 +136,7 @@ pub struct Found<'a> {
 pub struct Row<'a> {
     /// The control is 0, whichever product it comes from. The key tells the product.
     pub member: u8,
-    pub quantity: Quantity,
+    pub quantity: OutingQuantity,
     pub key: PhysicalKey,
     pub found: Result<Found<'a>, Absence>,
 }
@@ -222,7 +222,7 @@ impl<'a> OutingInputs<'a> {
             store,
         };
         let supports = supports(cutoff, run)?;
-        let mut wanted: Vec<(Quantity, Timing)> = Vec::new();
+        let mut wanted: Vec<(OutingQuantity, Timing)> = Vec::new();
         for one in &supports {
             if !wanted.contains(&(one.quantity, one.timing)) {
                 wanted.push((one.quantity, one.timing));
@@ -279,7 +279,7 @@ impl<'a> OutingInputs<'a> {
         let rows = self
             .rows
             .iter()
-            .filter(|row| (row.member, row.quantity) == (member, Quantity::Water));
+            .filter(|row| (row.member, row.quantity) == (member, OutingQuantity::Water));
         let totals: Vec<_> = rows
             .filter_map(|row| match (&row.found, row.key.field.timing) {
                 (Ok(found), Timing::Over(interval, _)) => Some(Total {
@@ -305,12 +305,12 @@ impl<'a> OutingInputs<'a> {
         for row in &self.rows {
             let Ok(found) = &row.found else { continue };
             match (row.quantity, row.key.field.timing) {
-                (Quantity::Temperature, Timing::Instant(time)) => {
+                (OutingQuantity::Temperature, Timing::Instant(time)) => {
                     samples
                         .temperature
                         .push(self.sample(row.member, time, found.value));
                 }
-                (Quantity::Gust, Timing::Over(block, _)) => {
+                (OutingQuantity::Gust, Timing::Over(block, _)) => {
                     samples
                         .gust
                         .push(self.sample(row.member, block, found.value));
@@ -354,29 +354,50 @@ fn supports(cutoff: UtcHour, run: UtcSecond) -> Result<Vec<Support>, TimeError> 
             continue;
         };
         let whole = window(WITH_RESERVE_H).unwrap_or(main);
-        let mut add =
-            |quantity: Quantity, end: UtcSecond, target: Timing, role: Role, timing: Timing| {
-                all.push(Support {
-                    days,
-                    is_reserve: end > main.interval().end(),
-                    quantity,
-                    target,
-                    role,
-                    timing,
-                });
-            };
+        let mut add = |quantity: OutingQuantity,
+                       end: UtcSecond,
+                       target: Timing,
+                       role: Role,
+                       timing: Timing| {
+            all.push(Support {
+                days,
+                is_reserve: end > main.interval().end(),
+                quantity,
+                target,
+                role,
+                timing,
+            });
+        };
         for time in whole.moments() {
             let timing = Timing::Instant(time);
-            add(Quantity::Temperature, time, timing, Role::Instant, timing);
+            add(
+                OutingQuantity::Temperature,
+                time,
+                timing,
+                Role::Instant,
+                timing,
+            );
         }
         for block in whole.blocks() {
             let timing = Timing::Over(block, Statistic::Max);
-            add(Quantity::Gust, block.end(), timing, Role::Interval, timing);
+            add(
+                OutingQuantity::Gust,
+                block.end(),
+                timing,
+                Role::Interval,
+                timing,
+            );
         }
         for block in whole.blocks() {
             let target = Timing::Over(block, Statistic::Sum);
             for (role, bound) in [(Role::AccStart, block.start()), (Role::AccEnd, block.end())] {
-                add(Quantity::Water, block.end(), target, role, total(bound)?);
+                add(
+                    OutingQuantity::Water,
+                    block.end(),
+                    target,
+                    role,
+                    total(bound)?,
+                );
             }
         }
     }
@@ -397,7 +418,7 @@ impl<'a> Reader<'a, '_> {
     fn find(
         &self,
         key: &FieldKey,
-        quantity: Quantity,
+        quantity: OutingQuantity,
     ) -> Result<Result<Found<'a>, Absence>, StoreError> {
         let field = match self.fields.get(key).map(Vec::as_slice) {
             Some(&[field]) => field,

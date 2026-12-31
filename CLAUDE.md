@@ -67,8 +67,8 @@ cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edg
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gfs025 2026-12-31T00:00:00Z
 # Другие источники: ifs025 (IFS 0,25°, около 0,5 ГБ), icon13 (ICON, около 2,5 ГБ), ifs_o1280 (IFS 9 км через Open-Meteo, около 75 кБ)
 # Ансамбли, только запуски 00 и 12 UTC: gefs025 (около 3,4 ГБ, полчаса), ifs_ens025 (около 4,7 ГБ, больше получаса, сначала загрузить ifs025 того же запуска). Для сравнения aifs025 (AIFS Single)
-# Опросить станции ISOC и догрузить пропущенное, сервер должен быть остановлен. С двумя временами UTC загружается это окно
-cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc [<from> <to>]
+# Опросить станции и догрузить пропущенное: isoc (ISOC) или wis2 (сводки Кыргызгидромета). Сервер должен быть остановлен. С двумя временами UTC загружается это окно
+cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc|wis2 [<from> <to>]
 # Загрузить снимки снега Sentinel-2, снятые с указанного момента. Сервер должен быть остановлен, около 0,1 МБ на снимок
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml sentinel2 2026-12-20T00:00:00Z
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
@@ -76,6 +76,8 @@ cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.y
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
 # Проверка файлов рельефа, геоида и ледников
 cargo run -p valley -- check-geodata config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data
+# Рельеф HMA над EGM2008 с маской качества, листы скачаны заранее, последний каталог не должен существовать
+cargo run --release -p valley -- prepare-terrain config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data var/raw-hma var/terrain-hma
 # Проверка конфигурации узла, для edge аналогично
 cargo run -p valley -- check-config config/project.yaml config/valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест

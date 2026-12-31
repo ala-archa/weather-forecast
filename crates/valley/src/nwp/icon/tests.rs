@@ -1116,3 +1116,22 @@ fn list_of_fields_is_that_of_the_specification() {
     assert_eq!(limits["in_flight"] as usize, IN_FLIGHT);
     assert_eq!(limits["starts_per_second"], STARTS_PER_SECOND);
 }
+
+#[test]
+fn forecast_reads_what_is_loaded() {
+    let model = ala::ingest::MODELS.iter().find(|one| one.source == SOURCE);
+    let model = model.unwrap();
+    let mut fields = model.moments();
+    fields.extend([model.water(), model.gust()]);
+    assert_eq!(fields.len(), VARIABLES.len());
+    for field in fields {
+        let is_it = |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
+        let own = VARIABLES.iter().find(is_it).unwrap();
+        assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
+        // The maxima keep their own periods, the others have to lie on the leads.
+        if !matches!(own.kind, Kind::HourlyMax) {
+            let read = field.leads.all().skip(1);
+            assert!(read.eq(own.leads().into_iter().filter(|lead| *lead > 0)));
+        }
+    }
+}

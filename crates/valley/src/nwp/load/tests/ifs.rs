@@ -1,6 +1,6 @@
 //! The deterministic IFS: other names, units and intervals than those of GFS.
 
-use ala::config::Family;
+use ala::domain::Family;
 use ala::ingest::IFS_COLUMN;
 
 use super::super::super::product::IFS025;

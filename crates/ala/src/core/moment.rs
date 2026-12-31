@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::domain::{Interval, UtcSecond};
 
 /// A value of one moment. See [`super::Total`] about the origin.
@@ -52,6 +54,35 @@ pub fn value_at<O: PartialEq>(
         supports: [before, after],
         weight,
     })
+}
+
+/// Momentary values of one run at one node. See [`value_at`] about the schedule.
+#[derive(Debug, Clone)]
+pub struct Series {
+    schedule: Arc<[UtcSecond]>,
+    moments: Vec<Moment<()>>,
+}
+
+impl Series {
+    /// Asks for the value of every moment of the schedule.
+    pub fn new(schedule: &Arc<[UtcSecond]>, value: impl Fn(UtcSecond) -> Option<f64>) -> Self {
+        let moment = |&at: &UtcSecond| {
+            let value = value(at)?;
+            Some(Moment {
+                origin: (),
+                at,
+                value,
+            })
+        };
+        Self {
+            schedule: Arc::clone(schedule),
+            moments: schedule.iter().filter_map(moment).collect(),
+        }
+    }
+
+    pub fn at(&self, time: UtcSecond) -> Option<f64> {
+        value_at(&(), time, &self.schedule, &self.moments).map(|found| found.value)
+    }
 }
 
 #[cfg(test)]

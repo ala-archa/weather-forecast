@@ -1,6 +1,6 @@
 //! The learned model: fewer fields, other units, and what is absent stays absent.
 
-use ala::config::Family;
+use ala::domain::Family;
 use ala::ingest::AIFS_COLUMN;
 
 use super::super::super::product::{AIFS025, IFS025};

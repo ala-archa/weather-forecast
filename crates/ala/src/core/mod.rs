@@ -3,7 +3,9 @@
 //! Heights are in metres above sea level, temperatures in °C, vapour pressure
 //! in hPa. What is not known is `None`, it is never replaced by a number.
 
+mod blend;
 mod column;
+mod forecast;
 mod ground;
 mod humidity;
 mod interval;
@@ -14,13 +16,19 @@ mod snow;
 mod wind;
 mod window;
 
+pub use self::blend::{Absent, Blend, Voice};
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
+pub use self::forecast::{
+    GustVoice, HourAir, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
+};
 pub use self::ground::{Areas, CLASSES, ClassError, ClassMap, Ground, GroundState, Seen};
 pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
-pub use self::interval::{NoPart, Part, Total, amount_over, gust_of_hour, round_together, spread};
-pub use self::moment::{Interpolated, Moment, value_at};
+pub use self::interval::{
+    NoPart, Part, Total, amount_over, gust_of_hour, round_together, share, spread,
+};
+pub use self::moment::{Interpolated, Moment, Series, value_at};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
 pub use self::shift::{ModelAir, Shift, Shifted, Unshifted, shifted};
 pub use self::snow::{Crossing, phase};

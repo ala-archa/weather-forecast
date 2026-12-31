@@ -621,8 +621,8 @@ fn snow_line_agrees_with_the_reference() {
             close(found, expected, 1e-3);
         }
         let zero = reference::crossing(&points, 0.0).1;
-        assert_eq!(column.freezing().is_some(), zero.is_some());
-        if let (Some(found), Some(expected)) = (column.freezing(), zero) {
+        assert_eq!(column.freezing().height().is_some(), zero.is_some());
+        if let (Some(found), Some(expected)) = (column.freezing().height(), zero) {
             close(found, expected, 1e-9);
         }
         met[usize::try_from(state).unwrap()] += 1;
@@ -659,12 +659,12 @@ fn every_state_of_the_snow_line_is_reached() {
     // No humidity, no wet bulb.
     let dry = column(surface(4.0), &[(4002.0, -1.0)]);
     assert_eq!(states(&dry), (SnowState::Unknown, None));
-    close(dry.freezing().unwrap(), 3802.0, 1e-9);
+    close(dry.freezing().height().unwrap(), 3802.0, 1e-9);
 }
 
 #[test]
 fn threshold_itself_belongs_to_the_cold_side() {
-    let freezing = |start, top| column(surface(start), &[(4002.0, top)]).freezing();
+    let freezing = |start, top| column(surface(start), &[(4002.0, top)]).freezing().height();
     assert_eq!(freezing(4.0, 0.0), Some(4002.0));
     assert_eq!(freezing(0.0, -5.0), None);
 }
@@ -685,7 +685,7 @@ fn gap_that_may_hide_a_crossing_makes_the_line_unknown() {
     let inverted = [(3402.0, 4.0), (5402.0, -9.0)];
     assert_eq!(state(-3.0, &inverted), SnowState::Complex);
     let gap = column(surface(4.0), &[(4803.0, -5.0)]);
-    assert_eq!(gap.freezing(), None);
+    assert_eq!(gap.freezing().height(), None);
 }
 
 #[test]
@@ -700,7 +700,7 @@ fn dry_air_lowers_the_snow_line_but_not_the_freezing_level() {
         ..level(4002.0, -4.0)
     };
     let column = Column::new(&bottom, &[top]).unwrap();
-    let freezing = column.freezing().unwrap();
+    let freezing = column.freezing().height().unwrap();
     close(freezing, 3002.0 + 9000.0 / 13.0, 1e-9);
     // Straight between the wet bulb temperatures of the reference.
     let low = reference::wet(9.0, 40.0, 700.0).unwrap();

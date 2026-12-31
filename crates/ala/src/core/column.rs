@@ -6,7 +6,7 @@ use crate::domain::{Flags, Pressure, PressureUnit, WindVector};
 
 /// Heights above the ground at which models give the temperature and the wind.
 pub(super) const TEMPERATURE_M: f64 = 2.0;
-const WIND_M: f64 = 10.0;
+pub(super) const WIND_M: f64 = 10.0;
 /// Farther neighbours say nothing about the air between them.
 pub(super) const MAX_GAP_M: f64 = 1800.0;
 /// Closer levels do not give a reliable gradient.
@@ -73,6 +73,15 @@ pub struct Level {
 pub struct Estimate<T> {
     pub value: T,
     pub flags: Flags,
+}
+
+impl<T> Estimate<T> {
+    pub(super) fn map<U>(self, change: impl FnOnce(T) -> U) -> Estimate<U> {
+        Estimate {
+            value: change(self.value),
+            flags: self.flags,
+        }
+    }
 }
 
 /// Pressure of water vapour in hPa.
@@ -321,9 +330,9 @@ impl Column {
         })
     }
 
-    /// Height of 0 °C, `None` unless the column crosses it exactly once.
-    pub fn freezing(&self) -> Option<f64> {
-        Crossing::find(&self.temperature, 0.0).height()
+    /// Where the air of 0 °C is.
+    pub fn freezing(&self) -> Crossing {
+        Crossing::find(&self.temperature, 0.0)
     }
 
     /// Where falling snow melts, regardless of whether anything falls.

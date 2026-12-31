@@ -6,6 +6,7 @@ mod diary;
 mod download;
 mod fetch;
 mod geodata;
+mod hut;
 mod isoc;
 mod nwp;
 mod pace;
@@ -281,6 +282,12 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
             }
         }
     });
+    // Without the forecast of the last hour a restart calculates it, and its own time
+    // tells that it is late.
+    let mut due = match &unsure {
+        Some(Event::Closed { cutoff, snapshot }) => Some((*cutoff, *snapshot)),
+        _ => None,
+    };
     courier::start(
         config,
         config.node.root.join(OUTBOX),
@@ -311,6 +318,7 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
                 snapshot: digest,
             };
             diary.note(event, now);
+            due = Some((cutoff, digest));
             let count = snapshot.inputs.len();
             log(
                 "valley",
@@ -319,6 +327,21 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
         }
         if let Some(inputs) = &mut inputs {
             inputs.receive(clock, &store, &mut ledger)?;
+        }
+        if let Some((cutoff, snapshot)) = due.take() {
+            let models = (&store, &catalog);
+            match hut::freeze(config, models, (cutoff, snapshot), || clock.now().ok()) {
+                Ok(Some(hours)) => log(
+                    "valley",
+                    format_args!("forecast of the hut for {cutoff}: {hours} hours"),
+                ),
+                Ok(None) => {}
+                // Only the reports suffer.
+                Err(error) => log(
+                    "valley",
+                    format_args!("no forecast of the hut for {cutoff}: {error}"),
+                ),
+            }
         }
         Ok(())
     })

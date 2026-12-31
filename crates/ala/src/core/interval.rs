@@ -1,5 +1,9 @@
+use std::ops::Range;
+
 use super::wind::{Gust, GustKind};
 use crate::domain::{Interval, UtcSecond, WindSpeed};
+
+const HOUR_S: i64 = 3600;
 
 /// An amount over a period with the error that packing has left in it.
 ///
@@ -90,34 +94,68 @@ fn part(amount: f64, error: f64) -> Result<Part, NoPart> {
     }
 }
 
-/// Spreads the water of a long period over its hours.
-///
-/// Every series holds hourly sums that another model gives by itself for the same
-/// hours. Series with gaps do not take part. Without any rain in them the hours are equal.
+/// Spreads the water of a long period over its hours, see [`share`].
 pub fn spread(total: f64, hours: usize, hourly: &[&[Option<f64>]]) -> Option<Vec<f64>> {
     if !is_amount(total) || hours == 0 {
         return None;
     }
-    let mut shares = vec![0.0; hours];
-    for series in hourly.iter().filter(|series| series.len() == hours) {
-        let whole: Option<Vec<f64>> = series.iter().copied().collect();
-        let Some(whole) = whole.filter(|whole| whole.iter().copied().all(is_amount)) else {
-            continue;
-        };
-        for (share, amount) in shares.iter_mut().zip(whole) {
-            *share += amount;
+    let parts = (0..hours).map(|hour| Some(total * share(hour, hours, hourly)?));
+    parts.collect()
+}
+
+/// Part of the water of a long period that falls in one of its hours, from 0 to 1.
+///
+/// Every series holds hourly sums that another model gives by itself for the same
+/// hours. Series with gaps do not take part. Without any rain in them the hours are equal.
+pub fn share(hour: usize, hours: usize, hourly: &[&[Option<f64>]]) -> Option<f64> {
+    if hour >= hours {
+        return None;
+    }
+    let is_whole = |series: &&&[Option<f64>]| {
+        series.len() == hours && series.iter().all(|amount| amount.is_some_and(is_amount))
+    };
+    let (mut own, mut sum) = (0.0, 0.0);
+    for series in hourly.iter().filter(is_whole) {
+        own += series.get(hour).copied().flatten().unwrap_or_default();
+        sum += series.iter().flatten().sum::<f64>();
+    }
+    Some(if sum > 0.0 {
+        own / sum
+    } else {
+        1.0 / hours as f64
+    })
+}
+
+/// Chooses for every hour the period of a source that serves it, `windows` go from the
+/// best to the last resort.
+///
+/// A period is never cut. When a worse one is needed for some of its hours, it serves
+/// all of them, and the better ones inside of it give way. They do so only for the
+/// `wanted` hours, the others just help to serve these.
+pub(super) fn stitch(
+    first: UtcSecond,
+    hours: usize,
+    wanted: &Range<usize>,
+    windows: &[Interval],
+) -> Vec<Option<usize>> {
+    let mut chosen: Vec<Option<usize>> = vec![None; hours];
+    let hour = |time: UtcSecond| {
+        let passed = (time.unix() - first.unix()).div_euclid(HOUR_S);
+        usize::try_from(passed).unwrap_or(0).min(hours)
+    };
+    for (number, window) in windows.iter().enumerate() {
+        let is_inside =
+            |other: &Interval| window.start() <= other.start() && other.end() <= window.end();
+        let own = hour(window.start())..hour(window.end());
+        let has_gap = (own.clone().zip(&chosen[own.clone()]))
+            .any(|(hour, other)| other.is_none() && wanted.contains(&hour));
+        let mut others = chosen[own.clone()].iter().flatten().peekable();
+        let is_free = others.peek().is_none();
+        if is_free || has_gap && others.all(|&other| is_inside(&windows[other])) {
+            chosen[own].fill(Some(number));
         }
     }
-    let sum: f64 = shares.iter().sum();
-    let equal = total / hours as f64;
-    let spread = shares.iter().map(|share| {
-        if sum > 0.0 {
-            total * (share / sum)
-        } else {
-            equal
-        }
-    });
-    Some(spread.collect())
+    chosen
 }
 
 fn is_amount(amount: f64) -> bool {
@@ -273,6 +311,36 @@ mod tests {
             assert_eq!(spread(bad, 3, &[]), None);
         }
         assert_eq!(spread(6.0, 0, &[]), None);
+    }
+
+    #[test]
+    fn worse_period_is_never_cut() {
+        let chosen = |windows: &[(i64, i64)]| {
+            let windows: Vec<_> = windows.iter().map(|&(a, b)| hours(a, b)).collect();
+            stitch(hours(76, 77).start(), 6, &(1..5), &windows)
+        };
+        // Hour 80 is absent in the better run, the worse one has three hours together.
+        let better = [(76, 77), (77, 78), (78, 79), (79, 80), (81, 82)];
+        let mut all = better.to_vec();
+        all.extend([(75, 78), (78, 81), (81, 84)]);
+        let expected = [Some(0), Some(1), Some(6), Some(6), Some(6), Some(4)];
+        assert_eq!(chosen(&all), expected);
+        // With whole hours of its own the worse run fills only the gap.
+        all.insert(5, (80, 81));
+        let expected = [Some(0), Some(1), Some(2), Some(3), Some(5), Some(4)];
+        assert_eq!(chosen(&all), expected);
+        // Neither of two crossing periods may be cut, so the last hours stay empty.
+        assert_eq!(
+            chosen(&[(76, 79), (78, 81)]),
+            [Some(0), Some(0), Some(0), None, None, None]
+        );
+        // A period may begin before the hours that are wanted and end after them.
+        assert_eq!(chosen(&[(75, 78), (81, 84)])[..2], [Some(0); 2]);
+        assert_eq!(chosen(&[(75, 78), (81, 84)])[5], Some(1));
+        assert_eq!(chosen(&[(70, 76), (82, 84)]), [None; 6]);
+        // For an hour that is not wanted nothing gives way.
+        assert_eq!(chosen(&[(77, 78), (76, 78)])[..2], [None, Some(0)]);
+        assert_eq!(chosen(&[(76, 77), (76, 78)])[..2], [Some(1); 2]);
     }
 
     #[test]

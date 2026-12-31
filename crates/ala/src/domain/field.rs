@@ -90,3 +90,26 @@ impl FieldRecord {
         }
     }
 }
+
+/// Models that are one voice of the forecast together, however many grids they have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    Gfs,
+    Icon,
+    Ifs,
+}
+
+impl Family {
+    pub const ALL: [Self; 3] = [Self::Gfs, Self::Icon, Self::Ifs];
+
+    /// Family of a deterministic source. A model that has no voice has no family.
+    pub fn of(source: &SourceId) -> Option<Self> {
+        match source.to_string().as_str() {
+            "gfs025" => Some(Self::Gfs),
+            "icon13" => Some(Self::Icon),
+            "ifs025" | "ifs_o1280" => Some(Self::Ifs),
+            _ => None,
+        }
+    }
+}

@@ -381,6 +381,12 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(content.contains("synthetic-v1"));
     assert_eq!(content.matches("demo-nwp").count(), 97);
 
+    // Without the models the forecast of the hut has only gaps.
+    wait_until("forecasts of the hut", || {
+        let log = stand.log("valley");
+        log.matches("forecast of the hut for ").count() == 2 && log.contains("Z: 0 hours")
+    });
+
     assert!(stand.log("edge").contains("there is no release yet"));
     stand.down();
     assert!(!stand.is_running());
@@ -390,6 +396,10 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
         let _ = fs::remove_file(stand.state("valley/events").join(name));
     }
     fs::write(stand.state("valley/events/events.db"), "damaged").unwrap();
+    for name in ["forecasts.db-wal", "forecasts.db-shm"] {
+        let _ = fs::remove_file(stand.state("valley/forecasts").join(name));
+    }
+    fs::write(stand.state("valley/forecasts/forecasts.db"), "damaged").unwrap();
     stand.prepare();
     stand.up();
     let release = "release 1 of 2026-01-01T00:00:00Z is active";
@@ -400,6 +410,7 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(!stand.log("valley").contains("time is unknown"));
     assert_eq!(stand.log("valley").matches("Z closed,").count(), 2);
     assert!(stand.log("valley").contains("reports will have a gap"));
+    assert!(stand.log("valley").contains("no forecast of the hut for "));
     assert!(stand.lab("advance", &["3600"]).status.success());
     wait_until("third hour", || {
         stand.log("valley").matches("Z closed,").count() == 3
