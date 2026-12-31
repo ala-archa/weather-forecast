@@ -14,7 +14,9 @@ use ala::core::{COLD_C, Case, Errors, Lead, Period, SampleKind, score};
 use ala::domain::{Sha256Digest, UtcHour};
 use ala::store::IN_TIME_S;
 
-use super::{Availability, Findings, Pair, Reproduced, Span, Work, cold, timely, vertical};
+use super::{
+    Availability, Findings, Pair, Reproduced, Span, Work, cold, corrections, timely, vertical,
+};
 use crate::hut;
 
 /// An exact lead, or the first and the last one of a group.
@@ -57,6 +59,8 @@ pub fn write(
     if matches!(availability, Availability::Operational) {
         let vertical = vertical::table(run_id, availability.name(), found)?;
         save("vertical.csv", &vertical)?;
+        let corrections = corrections::table(run_id, availability.name(), found);
+        save("corrections.csv", &corrections)?;
     }
     let spells = cold::spells(found);
     save("spells.csv", &cold::spells_table(run_id, &spells))?;
@@ -191,12 +195,12 @@ fn deliveries(found: &Findings) -> String {
 
 fn pairs(found: &Findings) -> String {
     let mut text = "method,cutoff,i,target,run,frozen_at,forecast_c,forecast_code,\
-                    observed_at,truth_c,truth_code,pair_ready_at,strict\n"
+                    observed_at,truth_c,truth_code,pair_ready_at,strict,correction\n"
         .to_owned();
     for one in &found.pairs {
         let _ = writeln!(
             text,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             one.method,
             one.cutoff,
             one.frame,
@@ -210,6 +214,7 @@ fn pairs(found: &Findings) -> String {
             code(&one.truth),
             cell(one.ready_at),
             cell(one.is_strict),
+            cell(one.correction.as_ref()),
         );
     }
     text
@@ -281,14 +286,15 @@ fn coverage(run_id: &str, found: &Findings) -> String {
 fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Findings) -> String {
     let mut text = "run_id,availability_mode,sample,mask,method,control,lead_axis,lead_from,\
                     lead_to,period,start_utc,end_utc,n_planned,n_truth,n_forecast,n_control,\
-                    n_paired,n_baseline_return,n_targets,n_days,mae,bias,p90_abs,rmse,\
+                    n_paired,n_applied,n_raw_return,n_baseline_return,n_targets,n_days,mae,bias,p90_abs,rmse,\
                     mae_control,delta_mae\n"
         .to_owned();
     let controls = controls(found);
     for method in &found.methods {
-        let mut groups_of = BTreeMap::<(Leads, Period), Vec<(Case, bool)>>::new();
+        let mut groups_of = BTreeMap::<(Leads, Period), Vec<(Case, bool, Option<bool>)>>::new();
         for pair in found.pairs.iter().filter(|pair| pair.method == *method) {
-            let case = (case(pair, &controls), pair.is_strict == Some(true));
+            let is_strict = pair.is_strict == Some(true);
+            let case = (case(pair, &controls), is_strict, pair.is_corrected);
             for leads in groups(pair) {
                 for period in Period::of(pair.target) {
                     groups_of.entry((leads, period)).or_default().push(case);
@@ -306,15 +312,27 @@ fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Fin
                 .iter()
                 .flat_map(|mask| SampleKind::ALL.iter().map(move |sample| (*mask, *sample)))
             {
-                let cases = cases.iter().map(|(case, is_strict)| Case {
-                    truth: case.truth.filter(|_| mask == "main" || *is_strict),
+                let is_asked = |is_strict: bool| mask == "main" || is_strict;
+                let masked = cases.iter().map(|(case, is_strict, _)| Case {
+                    truth: case.truth.filter(|_| is_asked(*is_strict)),
                     ..*case
                 });
-                let one = score(sample, &cases.collect::<Vec<_>>());
+                let one = score(sample, &masked.collect::<Vec<_>>());
+                // Those that really were compared, by what has become of the correction.
+                let corrected = |is_applied: bool| {
+                    let of = |(case, is_strict, mark): &&(Case, bool, Option<bool>)| {
+                        let values = [case.forecast, case.control, case.truth];
+                        *mark == Some(is_applied)
+                            && is_asked(*is_strict)
+                            && values.iter().all(Option::is_some)
+                    };
+                    let has_marks = cases.iter().any(|(.., mark)| mark.is_some());
+                    cell(has_marks.then(|| cases.iter().filter(of).count()))
+                };
                 let _ = writeln!(
                     text,
                     "{run_id},{},{},{mask},{method},{},{axis},{first},{last},{},{},{},{},{},{},\
-                     {},{},{},{},{},{}",
+                     {},{},{},{},{},{},{},{}",
                     availability.name(),
                     sample.name(),
                     cell(found.methods.first()),
@@ -326,6 +344,8 @@ fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Fin
                     one.forecasts,
                     one.controls,
                     one.pairs,
+                    corrected(true),
+                    corrected(false),
                     one.control_returns,
                     one.targets,
                     one.days,

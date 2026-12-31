@@ -178,7 +178,7 @@ pub fn is_strict(
 
 /// Judges a measurement only by itself. An impossible value is worse than a wrong clock,
 /// and that is worse than a suspicion.
-fn judge_one(one: &Received) -> Reading<f64> {
+pub(super) fn judge_one(one: &Received) -> Reading<f64> {
     let sample = &one.sample;
     let (low, high) = HUT_TEMPERATURE_LIMITS;
     let is_possible = |value: f64| {

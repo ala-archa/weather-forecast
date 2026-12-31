@@ -10,6 +10,7 @@ mod cold_rain;
 mod column;
 mod drift;
 mod facts;
+mod fading;
 mod forecast;
 mod ground;
 mod humidity;
@@ -37,6 +38,7 @@ pub use self::column::{
 };
 pub use self::drift::{Drift, DriftWay, PastError, drifts};
 pub use self::facts::at_least;
+pub use self::fading::{SLICES, faded, median, short_error};
 pub use self::forecast::{
     GustVoice, HourAir, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
 };

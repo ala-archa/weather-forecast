@@ -4,6 +4,8 @@
 //! They are calculated on their own thread after the forecast: an error here, or a long
 //! queue, must hold back neither the server nor the forecast itself.
 
+mod corrected;
+
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
@@ -13,7 +15,7 @@ use serde::Serialize;
 
 use ala::config::{Loaded, Station, ValleySettings};
 use ala::core::{Grid, Mix, Shift, Told, Untold, told};
-use ala::domain::{Mode, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{Mode, Sha256Digest, StreamId, UtcHour, UtcInstant, UtcSecond};
 use ala::ingest::{RunOrigin, SourceRuns, Thermometer, read_source, thermometers};
 use ala::node::{SharedClock, log};
 use ala::store::{Admission, Catalog, ForecastLog, FrozenHour, SnapshotStore, is_in_time};
@@ -52,6 +54,7 @@ pub fn start(
 
 pub struct Worker {
     root: PathBuf,
+    stream: StreamId,
     mode: Mode,
     station: Station,
     max_init_age_h: u32,
@@ -137,6 +140,7 @@ impl Worker {
         let clock = &config.project.clock;
         Self {
             root: config.node.root.clone(),
+            stream: config.node.stream.clone(),
             mode: config.node.mode,
             station: config.project.station.clone(),
             max_init_age_h: config.project.forecast.max_init_age_h,
@@ -222,6 +226,7 @@ impl Worker {
                 journal.keep(variant(mix.id(), grid, COMMON), &sources, &hours)?;
             }
         }
+        corrected::keep(&mut journal)?;
         Ok(journal.count)
     }
 
@@ -305,6 +310,7 @@ fn variants() -> Vec<String> {
         }
         all.extend(Mix::ALL.map(|mix| variant(mix.id(), grid, COMMON)));
     }
+    all.extend(corrected::variants());
     all
 }
 
@@ -333,7 +339,7 @@ impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
         sources: &[&SourceDetails],
         hours: &[FrozenHour],
     ) -> Result<(), Box<dyn Error>> {
-        let (worker, (cutoff, snapshot)) = (self.worker, self.closed);
+        let worker = self.worker;
         let details = serde_json::to_string(&Details {
             format: "ala-candidate-1",
             protocol: PROTOCOL,
@@ -345,13 +351,23 @@ impl<N: Fn() -> Option<UtcInstant>> Journal<'_, N> {
             max_init_age_h: worker.max_init_age_h,
             sources,
         })?;
+        self.fix(variant, &details, hours)
+    }
+
+    fn fix(
+        &mut self,
+        variant: String,
+        details: &str,
+        hours: &[FrozenHour],
+    ) -> Result<(), Box<dyn Error>> {
+        let (worker, (cutoff, snapshot)) = (self.worker, self.closed);
         let key = hut::key(&worker.station, cutoff, variant);
         let mut frozen_at = None;
         let now = || {
             frozen_at = (self.now)();
             frozen_at
         };
-        let kept = self.log.freeze(&key, snapshot, (&details, hours), now)?;
+        let kept = self.log.freeze(&key, snapshot, (details, hours), now)?;
         match kept {
             Admission::New(_) => {
                 // The hour of the cutoff itself is not a forecast.

@@ -7,6 +7,7 @@
 //! calculated here, never kept in the journal and never put together with the real ones.
 
 mod cold;
+mod corrections;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -138,6 +139,10 @@ struct Pair {
     /// Of the only model run, a blend has several.
     run: Option<UtcSecond>,
     forecast: Result<f64, &'static str>,
+    /// Whether a correction was applied, absent for the methods that have none.
+    is_corrected: Option<bool>,
+    /// What has become of the correction.
+    correction: Option<String>,
     frozen_at: Option<UtcInstant>,
     truth: Result<f64, String>,
     observed_at: Option<UtcInstant>,
@@ -531,10 +536,16 @@ fn pairs_of(
             None => (None, None),
         };
         let observed_at = truth.and_then(|truth| truth.observed_at);
+        let mut correction = None;
         let (value, run) = match forecast {
             Err(reason) => (Err(reason), None),
             Ok(one) => {
                 let hour = one.hours.iter().find(|hour| hour.start == target.start());
+                if let (Some(hour), None) = (hour, family) {
+                    let details: Value = serde_json::from_str(&hour.details)?;
+                    let outcome = details["correction"]["outcome"].as_str();
+                    correction = outcome.map(str::to_owned);
+                }
                 let (value, run) = match family {
                     None => (
                         hour.and_then(|hour| hour.temperature.as_ref().ok().copied()),
@@ -558,6 +569,8 @@ fn pairs_of(
             target,
             run,
             forecast: value,
+            is_corrected: correction.as_ref().map(|outcome| outcome == "applied"),
+            correction,
             frozen_at,
             truth: truth.map_or(Err("pending".to_owned()), |truth| {
                 truth.value.map_err(|refusal| refusal.to_string())

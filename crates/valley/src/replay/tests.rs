@@ -737,8 +737,8 @@ fn candidates_are_compared_with_the_forecast() {
     }
     valley.close(10);
     let report = valley.replay("operational", [6, 7, 10], "report");
-    // The control, three families and 56 candidates.
-    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 60);
+    // The control, three families and 57 candidates.
+    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 61);
     let codes = |method: &str| {
         let target = hour(8).to_string();
         let cells = [("method", method), ("target", &target)];
@@ -1023,4 +1023,138 @@ fn spells_are_measured_once_and_told_by_every_lead() {
     assert_eq!(row("half", "service", "2", &whole), ["1", "0", "0", "0"]);
     let limits = report.manifest()["cold_c"].clone();
     assert_eq!(limits, serde_json::json!([0.0, -10.0, -15.0]));
+}
+
+/// The forecast of 6 was fixed at the given minute, the hut has measured 2 degrees more in
+/// the given minutes after 7, and the forecast of 8 is to be corrected.
+fn two_degrees_more(name: &str, frozen: UtcInstant, minutes: &[i64]) -> Valley {
+    let mut valley = Valley::new(name);
+    valley.icon(0, -8.0, minute(5, 0));
+    valley.close(6);
+    valley.freeze(6, frozen);
+    // It is the same for all hours of the test run.
+    let warmer = temperatures_of(&valley, 6, "baseline-1")[1] + 2.0;
+    for one in minutes {
+        let time = minute(7, *one);
+        // The last one comes only after the cutoff.
+        let ready = if *one == 59 { minute(8, 1) } else { time };
+        valley.measure(time, warmer, Quality::Ok, ready);
+        if *one == 59 {
+            valley.close(8);
+        }
+    }
+    valley.close(8);
+    valley.freeze(8, minute(8, 3));
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    let closed = (hour(8), valley.snapshot(8));
+    worker.freeze(closed, || Some(minute(8, 4))).unwrap();
+    valley
+}
+
+fn frozen(valley: &Valley, number: i64, variant: &str) -> ala::store::Frozen {
+    let station = &valley.config.project.station;
+    let key = hut::key(station, hour(number), variant.to_owned());
+    valley.log.read(&key).unwrap().unwrap()
+}
+
+fn temperatures_of(valley: &Valley, number: i64, variant: &str) -> Vec<f64> {
+    let hours = frozen(valley, number, variant).hours;
+    hours
+        .into_iter()
+        .map_while(|hour| hour.temperature.ok())
+        .collect()
+}
+
+fn outcome(valley: &Valley, variant: &str, lead: usize) -> String {
+    let hour = &frozen(valley, 8, variant).hours[lead];
+    let details: Value = serde_json::from_str(&hour.details).unwrap();
+    details["correction"]["outcome"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+const EVERY_SLICE: [i64; 6] = [5, 15, 25, 35, 45, 55];
+
+#[test]
+fn short_correction_brings_the_last_error_forward() {
+    let mut valley = two_degrees_more("short", minute(6, 3), &EVERY_SLICE);
+    let base = temperatures_of(&valley, 8, "baseline-1");
+    let short = temperatures_of(&valley, 8, "baseline-1/short");
+    assert_eq!((base.len(), short.len()), (2, 2));
+    for (lead, (short, base)) in (0..).zip(short.iter().zip(&base)) {
+        let expected = 2.0 * (-f64::from(lead) / 3.0).exp();
+        assert!(
+            (short - base - expected).abs() < 1e-6,
+            "{lead}: {short} {base}"
+        );
+    }
+    assert_eq!(outcome(&valley, "baseline-1/short", 1), "applied");
+    assert_eq!(outcome(&valley, "baseline-1/short", 2), "no_forecast");
+    assert_eq!(
+        frozen(&valley, 8, "baseline-1/short").frozen_at,
+        minute(8, 4)
+    );
+
+    valley.measure(minute(9, 1), base[1] + 1.0, Quality::Ok, minute(9, 2));
+    valley.close(10);
+    let report = valley.replay("operational", [6, 8, 10], "report");
+    let cells = [
+        ("series", "baseline-1"),
+        ("method", "short"),
+        ("control", "static"),
+        ("period", "all"),
+        ("lead_from", "1"),
+        ("lead_to", "6"),
+    ];
+    let columns = [
+        "sample",
+        "n_pairs",
+        "n_applied",
+        "n_raw_return",
+        "bias",
+        "bias_control",
+    ];
+    let found = report.rows("corrections.csv", &cells, &columns);
+    let row = |sample| [sample, "1", "1", "0", "0.433063", "-1.000000"];
+    assert_eq!(found, [row("all"), row("applied")]);
+    let cells = [
+        ("method", "baseline-1/short"),
+        ("sample", "service"),
+        ("mask", "main"),
+        ("period", "all"),
+        ("lead_from", "1"),
+        ("lead_to", "6"),
+    ];
+    let columns = ["n_applied", "n_raw_return", "n_baseline_return", "bias"];
+    // The forecast of 6 has no corrected one beside it for its three measured hours.
+    let found = report.rows("scores.csv", &cells, &columns);
+    assert_eq!(found.concat()[..3], ["1", "0", "3"]);
+    // The methods without a correction have nothing to count.
+    let cells = [
+        ("method", "baseline-1"),
+        ("lead_from", "0"),
+        ("period", "all"),
+    ];
+    let found = report.rows("scores.csv", &cells, &["n_applied"]).concat();
+    assert!(found.iter().all(String::is_empty));
+}
+
+#[test]
+fn without_a_sound_last_hour_the_forecast_stays_as_it_is() {
+    let in_time = minute(6, 3);
+    for (name, frozen, minutes, expected) in [
+        ("few", in_time, &[5, 15, 55][..], "too_few_slices"),
+        // The fourth one was not known at the cutoff yet.
+        ("unseen", in_time, &[5, 15, 45, 59], "too_few_slices"),
+        ("old", in_time, &[5, 15, 25, 35, 44], "no_fresh_measurement"),
+        ("edge", in_time, &[5, 15, 25, 35, 45], "applied"),
+        ("late", minute(7, 5), &EVERY_SLICE, "late_earlier_forecast"),
+    ] {
+        let valley = two_degrees_more(name, frozen, minutes);
+        assert_eq!(outcome(&valley, "baseline-1/short", 1), expected, "{name}");
+        let is_same = temperatures_of(&valley, 8, "baseline-1/short")
+            == temperatures_of(&valley, 8, "baseline-1");
+        assert_eq!(is_same, expected != "applied", "{name}");
+    }
 }

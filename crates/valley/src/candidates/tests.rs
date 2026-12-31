@@ -6,7 +6,7 @@ use ala::domain::{
     SurfaceNode, Timing,
 };
 use ala::ingest::Excerpt;
-use ala::store::Frozen;
+use ala::store::{Archive, Frozen};
 use serde_json::Value;
 
 use super::*;
@@ -106,8 +106,17 @@ impl Stand {
         Worker::new(&self.config, "temperature-t1".to_owned())
     }
 
-    fn freeze(&self, time: &str) -> Count {
+    fn close(&self) {
+        let (root, stream) = (&self.config.node.root, self.config.node.stream.clone());
         self.catalog.close(cutoff(6)).unwrap();
+        Archive::open(root, stream)
+            .unwrap()
+            .close(cutoff(6))
+            .unwrap();
+    }
+
+    fn freeze(&self, time: &str) -> Count {
+        self.close();
         let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
         self.worker().freeze(closed, || Some(at(time))).unwrap()
     }
@@ -192,7 +201,7 @@ fn stand_without(name: &str, absent: &str) -> Stand {
 
 impl Stand {
     fn baseline(&self, time: &str) -> Frozen {
-        self.catalog.close(cutoff(6)).unwrap();
+        self.close();
         let models = (&self.store, &self.catalog);
         let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
         hut::freeze(&self.config, models, closed, || Some(at(time))).unwrap();
@@ -213,7 +222,7 @@ fn t10_mix_without_one_member_disappears_alone() {
     assert_eq!(
         (count, whole.freeze("06:08:00")),
         (
-            56,
+            57,
             Count {
                 new: count,
                 late: 0
@@ -251,6 +260,7 @@ fn t10_mix_without_one_member_disappears_alone() {
 #[test]
 fn t02_late_calculation_sees_only_its_cutoff_and_keeps_its_own_time() {
     let in_time = stand_without("in-time", "");
+    in_time.baseline("06:00:10");
     in_time.freeze("06:01:00");
     let mut late = stand_without("late", "");
     let baseline = late.baseline("06:00:10");
@@ -292,7 +302,7 @@ fn failure_of_a_source_is_kept_as_its_gap() {
     assert!(hours.all(|hour| hour.temperature == Err(failure.clone())));
     assert_eq!(common, vec![Err(failure); 84]);
     // Without a known time nothing is fixed.
-    stand.catalog.close(cutoff(6)).unwrap();
+    stand.close();
     let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
     assert!(worker.freeze(closed, || None).is_err());
 }

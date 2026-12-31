@@ -9,6 +9,7 @@ mod excerpt;
 mod iodc;
 pub mod isoc;
 mod label;
+mod last_hour;
 mod local;
 mod local_facts;
 mod models;
@@ -31,6 +32,7 @@ pub use self::label::{
     HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT, Label, LabelError,
     hourly_label, is_strict, label_window,
 };
+pub use self::last_hour::{LastHour, Slice, last_hour, last_hour_window};
 pub use self::local::{LocalError, LocalItem, LocalSource};
 pub use self::local_facts::{ColdStep, Fact, LOCAL_FACTS_VERSION, cold_fact, wind_fact};
 pub use self::models::{
