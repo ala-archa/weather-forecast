@@ -39,6 +39,11 @@ pub const IFS_COLUMN: ColumnFields = ColumnFields {
     surface_pressure: "sp",
 };
 
+pub const AIFS_COLUMN: ColumnFields = ColumnFields {
+    source: "aifs025",
+    ..IFS_COLUMN
+};
+
 #[derive(Debug, Error)]
 pub enum ReadProfileError {
     #[error("the geometry has no node {0}")]

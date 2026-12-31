@@ -17,6 +17,7 @@ use ala::store::{Available, Limits, Traffic};
 use super::super::product::{AREA, GFS025, LAST_LEAD_H, RUN_PERIOD_H};
 use super::*;
 
+mod aifs;
 mod gefs;
 mod ifs;
 mod ifs_ens;

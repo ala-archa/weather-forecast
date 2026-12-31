@@ -9,7 +9,7 @@ use super::*;
 /// Between two files up to our last lead.
 pub(super) const STEP_H: u32 = 3;
 /// WMO table 4.5: the top of the atmosphere and the most unstable parcel of air.
-const TOP: Level = Level::Other(8);
+pub(super) const TOP: Level = Level::Other(8);
 const UNSTABLE_PARCEL: Level = Level::Other(17);
 
 pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {

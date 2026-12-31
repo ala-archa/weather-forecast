@@ -73,8 +73,8 @@ impl Parameter {
             (0, 1, 0) => SourceUnit::KilogramPerKilogram,
             // Precipitation.
             (0, 1, 8) => SourceUnit::KilogramPerSquareMetre,
-            // Rate of precipitation, its sum is an amount.
-            (0, 1, 52) if statistic == Statistic::Sum => SourceUnit::KilogramPerSquareMetre,
+            // Rates of precipitation and of snow, their sums are amounts.
+            (0, 1, 52 | 53) if statistic == Statistic::Sum => SourceUnit::KilogramPerSquareMetre,
             // Wind to the east, to the north and gust.
             (0, 2, 2 | 3 | 22) => SourceUnit::MetrePerSecond,
             (0, 3, 0) => SourceUnit::Pascal,

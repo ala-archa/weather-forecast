@@ -18,4 +18,6 @@ pub use self::label::{
     hourly_label, label_window,
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
-pub use self::profile::{ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile};
+pub use self::profile::{
+    AIFS_COLUMN, ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile,
+};

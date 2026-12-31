@@ -1,5 +1,6 @@
 //! Products of the models: what is taken from a run and how the catalog describes it.
 
+mod aifs;
 mod gefs;
 mod gfs;
 mod ifs;
@@ -11,6 +12,7 @@ use thiserror::Error;
 
 use ala::domain::{self, Interval, SourceUnit, TimeError, Timing, UtcSecond};
 
+pub use self::aifs::AIFS025;
 pub use self::gefs::GEFS025;
 pub use self::gfs::GFS025;
 pub use self::ifs::IFS025;
@@ -69,8 +71,8 @@ pub fn product(source: &str) -> Option<&'static Product> {
     all().into_iter().find(|one| one.source == source)
 }
 
-pub fn all() -> [&'static Product; 4] {
-    [&GFS025, &IFS025, &GEFS025, &IFS_ENS025]
+pub fn all() -> [&'static Product; 5] {
+    [&GFS025, &IFS025, &GEFS025, &IFS_ENS025, &AIFS025]
 }
 
 /// The message is not the one that the index has promised.
