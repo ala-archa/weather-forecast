@@ -385,6 +385,35 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert_eq!(stand.log("valley").matches("Z closed,").count(), 2);
 }
 
+/// T01: neither a mode of the evaluation nor a mistake in its file changes what is published.
+#[test]
+fn temperature_evaluation_changes_nothing_else() {
+    let stand = with_breaking_link("temp-eval");
+    let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
+    let mut before = None;
+    let states = [
+        ("\"off\"", "is off\n"),
+        ("shadow", "is in shadow, experiment temperature-t1\n"),
+        ("publish", "is off: "),
+    ];
+    for (seq, (mode, state)) in (1..).zip(states) {
+        let text = example.replace("mode: \"off\"", &format!("mode: {mode}"));
+        fs::write(stand.dir.join("config/temp-eval.yaml"), text).unwrap();
+        stand.publish(seq);
+        stand.up();
+        wait_for_active(&stand, seq);
+        let log = stand.log("valley");
+        let reports: Vec<_> = log.split("temperature evaluation ").skip(1).collect();
+        assert_eq!(reports.len() as u64, seq, "{log}");
+        let report = reports.last().unwrap();
+        assert!(report.starts_with(state), "{report}");
+        let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
+        let after = (stand.fetch(&point)["series"].clone(), stand.snapshots());
+        assert_eq!(before.get_or_insert_with(|| after.clone()), &after);
+        stand.down();
+    }
+}
+
 /// Scenarios A01 and A13 of the specification.
 #[test]
 fn map_is_empty_first_and_then_shows_only_real_hours() {

@@ -6,6 +6,7 @@ mod check;
 mod edge;
 mod lab;
 mod project;
+mod temp_eval;
 mod valley;
 mod yaml;
 
@@ -23,6 +24,7 @@ pub use self::project::{
     Algorithm, Area, Clock, Ensemble, Family, Forecast, Ice, ProjectSettings, ShadowModel, Station,
     Terrain,
 };
+pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
 pub use self::valley::{ValleyLink, ValleyNetwork, ValleySettings};
 
 use crate::domain::{Mode, Sha256Digest, SnapshotContext, StreamId};
@@ -158,6 +160,13 @@ pub fn load_edge(project: &Path, edge: &Path) -> Result<Loaded<EdgeSettings>, Co
 
 pub fn load_lab(project: &Path, lab: &Path) -> Result<Loaded<LabSettings>, ConfigError> {
     load(project, lab, lab::check)
+}
+
+/// The file is separate, so that a mistake in it stops nothing but the evaluation.
+pub fn load_temp_eval(file: &Path) -> Result<TempEval, ConfigError> {
+    let loaded = load_file(file, temp_eval::check);
+    let (settings, _) = loaded.map_err(|problems| ConfigError { problems })?;
+    Ok(settings)
 }
 
 /// Valley settings as they apply on the test stand.

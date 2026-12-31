@@ -218,9 +218,12 @@ fn start_node(
         .args([subcommand, "--lab"])
         .arg(stand.config.join("lab.yaml"))
         .arg(stand.config.join("project.yaml"))
-        .arg(stand.config.join(format!("{}.yaml", place.name)))
-        .stdout(Stdio::piped())
-        .stderr(stand.log_file(name)?);
+        .arg(stand.config.join(format!("{}.yaml", place.name)));
+    let temp_eval = stand.config.join("temp-eval.yaml");
+    if name == "valley" && temp_eval.exists() {
+        command.arg("--temp-eval").arg(temp_eval);
+    }
+    command.stdout(Stdio::piped()).stderr(stand.log_file(name)?);
     Ok(command.spawn()?)
 }
 

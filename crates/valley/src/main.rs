@@ -11,7 +11,9 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-use ala::config::{ConfigError, Loaded, ValleySettings, load_valley, load_valley_in_lab};
+use ala::config::{
+    ConfigError, EvalMode, Loaded, ValleySettings, load_temp_eval, load_valley, load_valley_in_lab,
+};
 use ala::node::{Node, log};
 use ala::store::{Archive, Installed, Ledger, ReleaseStore, SnapshotStore};
 use ala::wire::Expected;
@@ -44,7 +46,13 @@ fn main() -> ExitCode {
         }
         [command, lab_flag, lab, project, node] if command == "run" && lab_flag == "--lab" => {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
-            run(config)
+            run(config, None)
+        }
+        [command, lab_flag, lab, project, node, eval_flag, eval]
+            if command == "run" && lab_flag == "--lab" && eval_flag == "--temp-eval" =>
+        {
+            let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
+            run(config, Some(Path::new(eval)))
         }
         [command, lab_flag, lab, project, node, release]
             if command == "import" && lab_flag == "--lab" =>
@@ -63,7 +71,10 @@ fn main() -> ExitCode {
             eprintln!("Usage: valley --version");
             eprintln!("       valley check-config <project.yaml> <valley.yaml>");
             eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
-            eprintln!("       valley run --lab <lab.yaml> <project.yaml> <valley.yaml>");
+            eprintln!(
+                "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
+                 [--temp-eval <temp-eval.yaml>]"
+            );
             eprintln!(
                 "       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>"
             );
@@ -72,11 +83,25 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(config: Result<Loaded<ValleySettings>, ConfigError>) -> ExitCode {
+fn run(config: Result<Loaded<ValleySettings>, ConfigError>, temp_eval: Option<&Path>) -> ExitCode {
     // A node never finishes by itself, only an error ends it.
-    let Err(error) = config.map_err(Into::into).and_then(|config| serve(&config));
+    let Err(error) = config.map_err(Into::into).and_then(|config| {
+        report_temp_eval(temp_eval);
+        serve(&config)
+    });
     eprintln!("valley: {error}");
     ExitCode::FAILURE
+}
+
+/// The evaluation is an experiment, no mistake in its file may stop the server.
+fn report_temp_eval(file: Option<&Path>) {
+    let state = match file.map(load_temp_eval) {
+        None => return,
+        Some(Ok(settings)) if settings.mode == EvalMode::Off => "off".to_owned(),
+        Some(Ok(settings)) => format!("in shadow, experiment {}", settings.experiment_id),
+        Some(Err(error)) => format!("off: {error}"),
+    };
+    log("valley", format_args!("temperature evaluation is {state}"));
 }
 
 /// Hands a ready release over to the delivery, the node must be stopped.

@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ala::config::{
-    ConfigError, load_edge, load_edge_in_lab, load_lab, load_valley, load_valley_in_lab,
+    ConfigError, EvalMode, load_edge, load_edge_in_lab, load_lab, load_temp_eval, load_valley,
+    load_valley_in_lab,
 };
 use ala::domain::Mode;
 
@@ -40,6 +41,7 @@ fn load(name: &str, file: &Path) -> Result<(), ConfigError> {
         "valley" => load_valley(&original("project"), file).map(drop),
         "edge" => load_edge(&original("project"), file).map(drop),
         "lab" => load_lab(&original("project"), file).map(drop),
+        "temp-eval" => load_temp_eval(file).map(drop),
         _ => panic!("unknown profile {name}"),
     }
 }
@@ -1057,4 +1059,51 @@ fn station_must_be_inside_of_the_area() {
         "station",
         "UTM zone 43",
     );
+}
+
+#[test]
+fn temperature_evaluation_is_off_by_default() {
+    let settings = load_temp_eval(&original("temp-eval")).unwrap();
+    assert_eq!(settings.mode, EvalMode::Off);
+    assert_eq!(settings.retain_days, 45);
+    let changes = [("mode: \"off\"", "mode: shadow"), ("days: 45", "days: 40")];
+    let file = altered("eval-shadow", "temp-eval", &changes);
+    let settings = load_temp_eval(&file).unwrap();
+    assert_eq!(settings.mode, EvalMode::Shadow);
+    assert_eq!(settings.retain_days, 40);
+}
+
+/// The method is a part of the experiment, another one needs a new experiment.
+#[test]
+fn method_of_the_evaluation_is_fixed() {
+    for (from, to, field) in [
+        ("schema_version: 1", "schema_version: 2", "schema_version"),
+        ("temperature-t1", "temperature-t2", "experiment_id"),
+        ("\"hut\"", "\"other\"", "station_id"),
+        ("days: 45", "days: 39", "retain_days"),
+        ("hut-t1", "hut-t2", "qc_version"),
+        ("gap_hours: 96", "gap_hours: 95", "history.gap_hours"),
+        ("  days: 30", "  days: 31", "history.days"),
+        ("min_dates: 10", "min_dates: 9", "history.hour_min_dates"),
+        ("min_hours: 240", "min_hours: 1", "history.month_min_hours"),
+        ("-15]", "-20]", "evaluation.thresholds_c"),
+        ("block_days: 5", "block_days: 1", "evaluation.block_days"),
+        ("draws: 2500", "draws: 100", "evaluation.bootstrap_draws"),
+        ("seed: 3370", "seed: 1", "evaluation.seed"),
+    ] {
+        assert_rejected("eval-method", "temp-eval", &[(from, to)], field, "");
+    }
+}
+
+#[test]
+fn evaluation_can_not_publish() {
+    for (from, to) in [
+        ("mode: \"off\"", "mode: publish"),
+        ("mode: \"off\"", "mode: off\nmode: shadow"),
+        ("retain_days: 45", "retain_days: 45\npublish: true"),
+        ("retain_days: 45", "retain_days: \"45\""),
+    ] {
+        assert_rejected("eval-publish", "temp-eval", &[(from, to)], "", "");
+    }
+    assert!(load_temp_eval(Path::new("missing.yaml")).is_err());
 }
