@@ -38,6 +38,8 @@ pub struct Answer {
     pub code: u16,
     pub headers: BTreeMap<String, String>,
     pub body: String,
+    /// The body as it came, for binary answers.
+    pub bytes: Vec<u8>,
 }
 
 impl Map {
@@ -94,16 +96,24 @@ impl Map {
     }
 
     pub fn request(&self, method: &str, path: &str) -> Answer {
+        self.request_with(method, path, "")
+    }
+
+    /// The additional headers are whole lines.
+    pub fn request_with(&self, method: &str, path: &str, headers: &str) -> Answer {
         let mut stream = TcpStream::connect(self.address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let request = format!("{method} {path} HTTP/1.1\r\nHost: hut\r\nConnection: close\r\n\r\n");
+        let request =
+            format!("{method} {path} HTTP/1.1\r\nHost: hut\r\nConnection: close\r\n{headers}\r\n");
         stream.write_all(request.as_bytes()).unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-        let mut lines = head.lines();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).unwrap();
+        let end = answer.windows(4).position(|part| part == b"\r\n\r\n");
+        let bytes = answer.split_off(end.unwrap() + 4);
+        let head = String::from_utf8(answer).unwrap();
+        let mut lines = head.trim_end().lines();
         let code = lines.next().unwrap().split(' ').nth(1).unwrap();
         Answer {
             code: code.parse().unwrap(),
@@ -111,7 +121,8 @@ impl Map {
                 .map(|line| line.split_once(": ").unwrap())
                 .map(|(name, value)| (name.to_lowercase(), value.to_owned()))
                 .collect(),
-            body: body.to_owned(),
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
         }
     }
 

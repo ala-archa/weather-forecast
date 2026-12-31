@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::StatusCode;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, X_CONTENT_TYPE_OPTIONS};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
+};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -17,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::time;
 
+use ala::domain::Sha256Digest;
 use ala::node::log;
 
 /// Pause after a failed accept, for example when no file descriptors are left.
@@ -96,15 +99,85 @@ impl IntoResponse for Refusal {
     }
 }
 
+pub const JSON: &str = "application/json";
+pub const BINARY: &str = "application/octet-stream";
+
 /// JSON that must not be kept by the client.
 pub fn changing_json(status: StatusCode, body: Vec<u8>) -> Response {
+    let mut response = respond(status, "no-store", body);
+    set_type(&mut response, JSON);
+    response
+}
+
+fn respond(status: StatusCode, cache: &'static str, body: Vec<u8>) -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
+}
+
+fn set_type(response: &mut Response, content_type: &'static str) {
+    let value = HeaderValue::from_static(content_type);
+    response.headers_mut().insert(CONTENT_TYPE, value);
+}
+
+/// Bytes that never change, identified by a tag.
+///
+/// The client may keep them but has to ask before every use: the time to show them
+/// ends, although the bytes stay the same.
+#[derive(Debug)]
+pub struct Tagged {
+    pub tag: Tag,
+    pub content_type: &'static str,
+    /// Absent when the client has them already.
+    pub body: Option<Vec<u8>>,
+}
+
+impl IntoResponse for Tagged {
+    fn into_response(self) -> Response {
+        let Ok(tag) = HeaderValue::from_str(&self.tag.0) else {
+            return Refusal::INTERNAL.into_response();
+        };
+        let mut response = match self.body {
+            Some(body) => {
+                let mut response = respond(StatusCode::OK, "no-cache", body);
+                set_type(&mut response, self.content_type);
+                response
+            }
+            None => respond(StatusCode::NOT_MODIFIED, "no-cache", Vec::new()),
+        };
+        response.headers_mut().insert(ETAG, tag);
+        response
+    }
+}
+
+/// Strong entity tag with its quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tag(String);
+
+impl Tag {
+    pub fn whole(digest: Sha256Digest) -> Self {
+        Self(format!("\"{digest}\""))
+    }
+
+    /// A named part of the contents with this digest.
+    pub fn part(digest: Sha256Digest, name: &str) -> Self {
+        Self(format!("\"{digest}.{name}\""))
+    }
+
+    /// Whether the client names this tag among those it has.
+    pub fn is_known(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get_all(IF_NONE_MATCH)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            // Our own tags hold no commas, so others may be torn apart.
+            .flat_map(|value| value.split(','))
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == self.0)
+    }
 }
 
 #[cfg(test)]

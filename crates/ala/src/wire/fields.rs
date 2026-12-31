@@ -92,6 +92,14 @@ pub enum HourField {
 }
 
 impl HourField {
+    /// Finds a field by its name in the contract.
+    pub fn named(id: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|field| field.spec().id == id)
+    }
+
     pub fn time(self) -> TimeOfValue {
         match self {
             Self::Gust

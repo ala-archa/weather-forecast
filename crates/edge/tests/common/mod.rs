@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use ala::clock::LabClock;
-use ala::domain::Seq;
+use ala::domain::{Flags, Seq};
+use ala::geo::Grid;
 use ala::store::ReleaseReader;
-use ala::wire::Manifest;
+use ala::wire::{Hour, HourField, Manifest, ObjectEntry, ObjectId, Packed, Static, StaticField};
 
 const REPOSITORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -91,4 +92,35 @@ pub fn renumbered(dir: &Path, seq: u64) {
 pub fn text(output: &Output) -> String {
     let (out, err) = (&output.stdout, &output.stderr);
     String::from_utf8_lossy(out).into_owned() + &String::from_utf8_lossy(err)
+}
+
+/// A release that carries its number in the temperature of every cell and hour.
+pub fn marked(dir: &Path, seq: u64) {
+    let source = fs::read(fixtures().join("complete/manifest.json")).unwrap();
+    let mut draft = Manifest::parse(source).unwrap().release().clone();
+    draft.seq = Seq::try_from(seq).unwrap();
+    let (mut terrain, mut hour) = (Static::missing(), Hour::missing());
+    for cell in Grid::cells() {
+        terrain
+            .set(StaticField::Height, cell, Some(seq as f64))
+            .unwrap();
+        hour.set(HourField::T2, cell, Some(seq as f64)).unwrap();
+        let flags = f64::from(Flags::SYNTHETIC.code());
+        hour.set(HourField::Flags, cell, Some(flags)).unwrap();
+    }
+    let terrain = Packed::of_static(&terrain).unwrap();
+    let hour = Packed::of_hour(0, &hour).unwrap();
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("static.zst"), &terrain.bytes).unwrap();
+    let mut entries = vec![terrain.entry];
+    for offset in 0..72 {
+        let id = ObjectId::hour(offset).unwrap();
+        fs::write(dir.join(format!("{id}.zst")), &hour.bytes).unwrap();
+        entries.push(ObjectEntry {
+            id,
+            ..hour.entry.clone()
+        });
+    }
+    let manifest = Manifest::build(draft, entries).unwrap();
+    fs::write(dir.join("manifest.json"), manifest.body()).unwrap();
 }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use serde::Deserialize;
@@ -24,10 +24,11 @@ use ala::geo::Cell;
 use ala::node::{READY, TrustedClock, log};
 use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
 use ala::wire::{
-    Freshness, MAX_HOURS, MIN_HOURS, Moment, Object, ObjectId, Point, PublicStatus, ReleaseState,
+    Freshness, HourField, MAX_HOURS, MIN_HOURS, Moment, Object, ObjectId, PlaneField, Point,
+    PublicStatus, ReleaseState,
 };
 
-use crate::http::{Limits, Refusal, changing_json, serve};
+use crate::http::{BINARY, JSON, Limits, Refusal, Tag, Tagged, changing_json, serve};
 
 const LIMITS: Limits = Limits {
     connections: 64,
@@ -82,6 +83,9 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
 fn router(map: Arc<Map>) -> Router {
     Router::new()
         .route("/map/v1/status", get(status))
+        .route("/map/v1/releases/{seq}", get(manifest))
+        .route("/map/v1/releases/{seq}/static", get(terrain))
+        .route("/map/v1/releases/{seq}/layers/{hour}/{field}", get(layer))
         .route("/map/v1/releases/{seq}/point", get(point))
         .fallback(async || Refusal::NOT_FOUND)
         .method_not_allowed_fallback(async || Refusal::METHOD)
@@ -121,6 +125,50 @@ async fn point(
     let body = serde_json::to_vec(&point).map_err(|_| Refusal::INTERNAL)?;
     // The hours that may be shown change with time, a kept answer would outlive them.
     Ok(changing_json(StatusCode::OK, body))
+}
+
+/// Bytes of a release that are given away as they are.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    Manifest,
+    Static,
+    Layer(u32, HourField),
+}
+
+async fn manifest(
+    State(map): State<Arc<Map>>,
+    seq: Result<Path<u64>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Tagged, Refusal> {
+    let Path(seq) = seq.map_err(|_| BAD_REQUEST)?;
+    part(map, seq, Part::Manifest, headers).await
+}
+
+async fn terrain(
+    State(map): State<Arc<Map>>,
+    seq: Result<Path<u64>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Tagged, Refusal> {
+    let Path(seq) = seq.map_err(|_| BAD_REQUEST)?;
+    part(map, seq, Part::Static, headers).await
+}
+
+async fn layer(
+    State(map): State<Arc<Map>>,
+    path: Result<Path<(u64, u32, String)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Tagged, Refusal> {
+    let Path((seq, hour, field)) = path.map_err(|_| BAD_REQUEST)?;
+    let field = HourField::named(&field).ok_or(BAD_REQUEST)?;
+    if hour >= MAX_HOURS {
+        return Err(BAD_REQUEST);
+    }
+    part(map, seq, Part::Layer(hour, field), headers).await
+}
+
+async fn part(map: Arc<Map>, seq: u64, part: Part, headers: HeaderMap) -> Result<Tagged, Refusal> {
+    let seq = Seq::try_from(seq).map_err(|_| BAD_REQUEST)?;
+    blocking(move || map.part(seq, part, &headers)).await
 }
 
 /// Runs work with files outside of the threads that serve the network.
@@ -199,30 +247,92 @@ impl Map {
         found.mode == self.mode && found.stream == self.stream
     }
 
-    /// Series of one cell. All of it comes from one release, or there is no answer.
-    fn point(&self, seq: Seq, cell: Cell, first: u32, count: u32) -> Result<Point, Refusal> {
+    /// The release with this number and no other one.
+    fn numbered(&self, seq: Seq) -> Result<StoredRelease, Refusal> {
         let release = self
             .releases
             .release(seq)
             .map_err(|error| self.refuse(&error))?
             .ok_or(UNKNOWN)?;
-        if !self.owns(&release) {
-            return Err(FOREIGN);
+        if self.owns(&release) {
+            Ok(release)
+        } else {
+            Err(FOREIGN)
         }
-        let manifest = release.manifest();
-        let (state, window) = self.freshness.judge(Some(manifest), self.moment()?);
-        if state == ReleaseState::ClockUnknown {
-            return Err(CLOCK_UNKNOWN);
-        }
-        if !window.contains(first, count) {
-            return Err(OUTSIDE);
-        }
+    }
 
+    /// Refuses hours of the release that must not be shown now.
+    fn require_hours(
+        &self,
+        release: &StoredRelease,
+        first: u32,
+        count: u32,
+    ) -> Result<(), Refusal> {
+        let manifest = Some(release.manifest());
+        let (state, window) = self.freshness.judge(manifest, self.moment()?);
+        if state == ReleaseState::ClockUnknown {
+            Err(CLOCK_UNKNOWN)
+        } else if window.contains(first, count) {
+            Ok(())
+        } else {
+            Err(OUTSIDE)
+        }
+    }
+
+    /// Unchanged bytes of a release. The body is read only when the client lacks it.
+    fn part(&self, seq: Seq, part: Part, headers: &HeaderMap) -> Result<Tagged, Refusal> {
+        let release = self.numbered(seq)?;
+        let manifest = release.manifest();
+        // Only a forecast expires, the terrain and the description do not.
+        if let Part::Layer(hour, _) = part {
+            self.require_hours(&release, hour, 1)?;
+        }
+        let digest = |id| {
+            let entry = manifest.objects().iter().find(|entry| entry.id == id);
+            entry.map(|entry| entry.sha256).ok_or(DAMAGED)
+        };
+        let (tag, content_type) = match part {
+            Part::Manifest => (Tag::whole(manifest.sha256()), JSON),
+            Part::Static => (Tag::whole(digest(ObjectId::Static)?), BINARY),
+            Part::Layer(hour, field) => {
+                let id = ObjectId::hour(hour).ok_or(OUTSIDE)?;
+                (Tag::part(digest(id)?, field.spec().id), BINARY)
+            }
+        };
+        let body = if tag.is_known(headers) {
+            None
+        } else {
+            Some(self.read(&release, part)?)
+        };
+        Ok(Tagged {
+            tag,
+            content_type,
+            body,
+        })
+    }
+
+    fn read(&self, release: &StoredRelease, part: Part) -> Result<Vec<u8>, Refusal> {
+        let (id, field) = match part {
+            Part::Manifest => return Ok(release.manifest().body().to_vec()),
+            Part::Static => (ObjectId::Static, None),
+            Part::Layer(hour, field) => (ObjectId::hour(hour).ok_or(OUTSIDE)?, Some(field)),
+        };
+        match (self.object(release, id)?, field) {
+            (Object::Static(terrain), None) => Ok(terrain.as_bytes().to_vec()),
+            (Object::Hour(hour), Some(field)) => Ok(hour.plane(field).to_vec()),
+            _ => Err(DAMAGED),
+        }
+    }
+
+    /// Series of one cell. All of it comes from one release, or there is no answer.
+    fn point(&self, seq: Seq, cell: Cell, first: u32, count: u32) -> Result<Point, Refusal> {
+        let release = self.numbered(seq)?;
+        self.require_hours(&release, first, count)?;
         let Object::Static(terrain) = self.object(&release, ObjectId::Static)? else {
             return Err(DAMAGED);
         };
         let mut point = Point::new(seq, cell, &terrain);
-        let anchor = manifest.release().anchor;
+        let anchor = release.manifest().release().anchor;
         for offset in first..first + count {
             let id = ObjectId::hour(offset).ok_or(OUTSIDE)?;
             let start = anchor
