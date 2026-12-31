@@ -13,7 +13,11 @@ RUN apt-get update \
         iproute2 util-linux openssl make rsync strace zstd \
         python3 python3-gdal python3-numpy python3-yaml python3-jsonschema \
         nodejs chromium \
+        gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user \
     && rm -rf /var/lib/apt/lists/*
+
+# The node of the hut is a Raspberry Pi 4, qemu runs its program here.
+RUN rustup target add aarch64-unknown-linux-gnu
 
 # The test of the page needs WebSocket, Node of this release hides it behind an option.
 ENV NODE_OPTIONS=--experimental-websocket

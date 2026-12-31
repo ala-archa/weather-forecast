@@ -1,0 +1,242 @@
+"""Installs two versions of the hut node, takes the later one back and changes the authority.
+
+    unshare -rnm python3 -B tools/release_check.py <directory with two archives> <CA script>
+Runs the installer and both services of the archive as they are, only systemctl is replaced:
+there is no systemd in the image. Everything lives in namespaces of its own.
+"""
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+from pathlib import Path
+
+OPT = Path("/opt/ala")
+STATE = Path("/srv/state")
+TOOLS = Path("/srv/tools")
+UNITS = Path("/srv/units")
+SECRETS = Path("/srv/secrets")
+
+SYSTEMCTL = r"""#!/bin/sh
+# Starts the services of the units it is given, without systemd.
+set -eu
+run=/srv/run
+mkdir -p $run
+while case "$1" in -*) true;; *) false;; esac; do shift; done
+verb=$1; shift
+[ "$verb" = show ] && { echo 0; exit; }
+[ "${1:-}" = --quiet ] && shift
+unit=${1:-}
+stop() {
+    [ -f "$run/$unit" ] || return 0
+    pid=$(cat "$run/$unit"); rm "$run/$unit"
+    kill "$pid" 2>/dev/null || return 0
+    while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+}
+case $verb in
+    stop) stop ;;
+    restart)
+        stop
+        command=$(sed -n 's/^ExecStart=//p' "$ALA_UNITS_DIR/$unit")
+        setsid $command >>"$run/$unit.log" 2>&1 </dev/null &
+        echo $! > "$run/$unit" ;;
+    is-active) [ -f "$run/$unit" ] && kill -0 "$(cat "$run/$unit")" 2>/dev/null ;;
+esac
+"""
+
+
+# Fails in the middle of the copy of the state, everything else is copied as usual.
+CP = """#!/bin/sh
+case " $* " in *" --parents "*) /bin/cp "$@"; echo 'no space left' >&2; exit 1;; esac
+exec /bin/cp "$@"
+"""
+
+
+def sh(*command, ok=True):
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert (done.returncode == 0) == ok, f"{command}: {done.returncode}\n{done.stdout}{done.stderr}"
+    return done.stdout + done.stderr
+
+
+def install(*command, ok=True):
+    return sh("sh", str(TOOLS / "install.sh"), *command, ok=ok)
+
+
+def query(name, text):
+    base = sqlite3.connect(next(STATE.rglob(name)), timeout=5)
+    with base:
+        found = base.execute(text).fetchall()
+    base.close()
+    return found
+
+
+def status():
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:9080/map/v1/status", timeout=2) as one:
+                return json.load(one)
+        except OSError:
+            time.sleep(0.1)
+    raise AssertionError("the map does not answer: " + log("ala-map.service"))
+
+
+def log(unit):
+    return Path(f"/srv/run/{unit}.log").read_text()
+
+
+def calls(authority, client):
+    """Whether the node lets this client in, and the client trusts the node."""
+    done = subprocess.run(
+        ["openssl", "s_client", "-connect", "127.0.0.1:9443", "-tls1_3", "-quiet",
+         "-CAfile", SECRETS / f"{authority}.pem", "-verify_return_error",
+         "-verify_hostname", "edge.test", "-servername", "edge.test",
+         "-cert", SECRETS / client / "valley.pem", "-key", SECRETS / client / "valley.key"],
+        input=b"GET /sync/v1/status HTTP/1.1\r\nHost: edge.test\r\nConnection: close\r\n\r\n",
+        capture_output=True, timeout=20)
+    return done.stdout.startswith(b"HTTP/1.1 200")
+
+
+def settle(config):
+    text = (config / "edge.yaml").read_text()
+    text = text.replace("root: /var/lib/ala", f"root: {STATE}")
+    text = text.replace("/run/credentials/ala-edge.service", str(SECRETS / "node"))
+    text = text.replace("/etc/ala/sync-ca.pem", str(SECRETS / "node/ca.pem"))
+    (config / "edge.yaml").write_text(text)
+
+
+def certify(side, authorities):
+    """Certificates of the node signed by one side, trusted ones of all that are named."""
+    node = SECRETS / "node"
+    node.mkdir(exist_ok=True)
+    for name in ("edge.pem", "edge.key"):
+        shutil.copy(SECRETS / side / name, node / name)
+    (node / "ca.pem").write_text("".join((SECRETS / f"{one}.pem").read_text() for one in authorities))
+    sh("systemctl", "restart", "ala-edge.service")
+    time.sleep(1)
+    sh("systemctl", "is-active", "ala-edge.service")
+
+
+def main():
+    archives = sorted(Path(sys.argv[1]).resolve().glob("*.tar.gz"))
+    authority = str(Path(sys.argv[2]).resolve())
+    assert len(archives) == 2, archives
+    sh("ip", "link", "set", "lo", "up")
+    for place in ("/opt", "/srv"):
+        sh("mount", "-t", "tmpfs", "tmpfs", place)
+    for place in (STATE, TOOLS, UNITS, SECRETS):
+        place.mkdir()
+    (TOOLS / "systemctl").write_text(SYSTEMCTL)
+    (TOOLS / "systemctl").chmod(0o755)
+    os.environ.update(PATH=f"{TOOLS}:{os.environ['PATH']}", ALA_UNITS_DIR=str(UNITS),
+                      ALA_SETTLE_S="2", ALA_SPARE_KIB="1024")
+    for side in ("old", "new"):
+        sh("sh", authority, str(SECRETS / side))
+        shutil.copy(SECRETS / side / "test-ca.pem", SECRETS / f"{side}.pem")
+    (SECRETS / "both.pem").write_text(
+        (SECRETS / "old.pem").read_text() + (SECRETS / "new.pem").read_text())
+    node = SECRETS / "node"
+    shutil.copytree(SECRETS / "old", node)
+    shutil.copy(SECRETS / "old.pem", node / "ca.pem")
+
+    names = []
+    for archive in archives:
+        with tarfile.open(archive) as one:
+            one.extractall("/srv/unpacked", filter="data")
+        names.append(archive.name.removesuffix(".tar.gz"))
+    first, second = names
+    unpacked = Path("/srv/unpacked")
+    # The same file as in the archives, so that a change of it needs no new ones.
+    shutil.copy(Path(__file__).resolve().parent.parent / "deploy/install.sh", TOOLS)
+
+    # A changed file is noticed, and nothing is installed.
+    broken = Path("/srv/broken") / first
+    shutil.copytree(unpacked / first, broken)
+    with (broken / "bin/edge").open("ab") as one:
+        one.write(b"\0")
+    assert "is damaged" in install("add", str(broken), ok=False)
+    assert not (OPT / "versions").exists()
+
+    install("add", str(unpacked / first))
+    settle(OPT / "versions" / first / "config")
+    install("use", first)
+    assert status()["state"] == "empty"
+    # What must survive: the number of the last release and the journal with its queue.
+    query("state.db", "UPDATE state SET high_water = 7")
+    epoch = query("journal.db", "SELECT epoch FROM journal")
+    print("the first version works")
+
+    install("add", str(unpacked / second))
+    # The settings of the node went along.
+    assert str(STATE) in (OPT / "versions" / second / "config/edge.yaml").read_text()
+    config = OPT / "versions" / second / "config/edge.yaml"
+    good = config.read_text()
+    config.write_text(good + "unheard: 1\n")
+    assert "does not accept" in install("use", second, ok=False)
+    assert status()["state"] == "empty"
+    config.write_text(good)
+
+    # A program that stops at once is taken back without a word of the operator.
+    binary = OPT / "versions" / second / "bin/edge"
+    whole = binary.read_bytes()
+    binary.write_text('#!/bin/sh\n[ "$1" = check-config ]\n')
+    assert f"{first} is back" in install("use", second, ok=False)
+    assert status()["state"] == "empty"
+    binary.write_bytes(whole)
+
+    # No space for the copy of the state.
+    os.environ["ALA_SPARE_KIB"] = str(1 << 40)
+    assert "nothing is changed" in install("use", second, ok=False)
+    os.environ["ALA_SPARE_KIB"] = "1024"
+    assert f"current {first}" in install("show")
+    assert status()["state"] == "empty"
+    print("three bad switches have changed nothing")
+
+    install("use", second)
+    assert (OPT / "state-before-switch").stat().st_mode & 0o77 == 0
+    kept = sqlite3.connect(next((OPT / "state-before-switch").rglob("state.db")))
+    assert kept.execute("SELECT high_water FROM state").fetchall() == [(7,)]
+    # The second version adds a table, as `schema.rs` allows.
+    for name in ("state.db", "journal.db"):
+        [(version,)] = query(name, "PRAGMA user_version")
+        query(name, "CREATE TABLE of_the_next_version (x INTEGER) STRICT")
+        query(name, f"PRAGMA user_version = {version + 1}")
+    query("state.db", "UPDATE state SET high_water = 8")
+    install("back")
+    assert f"current {first}\nprevious {second}" in install("show")
+    assert status()["state"] == "empty"
+    assert query("state.db", "SELECT high_water FROM state") == [(8,)]
+    assert query("journal.db", "SELECT epoch FROM journal") == epoch
+    assert query("journal.db", "SELECT count(*) FROM periods")[0][0] >= 3
+    print("the first version goes on with the state of the second one")
+
+    # A copy that breaks off must not take the place of the whole one.
+    (TOOLS / "cp").write_text(CP)
+    (TOOLS / "cp").chmod(0o755)
+    assert "nothing is changed" in install("use", second, ok=False)
+    (TOOLS / "cp").unlink()
+    kept = sqlite3.connect(next((OPT / "state-before-switch").rglob("state.db")))
+    assert kept.execute("SELECT high_water FROM state").fetchall() == [(8,)]
+    assert not (OPT / ".state").exists()
+    assert f"current {first}" in install("show")
+    assert status()["state"] == "empty"
+    print("an unfinished copy of the state changes nothing")
+
+    assert calls("old", "old") and not calls("old", "new")
+    certify("old", ["old", "new"])
+    assert calls("old", "old") and calls("old", "new")
+    certify("new", ["old", "new"])
+    assert calls("both", "old") and calls("new", "new") and not calls("old", "old")
+    certify("new", ["new"])
+    assert calls("new", "new") and not calls("new", "old")
+    print("the authority is changed without a break")
+    for unit in ("ala-edge.service", "ala-map.service"):
+        sh("systemctl", "stop", unit)
+        assert "panicked" not in log(unit)
+
+
+main()

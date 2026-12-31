@@ -1,0 +1,33 @@
+[Unit]
+Description=Ala-Archa valley server
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+User=ala
+Group=ala
+LoadCredential=server.pem:/etc/ala/secrets/server.pem
+LoadCredential=server.key:/etc/ala/secrets/server.key
+ExecStart=/opt/ala/current/bin/valley run /opt/ala/current/config/project.yaml /opt/ala/current/config/valley.yaml
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+ReadWritePaths=/srv/ala
+ReadOnlyPaths=/srv/ala-geodata
+MemoryMax=42G
+
+[Install]
+WantedBy=multi-user.target

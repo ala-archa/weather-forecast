@@ -1,0 +1,31 @@
+[Unit]
+Description=Ala-Archa hut node: map
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+User=ala
+Group=ala
+ExecStart=/opt/ala/current/bin/edge map /opt/ala/current/config/project.yaml /opt/ala/current/config/edge.yaml
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/ala
+CPUQuota=200%
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
