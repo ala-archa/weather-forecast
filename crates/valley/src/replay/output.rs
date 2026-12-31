@@ -1,5 +1,5 @@
-//! Files of a report. They depend only on the settings, the times that were asked for and
-//! what had been known by then, so the same question gives the same bytes.
+//! Files of a report. They depend only on the program, its settings, the times that were
+//! asked for and what had been known by then, so the same question gives the same bytes.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -49,6 +49,9 @@ pub fn write(
     let run_id = Sha256Digest::of(manifest.to_string().as_bytes()).to_string();
     let run_id = run_id.get(..16).unwrap_or_default();
     manifest["run_id"] = json!(run_id);
+    // Not a part of the name: the same numbers from another build are the same report.
+    let program = fs::read("/proc/self/exe").map_err(|error| format!("this program: {error}"))?;
+    manifest["program_sha256"] = json!(Sha256Digest::of(&program));
     save("forecasts.csv", &forecasts)?;
     save("pairs.csv", &pairs)?;
     if matches!(availability, Availability::Operational) {

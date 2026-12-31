@@ -4,7 +4,7 @@ WINDOWS := doc/ala-archa-spec-v1.3.1-weather-windows
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline check-page page-tests geo-check spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
+.PHONY: check check-offline check-page page-tests geo-check spec-check plan-status lab-prepare lab-test lab-chaos lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -30,7 +30,7 @@ check-page:
 page-tests:
 	cargo test --offline --locked -p edge $(FEATURES) --test page --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
-		exec cargo test --quiet --offline --locked -p edge $(FEATURES) --test page -- --include-ignored --nocapture'
+		exec cargo test --offline --locked -p edge $(FEATURES) --test page -- --include-ignored --nocapture'
 
 # Repeats the preparation of the reference rasters. Needs Python with GDAL and NumPy.
 geo-check:
@@ -70,6 +70,14 @@ lab-prepare:
 # Reads all fixtures without any network.
 lab-test:
 	$(LAB) fixtures config
+
+# Scenarios A01-A16 without any network, needs CHROME like check-page. The report is
+# written after a failure too: target/checks/acceptance.xml for JUnit and acceptance.md.
+lab-chaos:
+	mkdir -p target/checks
+	-$(MAKE) check-offline >target/checks/offline.log 2>&1
+	-$(MAKE) check-page >target/checks/page.log 2>&1
+	python3 -B tools/acceptance.py target/checks/offline.log target/checks/page.log
 
 lab-up:
 	cargo build --workspace --offline --locked

@@ -2,7 +2,8 @@
 # All checks at the same time, meant for the build host:
 #   rb sh tools/check-all.sh
 #   rb sh tools/check-all.sh "$(cat breakages.txt)"    see tools/breakages.py
-# The logs stay in target/checks. Prints one line for every check.
+# The logs and the report on A01-A16 (acceptance.xml, acceptance.md) stay in target/checks.
+# Prints one line for every check.
 set -u
 root=$PWD
 out=$root/target/checks
@@ -49,6 +50,8 @@ run geo make geo-check &
 run page env CARGO_TARGET_DIR="$out/t-page" make check-page CHROME="${CHROME:-chromium}" &
 [ $# = 0 ] || run breakages python3 -B tools/breakages.py "$1" &
 wait
+# It only reads what the checks above have written.
+run acceptance python3 -B tools/acceptance.py "$out/offline.log" "$out/page.log"
 grep -h '^test result' "$out/offline.log" | awk '{sum += $4} END {print sum " tests"}'
 [ $# = 0 ] || cat "$out/breakages.log"
 [ ! -e "$out/failed" ]

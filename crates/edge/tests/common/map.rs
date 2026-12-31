@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -72,15 +72,15 @@ impl Map {
     }
 
     pub fn restart(&mut self) {
+        let command = self.edge.on_stand("map");
+        self.run(command);
+    }
+
+    /// Starts the map by another command instead of the running one.
+    pub fn run(&mut self, mut command: Command) {
         self.stop();
         let log = fs::File::create(self.log_file()).unwrap();
-        let mut child = self
-            .edge
-            .on_stand("map")
-            .stdout(Stdio::piped())
-            .stderr(log)
-            .spawn()
-            .unwrap();
+        let mut child = command.stdout(Stdio::piped()).stderr(log).spawn().unwrap();
         let output = child.stdout.take().unwrap();
         self.process = Some(child);
         let mut line = String::new();

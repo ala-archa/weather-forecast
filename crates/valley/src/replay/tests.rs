@@ -204,6 +204,9 @@ fn later_inputs_do_not_change_an_earlier_report() {
     let mut valley = worked("later");
     valley.close(10);
     let first = valley.replay("operational", [6, 8, 10], "first");
+    let program = fs::read(std::env::current_exe().unwrap()).unwrap();
+    let program = Sha256Digest::of(&program).to_string();
+    assert_eq!(first.manifest()["program_sha256"], program);
     let kept = first.rows(
         "forecasts.csv",
         &[("state", "in_time")],

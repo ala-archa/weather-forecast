@@ -2212,3 +2212,38 @@ fn published(stand: &Stand) -> Published {
         answers: answers.into(),
     }
 }
+
+/// A calculation that never ends keeps back neither the hours nor the delivery.
+#[test]
+fn hours_and_delivery_do_not_wait_for_a_stuck_calculation() {
+    let stand = Stand::with_models("stuck");
+    stand.up();
+    stand.wait_for(FIRST_RUN);
+    stand.link("down");
+    stand.advance(1);
+    stand.wait_for("release 1 from 2026-01-01T01:00:00Z");
+    stand.advance(1);
+    let unfinished = stand.state("valley/calculation");
+    wait_until("the calculation goes on", || {
+        unfinished.join("h000.zst").exists()
+    });
+    // The manifest is written last. Writing to a pipe that nobody reads never ends.
+    let pipe = unfinished.join("manifest.json");
+    let output = sh(&format!("mkfifo '{}'", pipe.display()));
+    assert!(output.status.success(), "{}", text(&output));
+
+    stand.link("up");
+    wait_for_active(&stand, 1);
+    stand.advance(1);
+    stand.wait_for("cutoff 2026-01-01T03:00:00Z closed");
+    stand.wait_for("forecast of the hut for 2026-01-01T03:00:00Z: 84 hours");
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 2, 72));
+    assert!(pipe.exists());
+    assert!(!stand.log("valley").contains("release 2 from"));
+
+    // The next start calculates the last hour instead.
+    stand.valley("off");
+    stand.valley("on");
+    wait_for_active(&stand, 2);
+    assert_eq!(stand.issued(2)["anchor"], "2026-01-01T03:00:00Z");
+}
