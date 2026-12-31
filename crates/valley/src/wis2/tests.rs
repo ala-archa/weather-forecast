@@ -8,7 +8,9 @@ use flate2::read::{DeflateDecoder, GzDecoder};
 use serde_json::{Value, json};
 
 use ala::domain::{Gap, Quality, StationSample, StationSeries, UtcHour, UtcSecond};
+use ala::geo::LonLat;
 use ala::ingest::wis2::{Amount, PeriodReason, Precipitation, weather_reports};
+use ala::ingest::{ControlPoint, Refusal, availability, control_points, temperatures, waters};
 
 use super::*;
 use crate::stations::PollError;
@@ -936,4 +938,44 @@ fn too_many_features_divide_the_window() {
     assert!(report.is_complete(), "{report:?}");
     assert_eq!(report.taken.new, 32);
     assert_eq!(number(&valley.known()), 32);
+}
+
+/// All sums and temperatures of the archive as the truth at the station itself.
+#[test]
+fn truth_of_the_archive_is_counted_once() {
+    let (node, _) = node_with(archive());
+    let mut valley = server("truth", &node);
+    let (middle, end) = (unix("2026-11-10T00:00:00Z"), unix("2026-12-30T00:00:00Z"));
+    let start = unix("2026-09-22T00:00:00Z");
+    valley.at(middle).load(start, middle);
+    valley.at(end).load(middle, end);
+    let known = valley.known();
+    let cutoff: UtcHour = "2026-12-30T01:00:00Z".parse().unwrap();
+    let hut = LonLat {
+        lon: 74.528937,
+        lat: 42.53494,
+    };
+    let points = control_points(ControlPoint::hut(hut, 3370.0));
+    let id = format!("{WIS2}/{ALA_ARCHA}");
+
+    let window = (second(start).into(), second(end).into());
+    let sums = waters(window, cutoff, &points, &known).unwrap();
+    let water = availability(&sums).remove(&id).unwrap();
+    let refused: usize = water.refused.values().sum();
+    assert_eq!(water.usable + refused, 32);
+    assert!(water.refused.keys().all(|one| *one == Refusal::Trace));
+    assert_eq!(
+        water.covered_ns,
+        water.usable as i128 * 12 * 3_600_000_000_000
+    );
+
+    // A day with one report of eight missing, no other hours have any.
+    let mut truths = Vec::new();
+    for hour in 0..24 {
+        let hour = UtcHour::floor(second(end - DAY + hour * HOUR));
+        truths.extend(temperatures(hour, cutoff, &points, &[], &known).unwrap());
+    }
+    let counted = availability(&truths).remove(&id).unwrap();
+    assert_eq!(counted.usable, 7);
+    assert_eq!(counted.refused, [(Refusal::NoSample, 17)].into());
 }

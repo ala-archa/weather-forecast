@@ -11,7 +11,7 @@ use ala::core::{
 };
 use ala::domain::{Family, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::Fit;
-use ala::ingest::{Choice, Models, RunOrigin, read_models};
+use ala::ingest::{Choice, ControlPoint, Models, RunOrigin, read_models};
 use ala::store::{Admission, Catalog, ForecastKey, ForecastLog, FrozenHour, SnapshotStore};
 
 /// Inputs of a forecast. The hours name the runs by their positions in it.
@@ -159,11 +159,10 @@ pub fn freeze(
 ) -> Result<Option<usize>, Box<dyn Error>> {
     let (station, forecast) = (&config.project.station, &config.project.forecast);
     let mut log = ForecastLog::open(&config.node.root)?;
-    let place = format!("{} {} {}", station.lat, station.lon, station.elevation_m);
     let key = ForecastKey {
         cutoff,
         site: station.id.clone(),
-        site_version: Sha256Digest::of(place.as_bytes()),
+        site_version: ControlPoint::hut(station.location(), station.elevation_m).version(),
         variant: Algorithm::Baseline1.id().to_owned(),
     };
     if log.has(&key)? {
@@ -515,11 +514,10 @@ mod tests {
 
     fn read(config: &Loaded<ValleySettings>, cutoff: UtcHour) -> ala::store::Frozen {
         let station = &config.project.station;
-        let place = format!("{} {} {}", station.lat, station.lon, station.elevation_m);
         let key = ForecastKey {
             cutoff,
             site: station.id.clone(),
-            site_version: Sha256Digest::of(place.as_bytes()),
+            site_version: ControlPoint::hut(station.location(), station.elevation_m).version(),
             variant: "baseline-1".to_owned(),
         };
         ForecastLog::open(&config.node.root)

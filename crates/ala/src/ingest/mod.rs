@@ -11,6 +11,7 @@ mod local;
 mod models;
 mod outing;
 mod profile;
+mod truth;
 pub mod wis2;
 
 pub use self::checks::{LOOKBACK, Suspicions, check_jumps, check_stuck, check_temperature};
@@ -33,4 +34,8 @@ pub use self::outing::{
 };
 pub use self::profile::{
     AIFS_COLUMN, ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile,
+};
+pub use self::truth::{
+    Availability, ControlPoint, Measure, Refusal, Truth, availability, control_points,
+    temperatures, water_window, waters,
 };
