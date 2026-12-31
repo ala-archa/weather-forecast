@@ -98,10 +98,12 @@ fn meet(gust: &[f64], edges: &[f64]) -> bool {
     blocks.any(|(&gust, edges)| is_wind(gust) && edges.iter().any(|&one| is_cold(one)))
 }
 
-fn is_wind(gust: f64) -> bool {
+/// The same limit for the forecast and for what was measured.
+pub(crate) fn is_wind(gust: f64) -> bool {
     gust >= WIND_MS
 }
 
-fn is_cold(temperature: f64) -> bool {
+/// The same limit for the forecast and for what was measured.
+pub(crate) fn is_cold(temperature: f64) -> bool {
     temperature <= COLD_C
 }

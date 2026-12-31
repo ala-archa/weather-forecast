@@ -8,6 +8,7 @@ mod excerpt;
 pub mod isoc;
 mod label;
 mod local;
+mod local_facts;
 mod models;
 mod outing;
 mod profile;
@@ -25,6 +26,7 @@ pub use self::label::{
     hourly_label, is_strict, label_window,
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
+pub use self::local_facts::{ColdStep, Fact, LOCAL_FACTS_VERSION, cold_fact, wind_fact};
 pub use self::models::{
     Arrivals, Choice, Leads, MODELS, ModelFields, Models, Quantity, ReadModelsError, RunOrigin,
     Wanted, read_models,

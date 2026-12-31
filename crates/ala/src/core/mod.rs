@@ -23,6 +23,7 @@ mod window;
 
 pub use self::blend::{Absent, Blend, Voice};
 pub use self::chances::{Chances, Votes};
+pub(crate) use self::chances::{is_cold, is_wind};
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
