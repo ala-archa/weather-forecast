@@ -47,7 +47,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 rb sh tools/check-all.sh  # всё перечисленное ниже до plan-status, параллельно
 make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
-make check-page CHROME=chromium  # страница карты в настоящем Chrome, нужен Node
+make check-page CHROME=chromium  # страница карты в настоящем Chrome, без вкладки выходов и с ней, нужен Node
 make spec-check     # целостность ТЗ и дополнений, эталонные расчёты, нужен Node
 make geo-check      # эталонная подготовка растров, нужен Python с GDAL и numpy
 make plan-status    # какие задачи PLAN.md, STEPS.md и WINDOWS.md доступны
@@ -66,6 +66,7 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gf
 # То же для ifs_o1280 вместо gfs025: IFS 9 км через Open-Meteo, около 75 кБ. Для icon13: ICON, около 2,5 ГБ
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
+# С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
 # Проверка файлов рельефа, геоида и ледников
 cargo run -p valley -- check-geodata config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data
 # Проверка конфигурации узла, для edge аналогично
