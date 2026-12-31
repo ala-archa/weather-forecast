@@ -130,6 +130,22 @@ fn j21_any_part_that_is_too_short_is_enough_to_wait() {
         ("spring", Shortage::Episodes(4)),
     ];
     assert_eq!(verdict.judge().shortages(), expected);
+    // Thirty days are enough, but three of them in a row are one weather.
+    let days = |main: &DayCases| {
+        let cases = Cases {
+            main: main.clone(),
+            ..Cases::good(61)
+        };
+        let verdict = cases.judge();
+        let shortages = verdict.shortages().iter();
+        let of_main = shortages.filter(|one| one.0 == "main").map(|one| one.1);
+        of_main.collect::<Vec<_>>()
+    };
+    let mut main = good(30);
+    assert_eq!(days(&main), [Shortage::Episodes(14)]);
+    main.insert(day(2), case(0.9, 0.7, Some(true)));
+    let expected = [Shortage::Days(28), Shortage::Episodes(13)];
+    assert_eq!(days(&main), expected);
     // Nothing at all is not a success.
     let verdict = Cases::good(0).judge();
     assert_eq!(verdict.conclusion(), Conclusion::NotEnough);
