@@ -88,6 +88,7 @@ fn run(family: Family, age: i64, node: Node) -> ModelRun {
         family,
         start: time(-age),
         has_levels: !node.levels.is_empty(),
+        has_own_pressure: true,
         mesh: 0,
         nodes: vec![Some(node)],
         water_periods: Vec::new(),
@@ -168,6 +169,36 @@ fn t10_two_grids_of_ifs_are_one_voice() {
     close(alone.values, -6.0);
     assert_eq!(alone.flags, Flags::MISSING_INPUT | Flags::DEGRADED);
     assert_eq!(at(&[], 1).temperature.values, None);
+}
+
+#[test]
+fn derived_pressure_has_no_voice() {
+    let pressed = |hours, hpa| Node {
+        pressure: steady(hours, Some(hpa)),
+        ..airy(hours, 0.0)
+    };
+    let mut runs = vec![
+        run(Family::Gfs, 6, pressed(HOURLY, 674.0)),
+        run(Family::Icon, 6, pressed(HOURLY, 674.0)),
+        run(Family::Ifs, 6, pressed(HOURLY, 668.0)),
+        run(Family::Ifs, 6, pressed(LONG, 677.0)),
+    ];
+    close(at(&runs, 1).pressure.values, 672.0);
+    runs[2].has_own_pressure = false;
+    let hour = at(&runs, 1);
+    close(hour.pressure.values, 675.0);
+    assert_eq!(hour.pressure.voices[2].unwrap().run, 3);
+    // Its other values are still the preferred ones, the humidity with its own pressure too.
+    assert_eq!(hour.temperature.voices[2].unwrap().run, 2);
+    assert_eq!(hour.air.voices[2].unwrap().run, 2);
+    let [_, _, own] = hour.air.voices[2].unwrap().values;
+    close(Some([own]), 668.0);
+    runs.remove(3);
+    let hour = at(&runs, 1);
+    close(hour.pressure.values, 674.0);
+    let absent = Absent::Value(Missing::NotGiven);
+    assert_eq!(hour.pressure.voices[2], Err(absent));
+    assert_eq!(hour.pressure.flags, Flags::MISSING_INPUT);
 }
 
 #[test]

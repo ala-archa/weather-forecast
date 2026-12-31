@@ -401,6 +401,7 @@ mod tests {
             family: Family::Icon,
             start: time(-6),
             has_levels: false,
+            has_own_pressure: true,
             mesh: 0,
             nodes: vec![Some(node.clone()); places.len()],
             water_periods: node.water.iter().map(|total| total.interval).collect(),

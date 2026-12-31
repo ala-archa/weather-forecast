@@ -491,6 +491,12 @@ fn sources_agree_after_the_conversion() {
         close(Some(vapour), saturation(-8.0));
         close(Some(pressure), 669.5);
         close(point.humidity, relative);
+        // Open-Meteo derives the pressure of the finer grid from the sea level.
+        let own = (*source != "ifs_o1280").then_some(669.5);
+        assert_eq!(point.pressure.values.is_some(), own.is_some(), "{source}");
+        if let Some(own) = own {
+            close(point.pressure.values.map(|[one]| one), own);
+        }
         let [u, v] = point.wind.values.unwrap();
         close(Some(u), 5.0);
         close(Some(v), 0.0);

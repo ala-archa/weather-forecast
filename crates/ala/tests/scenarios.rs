@@ -63,6 +63,7 @@ fn base(family: Family, has_levels: bool, temperature: f64) -> ModelRun {
         family,
         start: time(-6),
         has_levels,
+        has_own_pressure: true,
         mesh: 0,
         nodes: vec![Some(node)],
         water_periods: Vec::new(),

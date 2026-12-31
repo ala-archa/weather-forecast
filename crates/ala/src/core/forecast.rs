@@ -66,6 +66,9 @@ pub struct ModelRun {
     pub start: UtcSecond,
     /// Whether the model gives levels of pressure at all.
     pub has_levels: bool,
+    /// Whether its pressure is one of the model. One that the provider has derived from the
+    /// sea level serves only the humidity of this run.
+    pub has_own_pressure: bool,
     /// Position of its nodes among the meshes.
     pub mesh: usize,
     /// In the order of the mesh. Only those that were loaded are present.
@@ -620,7 +623,11 @@ impl HourAir<'_> {
         }
         Local {
             temperature: temperature.voice(run),
-            pressure: pressure.voice(run),
+            pressure: if self.inputs.runs[run].has_own_pressure {
+                pressure.voice(run)
+            } else {
+                Err(Absent::Value(Missing::NotGiven))
+            },
             wind: wind.voice(run),
             cloud: cloud.voice(run),
             air: whole.voice(run),
