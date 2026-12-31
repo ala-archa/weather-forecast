@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Bytes, Incoming};
-use hyper::client::conn::http1;
+use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HOST,
     HeaderMap, IF_MATCH, RANGE, RETRY_AFTER, USER_AGENT,
@@ -23,9 +23,10 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 use tokio_rustls::TlsConnector;
-use url::Url;
+use url::{Origin, Url};
 
 use ala::domain::UtcInstant;
 use ala::store::{Channel, Lease, Purpose, Traffic, TrafficError};
@@ -229,6 +230,8 @@ pub struct Downloader {
     traffic: Mutex<Traffic>,
     /// Downloads of all providers together.
     in_flight: Semaphore,
+    /// Connections whose last answer has been read to its end.
+    idle: Mutex<Vec<Connection>>,
     all: Pace,
     nwp: Pace,
     pauses: [Duration; 3],
@@ -283,6 +286,7 @@ impl Downloader {
             now: Box::new(now),
             traffic: Mutex::new(traffic),
             in_flight: Semaphore::new(PARALLEL),
+            idle: Mutex::default(),
             all: Pace::new(all_bps),
             nwp: Pace::new(nwp_bps),
             pauses: PAUSES,
@@ -419,29 +423,20 @@ impl Downloader {
         limit: u64,
         charge: &mut Charge<'_>,
     ) -> Result<Answer, DownloadError> {
-        let answer = match &self.transport {
-            Transport::Tls(tls) => {
-                if ask.url.scheme() != "https" {
-                    return Err(DownloadError::Request("not https"));
-                }
-                let host = ask.url.host_str().unwrap_or_default().to_owned();
-                let name =
-                    ServerName::try_from(host).map_err(|_| DownloadError::Request("wrong host"))?;
-                let connect = async { tls.connect(name, self.connect(&ask.url).await?).await };
-                let stream = self
-                    .in_time(connect)
-                    .await?
-                    .map_err(DownloadError::Connect)?;
-                self.send(ask, form, stream, charge).await?
-            }
-            #[cfg(test)]
-            Transport::Plain => {
-                let stream = self.in_time(self.connect(&ask.url)).await?;
-                self.send(ask, form, stream.map_err(DownloadError::Connect)?, charge)
-                    .await?
+        let (answer, mut connection) = loop {
+            let idle = self.idle(&ask.url);
+            let is_used = idle.is_some();
+            let mut connection = match idle {
+                Some(connection) => connection,
+                None => self.open(&ask.url).await?,
+            };
+            match self.send(ask, form, &mut connection, charge).await {
+                // The server may close a quiet connection at any moment, a new one tells
+                // whether something is really wrong.
+                Err(DownloadError::Http(_)) if is_used => {}
+                answer => break (answer?, connection),
             }
         };
-        let (answer, _connection) = answer;
         let expected = answer.body().size_hint().exact();
         charge.unread = UNREAD_BYTES.min(expected.unwrap_or(u64::MAX));
         let object_bytes = check_head(ask, &answer, limit)?;
@@ -475,11 +470,47 @@ impl Downloader {
                 received: charge.received,
                 expected,
             }),
-            _ => Ok(Answer {
-                body: body.into(),
-                object_bytes,
-                version,
-            }),
+            _ => {
+                // Any other end closes the connection, whatever is still on the way.
+                connection.used_at = Instant::now();
+                lock(&self.idle).push(connection);
+                Ok(Answer {
+                    body: body.into(),
+                    object_bytes,
+                    version,
+                })
+            }
+        }
+    }
+
+    /// Takes a connection to the same server that nobody uses. After a long silence the
+    /// other side may have forgotten it without a word.
+    fn idle(&self, url: &Url) -> Option<Connection> {
+        let mut idle = lock(&self.idle);
+        idle.retain(|one| !one.sender.is_closed() && one.used_at.elapsed() < self.timeout);
+        let origin = url.origin();
+        let place = idle.iter().rposition(|one| one.origin == origin)?;
+        Some(idle.swap_remove(place))
+    }
+
+    async fn open(&self, url: &Url) -> Result<Connection, DownloadError> {
+        match &self.transport {
+            Transport::Tls(tls) => {
+                if url.scheme() != "https" {
+                    return Err(DownloadError::Request("not https"));
+                }
+                let host = url.host_str().unwrap_or_default().to_owned();
+                let name =
+                    ServerName::try_from(host).map_err(|_| DownloadError::Request("wrong host"))?;
+                let connect = async { tls.connect(name, self.connect(url).await?).await };
+                let stream = self.in_time(connect).await?;
+                Connection::over(url, stream.map_err(DownloadError::Connect)?).await
+            }
+            #[cfg(test)]
+            Transport::Plain => {
+                let stream = self.in_time(self.connect(url)).await?;
+                Connection::over(url, stream.map_err(DownloadError::Connect)?).await
+            }
         }
     }
 
@@ -502,21 +533,13 @@ impl Downloader {
         Err(last)
     }
 
-    /// The connection lives as long as its guard.
     async fn send(
         &self,
         ask: &Ask,
         form: Option<&Form>,
-        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        connection: &mut Connection,
         charge: &mut Charge<'_>,
-    ) -> Result<(Response<Incoming>, Connection), DownloadError> {
-        let (mut sender, connection) = http1::Builder::new()
-            .max_buf_size(PART_BYTES)
-            .handshake(TokioIo::new(stream))
-            .await?;
-        let connection = Connection(tokio::spawn(async {
-            let _ = connection.await;
-        }));
+    ) -> Result<Response<Incoming>, DownloadError> {
         let url = &ask.url;
         let target = match url.query() {
             Some(query) => format!("{}?{query}", url.path()),
@@ -554,8 +577,12 @@ impl Downloader {
             ))
             .map_err(|_| DownloadError::Request("wrong address"))?;
         charge.unread = UNREAD_BYTES;
-        let answer = self.in_time(sender.send_request(request)).await??;
-        Ok((answer, connection))
+        let sender = &mut connection.sender;
+        let answer = async {
+            sender.ready().await?;
+            sender.send_request(request).await
+        };
+        Ok(self.in_time(answer).await??)
     }
 
     async fn in_time<T>(&self, work: impl Future<Output = T>) -> Result<T, DownloadError> {
@@ -565,11 +592,38 @@ impl Downloader {
     }
 }
 
-struct Connection(tokio::task::JoinHandle<()>);
+/// Closed when it is dropped.
+struct Connection {
+    origin: Origin,
+    sender: SendRequest<Full<Bytes>>,
+    used_at: Instant,
+    task: JoinHandle<()>,
+}
+
+impl Connection {
+    async fn over(
+        url: &Url,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    ) -> Result<Self, DownloadError> {
+        let (sender, connection) = http1::Builder::new()
+            .max_buf_size(PART_BYTES)
+            .handshake(TokioIo::new(stream))
+            .await?;
+        let task = tokio::spawn(async {
+            let _ = connection.await;
+        });
+        Ok(Self {
+            origin: url.origin(),
+            sender,
+            used_at: Instant::now(),
+            task,
+        })
+    }
+}
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 

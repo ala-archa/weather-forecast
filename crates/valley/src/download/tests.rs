@@ -190,6 +190,120 @@ fn whole_object_instead_of_a_part_is_not_read() {
     assert_eq!(spent(&downloader), UNREAD_BYTES);
 }
 
+/// Gives every connection its own answers, one for each request, and then closes it.
+fn serve_in_turn(connections: Vec<Vec<Vec<u8>>>) -> (Url, mpsc::Receiver<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (requests, received) = mpsc::channel();
+    thread::spawn(move || {
+        for (number, answers) in connections.into_iter().enumerate() {
+            let (mut socket, _) = listener.accept().unwrap();
+            for answer in answers {
+                let (mut request, mut byte) = (Vec::new(), [0]);
+                while !request.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                    request.push(byte[0]);
+                }
+                if request.is_empty() {
+                    break;
+                }
+                requests.send(number).unwrap();
+                let _ = socket.write_all(&answer);
+            }
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/a.grib2");
+    (Url::parse(&url).unwrap(), received)
+}
+
+#[test]
+fn connection_serves_the_next_request_only_after_a_whole_answer() {
+    let dir = Dir::new("reuse");
+    let mut downloader = downloader(&dir);
+    // A slow machine must not make a connection too old.
+    downloader.timeout = Duration::from_secs(20);
+    let good = || part("bytes 4-7/20", b"GRIB");
+    let cut = b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\n\
+        Content-Range: bytes 4-7/20\r\n\r\nGR";
+    let (url, requests) = serve_in_turn(vec![
+        // The server closes it after the second answer.
+        vec![good(), good()],
+        // The world instead of a part, the good answer after it must not be reached.
+        vec![good(), answer("200 OK", "", &vec![0; 4_000_000]), good()],
+        vec![good(), cut.to_vec()],
+        vec![good()],
+    ]);
+    let (ask, provider) = (ranged(url), provider());
+    block_on(async {
+        let get = || downloader.get(&provider, &ask);
+        for _ in 0..3 {
+            assert_eq!(&get().await.unwrap().body[..], b"GRIB");
+        }
+        let failed = get().await.unwrap_err();
+        assert!(matches!(failed.error, DownloadError::WholeObject));
+        assert_eq!(failed.attempts, 1);
+        assert_eq!(&get().await.unwrap().body[..], b"GRIB");
+        // A break in the middle is repeated and charged as before.
+        assert_eq!(&get().await.unwrap().body[..], b"GRIB");
+    });
+    assert!(requests.iter().eq([0, 0, 1, 1, 2, 2, 3]));
+    // Five good answers, one that is given up and one that was to have four bytes.
+    assert_eq!(spent(&downloader), 5 * 4 + UNREAD_BYTES + 4);
+}
+
+#[test]
+fn connection_belongs_to_its_server() {
+    let dir = Dir::new("servers");
+    let mut downloader = downloader(&dir);
+    downloader.timeout = Duration::from_secs(20);
+    let good = || vec![answer("200 OK", "", b"GRIB"); 2];
+    let (one, ones) = serve_in_turn(vec![good()]);
+    let (two, twos) = serve_in_turn(vec![good()]);
+    let (one, two, provider) = (whole(one), whole(two), provider());
+    block_on(async {
+        for ask in [&one, &two, &one, &two] {
+            downloader.get(&provider, ask).await.unwrap();
+        }
+    });
+    assert!(ones.iter().eq([0, 0]) && twos.iter().eq([0, 0]));
+}
+
+#[test]
+fn connection_that_the_server_closes_costs_no_attempt() {
+    let dir = Dir::new("closed");
+    let mut downloader = downloader(&dir);
+    downloader.timeout = Duration::from_secs(20);
+    // An attempt more would have to wait for so long.
+    downloader.pauses = [Duration::from_secs(3600); 3];
+    let good = answer("200 OK", "", b"GRIB");
+    // The second request is read, but there is no answer to it.
+    let (url, requests) = serve_in_turn(vec![vec![good.clone(), Vec::new()], vec![good]]);
+    let (ask, provider) = (whole(url), provider());
+    block_on(async {
+        for _ in 0..2 {
+            let get = downloader.get(&provider, &ask);
+            let answer = time::timeout(Duration::from_secs(30), get).await;
+            assert_eq!(&answer.unwrap().unwrap().body[..], b"GRIB");
+        }
+    });
+    assert!(requests.iter().eq([0, 0, 1]));
+    assert_eq!(spent(&downloader), 2 * 4);
+}
+
+#[test]
+fn quiet_connection_is_not_used_again() {
+    let dir = Dir::new("quiet");
+    let downloader = downloader(&dir);
+    let good = answer("200 OK", "", b"GRIB");
+    let (url, requests) = serve_in_turn(vec![vec![good.clone(); 2], vec![good]]);
+    let (ask, provider) = (whole(url), provider());
+    block_on(async {
+        downloader.get(&provider, &ask).await.unwrap();
+        time::sleep(downloader.timeout + Duration::from_millis(50)).await;
+        downloader.get(&provider, &ask).await.unwrap();
+    });
+    assert!(requests.iter().eq([0, 1]));
+}
+
 #[test]
 fn wrong_parts_are_refused() {
     for (name, bad) in [
