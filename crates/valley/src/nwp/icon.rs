@@ -309,7 +309,7 @@ pub fn loader(
 /// Loads what is not here yet. A repeated call continues after any failure.
 pub async fn load(loader: &Arc<Loader>, start: UtcSecond) -> Result<Report, LoadError> {
     if start.unix() % (i64::from(RUN_PERIOD_H) * 3600) != 0 {
-        return Err(LoadError::Run);
+        return Err(LoadError::Run(RUN_PERIOD_H));
     }
     let run = Arc::new(prepare(loader, start).await?);
     let progress = Arc::new(Mutex::new(plan(loader, &run).await?));
@@ -567,8 +567,7 @@ async fn plan(loader: &Loader, run: &Run) -> Result<Progress, LoadError> {
                     "later files are there, but not this one".to_owned()
                 }
                 None => {
-                    let first = report.unpublished_from.unwrap_or(lead_h);
-                    report.unpublished_from = Some(first.min(lead_h));
+                    report.set_unpublished(None, lead_h);
                     break;
                 }
             };

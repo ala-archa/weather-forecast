@@ -9,10 +9,10 @@ use super::*;
 /// Fields of the lead 0 and of all the others.
 const START: usize = 8 + PROFILE;
 const LATER: usize = 12 + PROFILE;
-const PROFILE: usize = 4 * 5;
+pub(super) const PROFILE: usize = 4 * 5;
 
 /// A message as ECMWF makes it, on the surface or near it.
-fn near(name: &'static str, lead_h: u32) -> Message {
+pub(super) fn near(name: &'static str, lead_h: u32) -> Message {
     let total = (0, lead_h, Some(1));
     let instant = (lead_h, lead_h, None);
     let (parameter, surface, period, value) = match name {
@@ -46,13 +46,13 @@ fn near(name: &'static str, lead_h: u32) -> Message {
         parameter,
         surface,
         to: if name == "tcc" { 8 } else { 255 },
-        member: false,
+        member: None,
         west: 180_000_000,
         value,
     }
 }
 
-fn aloft(name: &'static str, level_hpa: u16, lead_h: u32) -> Message {
+pub(super) fn aloft(name: &'static str, level_hpa: u16, lead_h: u32) -> Message {
     let (parameter, value) = match name {
         // The same place as a height and as a geopotential.
         "gh" => ([0, 3, 5], 12_300.0 - 13.0 * f32::from(level_hpa)),
@@ -77,13 +77,13 @@ fn aloft(name: &'static str, level_hpa: u16, lead_h: u32) -> Message {
 }
 
 impl Message {
-    fn named(self, name: &'static str) -> Self {
+    pub(super) fn named(self, name: &'static str) -> Self {
         Self { name, ..self }
     }
 }
 
 /// Everything that a file has at a lead, as it is now.
-fn messages(lead_h: u32) -> Vec<Message> {
+pub(super) fn messages(lead_h: u32) -> Vec<Message> {
     let gust = if lead_h > 90 { "10fg3" } else { "10fg" };
     let mut all: Vec<Message> = [
         "2t", "2d", "sp", "10u", "10v", gust, "tp", "tcc", "lcc", "ssrd", "sf", "mucape",
@@ -103,6 +103,19 @@ fn messages(lead_h: u32) -> Vec<Message> {
 }
 
 fn publish(stand: &Stand, hour: u8, lead_h: u32, messages: &[Message]) {
+    publish_of(&IFS025, stand, hour, lead_h, messages);
+}
+
+pub(super) fn publish_of(
+    product: &Product,
+    stand: &Stand,
+    hour: u8,
+    lead_h: u32,
+    messages: &[Message],
+) {
+    let Publisher::Ecmwf { class, stream } = product.publisher else {
+        panic!("{}", product.source);
+    };
     let (mut index, mut body) = (String::new(), Vec::new());
     for message in messages {
         let message = Message {
@@ -114,11 +127,17 @@ fn publish(stand: &Stand, hour: u8, lead_h: u32, messages: &[Message]) {
         } else {
             format!(r#""levelist": "{}", "levtype": "pl""#, message.place)
         };
+        // The control has no number.
+        let (kind, number) = match message.member {
+            None => ("fc", String::new()),
+            Some(0) => ("cf", String::new()),
+            Some(member) => ("pf", format!("\"number\": \"{member}\", ")),
+        };
         let bytes = message.bytes();
         index += &format!(
             "{{\"domain\": \"g\", \"date\": \"20261229\", \"time\": \"{hour:02}00\", \
-             \"expver\": \"0001\", \"class\": \"od\", \"type\": \"fc\", \"stream\": \"oper\", \
-             \"step\": \"{lead_h}\", {place}, \"param\": \"{}\", \"_offset\": {}, \
+             \"expver\": \"0001\", \"class\": \"{class}\", \"type\": \"{kind}\", \
+             \"stream\": \"{stream}\", \"step\": \"{lead_h}\", {place}, {number}\"param\": \"{}\", \"_offset\": {}, \
              \"_length\": {}}}\n",
             message.name,
             body.len(),
@@ -126,12 +145,11 @@ fn publish(stand: &Stand, hour: u8, lead_h: u32, messages: &[Message]) {
         );
         body.extend(bytes);
     }
-    let name = format!(
-        "/forecasts/20261229/{hour:02}z/ifs/0p25/oper/20261229{hour:02}0000-{lead_h}h-oper-fc"
-    );
+    let run = format!("2026-12-29T{hour:02}:00:00Z").parse().unwrap();
+    let (path, index_path) = product.paths(run, lead_h, None);
     let files = &mut stand.site().files;
-    files.insert(format!("{name}.index"), index.into_bytes());
-    files.insert(format!("{name}.grib2"), body);
+    files.insert(format!("/{index_path}"), index.into_bytes());
+    files.insert(format!("/{path}"), body);
 }
 
 fn stand(name: &str, leads: &[u32]) -> Stand {
@@ -259,7 +277,7 @@ fn interval_of_the_gust_comes_from_the_message() {
     let run: UtcSecond = RUN.parse().unwrap();
     let variable = &IFS025.variables[5];
     let periods = variable.wanted(3).concat();
-    let read = |message: &Message| cut(&message.bytes(), (&IFS025, variable), run, &periods);
+    let read = |message: &Message| cut(&message.bytes(), (&IFS025, variable, None), run, &periods);
     assert_eq!(read(&hourly).unwrap().period.start_h, 2);
     for (what, period) in [
         ("statistic", (2, 3, Some(1))),
@@ -283,7 +301,8 @@ fn layers_are_told_apart() {
     for (position, name) in [(7, "tcc"), (11, "mucape")] {
         let variable = &IFS025.variables[position];
         let periods = variable.wanted(3).concat();
-        let read = |message: &Message| cut(&message.bytes(), (&IFS025, variable), run, &periods);
+        let read =
+            |message: &Message| cut(&message.bytes(), (&IFS025, variable, None), run, &periods);
         let good = near(name, 3);
         assert!(read(&good).is_ok(), "{name}");
         let on_ground = Message {
@@ -376,15 +395,15 @@ fn real_files_have_everything_that_is_wanted() {
         let index = read(lead_h);
         for variable in &IFS025.variables {
             for periods in variable.wanted(lead_h) {
-                let wish = Wish { variable, periods };
-                find(&index, &wish, run).unwrap();
+                let wish = wish_of(variable, None, periods);
+                find(&IFS025, &index, &wish, run).unwrap();
             }
         }
     }
     let ground = &IFS025.surface;
     let periods = ground.wanted(0).concat();
     let variable = ground;
-    let (range, _) = find(&read(0), &Wish { variable, periods }, run).unwrap();
+    let (range, _) = find(&IFS025, &read(0), &wish_of(variable, None, periods), run).unwrap();
     assert_eq!((range.offset, range.length), (0, 896_851));
 
     // The temperature at 600 hPa.
@@ -392,7 +411,7 @@ fn real_files_have_everything_that_is_wanted() {
     let mut aloft = IFS025.variables.iter().filter(|one| one.name == "t");
     let variable = aloft.nth(1).unwrap();
     let periods = variable.wanted(72).concat();
-    let cut = cut(&bytes, (&IFS025, variable), run, &periods).unwrap();
+    let cut = cut(&bytes, (&IFS025, variable, None), run, &periods).unwrap();
     let node = cut
         .nodes
         .iter()
@@ -429,7 +448,7 @@ fn list_of_fields_is_that_of_the_specification() {
     let path = ours["path"].as_str().unwrap();
     let path = path.replace("{D}", "20261229").replace("{H}", "00");
     let base = all["ecmwf_bases"][0].as_str().unwrap();
-    let (file, index) = IFS025.paths(RUN.parse().unwrap(), 72);
+    let (file, index) = IFS025.paths(RUN.parse().unwrap(), 72, None);
     assert_eq!(
         format!("{}{file}", IFS025.host),
         format!("{base}{}", path.replace("{L}", "72"))

@@ -576,8 +576,8 @@ fn short_run_is_continued() {
     stand.change_all(cut);
     let report = stand.load();
     assert_eq!(
-        (report.new, report.unpublished_from),
-        (FIELDS - 300, Some(61))
+        (report.new, report.unpublished_from.clone()),
+        (FIELDS - 300, [(None, 61)].into())
     );
     assert!(!report.is_complete());
     stand.change_all(|_| {});

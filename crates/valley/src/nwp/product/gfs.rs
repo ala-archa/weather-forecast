@@ -12,6 +12,8 @@ pub static GFS025: LazyLock<Product> = LazyLock::new(|| Product {
     host: "https://noaa-gfs-bdp-pds.s3.amazonaws.com/",
     provider: "aws_noaa",
     publisher: Publisher::Noaa,
+    members: Members::None,
+    run_period_h: RUN_PERIOD_H,
     parser: "gfs-1",
     centre: NCEP,
     step_h: 1,
@@ -28,7 +30,7 @@ pub static GFS025: LazyLock<Product> = LazyLock::new(|| Product {
 });
 
 fn variables() -> Vec<Variable> {
-    use Kind::{Instant, InstantOrMean, Mean, Sums};
+    use Kind::{Instant, InstantOrMean, Sums, Window};
     let speed = Unit::MetrePerSecond;
     let water = Unit::KilogramPerSquareMetre;
     let flux = Unit::WattPerSquareMetre;
@@ -59,7 +61,14 @@ fn variables() -> Vec<Variable> {
             percent,
             (0.0, 100.0),
         ),
-        variable("DSWRF", GROUND, Mean, (0, 4, 192), flux, (0.0, 1500.0)),
+        variable(
+            "DSWRF",
+            GROUND,
+            Window(Statistic::Mean),
+            (0, 4, 192),
+            flux,
+            (0.0, 1500.0),
+        ),
     ];
     let (height, temperature) = (GFS_COLUMN.height, GFS_COLUMN.temperature);
     let names = [height, temperature, "SPFH", "UGRD", "VGRD"];
@@ -67,7 +76,7 @@ fn variables() -> Vec<Variable> {
     all
 }
 
-fn path(run: UtcSecond, lead_h: u32) -> String {
+fn path(run: UtcSecond, lead_h: u32, _: Option<u8>) -> String {
     let (date, hour) = date_and_hour(run);
     format!("gfs.{date}/{hour}/atmos/gfs.t{hour}z.pgrb2.0p25.f{lead_h:03}")
 }

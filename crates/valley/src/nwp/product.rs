@@ -1,5 +1,6 @@
 //! Products of the models: what is taken from a run and how the catalog describes it.
 
+mod gefs;
 mod gfs;
 mod ifs;
 
@@ -9,6 +10,7 @@ use thiserror::Error;
 
 use ala::domain::{self, Interval, SourceUnit, TimeError, Timing, UtcSecond};
 
+pub use self::gefs::GEFS025;
 pub use self::gfs::GFS025;
 pub use self::ifs::IFS025;
 use super::Statistic;
@@ -17,6 +19,8 @@ use super::index::{EcmwfKey, NoaaKey, Period};
 
 /// Between the starts of two runs.
 pub const RUN_PERIOD_H: u8 = 6;
+/// The budget has a place only for every second run of an ensemble.
+const ENSEMBLE_RUN_PERIOD_H: u8 = 12;
 /// The forecast is loaded up to this lead.
 pub const LAST_LEAD_H: u32 = 96;
 pub const AREA: Area = Area {
@@ -63,8 +67,8 @@ pub fn product(source: &str) -> Option<&'static Product> {
     all().into_iter().find(|one| one.source == source)
 }
 
-pub fn all() -> [&'static Product; 2] {
-    [&GFS025, &IFS025]
+pub fn all() -> [&'static Product; 3] {
+    [&GFS025, &IFS025, &GEFS025]
 }
 
 /// The message is not the one that the index has promised.
@@ -76,10 +80,34 @@ pub struct Unlike(&'static str);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Publisher {
     Noaa,
-    Ecmwf,
+    /// With the names that tell its products apart in the index.
+    Ecmwf {
+        class: &'static str,
+        stream: &'static str,
+    },
 }
 
-/// Files of one deterministic model on the grid of a quarter of a degree.
+/// How the files hold the members of an ensemble. The control is 0, the perturbed ones
+/// go from 1 to the number that is given here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Members {
+    /// A deterministic model.
+    None,
+    /// Every member has files of its own.
+    Apart(u8),
+}
+
+impl Members {
+    /// Whose files there are for every lead.
+    pub fn files(self) -> Vec<Option<u8>> {
+        match self {
+            Self::None => vec![None],
+            Self::Apart(last) => (0..=last).map(Some).collect(),
+        }
+    }
+}
+
+/// Files of one model on the grid of a quarter of a degree.
 #[derive(Debug)]
 pub struct Product {
     pub source: &'static str,
@@ -89,12 +117,15 @@ pub struct Product {
     /// Limits are common to all products of a provider.
     pub provider: &'static str,
     pub publisher: Publisher,
+    pub members: Members,
+    /// Between the starts of two runs.
+    pub run_period_h: u8,
     /// Version of everything that makes the kept bytes from the received ones.
     pub parser: &'static str,
     centre: u16,
     /// Between two files.
     pub step_h: u32,
-    path: fn(UtcSecond, u32) -> String,
+    path: fn(UtcSecond, u32, Option<u8>) -> String,
     /// Height of the model surface, all other values belong to it.
     pub surface: Variable,
     /// The levels of pressure are the last.
@@ -103,13 +134,39 @@ pub struct Product {
 
 impl Product {
     /// Paths of a file and of its index on the host.
-    pub fn paths(&self, run: UtcSecond, lead_h: u32) -> (String, String) {
-        let file = (self.path)(run, lead_h);
+    pub fn paths(&self, run: UtcSecond, lead_h: u32, member: Option<u8>) -> (String, String) {
+        let file = (self.path)(run, lead_h, member);
         let index = match self.publisher {
             Publisher::Noaa => format!("{file}.idx"),
-            Publisher::Ecmwf => format!("{}.index", file.trim_end_matches(".grib2")),
+            Publisher::Ecmwf { .. } => format!("{}.index", file.trim_end_matches(".grib2")),
         };
         (file, index)
+    }
+
+    /// Keys of a field in an index of ECMWF, one for every name. None when the publisher
+    /// is another one.
+    pub fn ecmwf_keys(&self, variable: &Variable, run: UtcSecond, step_h: u32) -> Vec<EcmwfKey> {
+        let Publisher::Ecmwf { class, stream } = self.publisher else {
+            return Vec::new();
+        };
+        let (level_type, level) = match variable.level {
+            domain::Level::PressureHpa(pressure) => ("pl", Some(pressure.into())),
+            _ => ("sfc", None),
+        };
+        let names = [Some(variable.name), variable.alias].into_iter().flatten();
+        names
+            .map(|name| EcmwfKey {
+                run,
+                step_h,
+                class: class.to_owned(),
+                stream: stream.to_owned(),
+                kind: "fc".to_owned(),
+                parameter: name.to_owned(),
+                level_type: level_type.to_owned(),
+                level,
+                member: None,
+            })
+            .collect()
     }
 
     /// Compares a message with what was looked for in the index and tells which of the
@@ -117,6 +174,7 @@ impl Product {
     pub fn check(
         &self,
         variable: &Variable,
+        member: Option<u8>,
         field: &Field,
         run: UtcSecond,
         periods: &[Period],
@@ -132,7 +190,7 @@ impl Product {
         for (is_same, what) in [
             (field.centre == self.centre, "centre"),
             (field.run == run, "run"),
-            (field.member.is_none(), "member"),
+            (field.member == member, "member"),
             (field.parameter == parameter, "parameter"),
             (field.unit == variable.unit, "unit"),
             ((field.level, field.level_to) == variable.place, "level"),
@@ -172,12 +230,12 @@ enum Kind {
     /// From the start of the run.
     Total,
     /// Of the current window.
-    Mean,
+    Window(Statistic),
     /// Of the last hours. The index does not tell how many, only the message does.
     Max(&'static [u32]),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Variable {
     /// As in the index and in the catalog.
     pub name: &'static str,
@@ -278,14 +336,14 @@ impl Variable {
         let Some(window) = lead_h.checked_sub(1).map(|h| h / WINDOW_H * WINDOW_H) else {
             return match self.kind {
                 Kind::Static | Kind::Instant | Kind::InstantOrMean => vec![vec![instant]],
-                Kind::Sums | Kind::Total | Kind::Mean | Kind::Max(_) => Vec::new(),
+                Kind::Sums | Kind::Total | Kind::Window(_) | Kind::Max(_) => Vec::new(),
             };
         };
         match self.kind {
             Kind::Static => Vec::new(),
             Kind::Instant => vec![vec![instant]],
             Kind::InstantOrMean => vec![vec![instant, period(Statistic::Mean, window)]],
-            Kind::Mean => vec![vec![period(Statistic::Mean, window)]],
+            Kind::Window(statistic) => vec![vec![period(statistic, window)]],
             Kind::Sums if window > 0 => vec![
                 vec![period(Statistic::Sum, window)],
                 vec![period(Statistic::Sum, 0)],
@@ -298,7 +356,7 @@ impl Variable {
         }
     }
 
-    pub fn noaa_key(&self, run: UtcSecond, period: Period) -> NoaaKey {
+    pub fn noaa_key(&self, member: Option<u8>, run: UtcSecond, period: Period) -> NoaaKey {
         NoaaKey {
             run,
             parameter: self.name.to_owned(),
@@ -309,28 +367,8 @@ impl Variable {
                 domain::Level::Atmosphere => "entire atmosphere".to_owned(),
             },
             period,
-            member: None,
+            member,
         }
-    }
-
-    /// Keys of the deterministic IFS, one for every name.
-    pub fn ecmwf_keys(&self, run: UtcSecond, step_h: u32) -> impl Iterator<Item = EcmwfKey> {
-        let (level_type, level) = match self.level {
-            domain::Level::PressureHpa(pressure) => ("pl", Some(pressure.into())),
-            _ => ("sfc", None),
-        };
-        let names = [Some(self.name), self.alias].into_iter().flatten();
-        names.map(move |name| EcmwfKey {
-            run,
-            step_h,
-            class: "od".to_owned(),
-            stream: "oper".to_owned(),
-            kind: "fc".to_owned(),
-            parameter: name.to_owned(),
-            level_type: level_type.to_owned(),
-            level,
-            member: None,
-        })
     }
 
     pub fn level(&self) -> domain::Level {

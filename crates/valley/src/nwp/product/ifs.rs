@@ -17,7 +17,12 @@ pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {
     grid: "0p25",
     host: "https://data.ecmwf.int/",
     provider: "ecmwf",
-    publisher: Publisher::Ecmwf,
+    publisher: Publisher::Ecmwf {
+        class: "od",
+        stream: "oper",
+    },
+    members: Members::None,
+    run_period_h: RUN_PERIOD_H,
     parser: "ifs-1",
     centre: ECMWF,
     step_h: STEP_H,
@@ -72,7 +77,7 @@ fn variables() -> Vec<Variable> {
     all
 }
 
-fn path(run: UtcSecond, lead_h: u32) -> String {
+fn path(run: UtcSecond, lead_h: u32, _: Option<u8>) -> String {
     let (date, hour) = date_and_hour(run);
     format!("forecasts/{date}/{hour}z/ifs/0p25/oper/{date}{hour}0000-{lead_h}h-oper-fc.grib2")
 }

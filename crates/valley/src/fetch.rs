@@ -181,8 +181,9 @@ fn tell(report: &Report) {
     if hidden > 0 {
         eprintln!("and {hidden} more failures");
     }
-    if let Some(lead_h) = report.unpublished_from {
-        eprintln!("nothing is published from +{lead_h} h on yet");
+    for (member, lead_h) in &report.unpublished_from {
+        let whose = member.map_or(String::new(), |member| format!(" of member {member}"));
+        eprintln!("nothing{whose} is published from +{lead_h} h on yet");
     }
     if let Some(error) = &report.stopped {
         eprintln!("stopped: {error}");

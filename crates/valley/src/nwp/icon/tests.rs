@@ -617,7 +617,7 @@ fn run_becomes_fields_with_units_and_intervals() {
         &stand.loader(2),
         "2026-12-30T03:00:00Z".parse().unwrap(),
     ));
-    assert!(matches!(wrong, Err(LoadError::Run)));
+    assert!(matches!(wrong, Err(LoadError::Run(6))));
 }
 
 #[test]
@@ -682,7 +682,7 @@ fn repeated_load_takes_only_what_is_absent() {
     let stand = Stand::published("again", 1);
     let report = stand.load(0, 3);
     let first = FIRST + USUAL;
-    assert_eq!(report.unpublished_from, Some(2));
+    assert_eq!(report.unpublished_from, [(None, 2)].into());
     assert_eq!((report.new, report.known), (first, 0));
     assert!(report.failures.is_empty() && !report.is_complete());
 
@@ -693,7 +693,7 @@ fn repeated_load_takes_only_what_is_absent() {
     stand.site().asked.clear();
     let report = stand.load(0, 3);
     assert_eq!((report.new, report.known), (2 * USUAL - 1, first));
-    assert_eq!(report.unpublished_from, None);
+    assert!(report.unpublished_from.is_empty());
     let [failure] = &report.failures[..] else {
         panic!("{report:?}");
     };

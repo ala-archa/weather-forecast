@@ -493,10 +493,10 @@ impl Loader {
         let (id, place) = (geometry.id(), geometry.place());
         let decoded_at = (self.now)().ok_or(LoadError::Clock)?;
         let decoded_at = decoded_at.max(received.received_at);
-        let mut report = Report {
-            unpublished_from: (received.leads <= LAST_LEAD_H).then_some(received.leads),
-            ..Report::default()
-        };
+        let mut report = Report::default();
+        if received.leads <= LAST_LEAD_H {
+            report.set_unpublished(None, received.leads);
+        }
         let mut taken = Vec::new();
         for (number, lead_h, timing) in expected(run, received.leads)? {
             let variable = &VARIABLES[number];

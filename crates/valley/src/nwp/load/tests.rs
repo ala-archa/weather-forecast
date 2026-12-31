@@ -17,6 +17,7 @@ use ala::store::{Available, Limits, Traffic};
 use super::super::product::{AREA, GFS025, LAST_LEAD_H, RUN_PERIOD_H};
 use super::*;
 
+mod gefs;
 mod ifs;
 
 const RUN: &str = "2026-12-29T00:00:00Z";
@@ -41,7 +42,7 @@ struct Message {
     surface: (u8, u32),
     /// Kind of the other side of a layer.
     to: u8,
-    member: bool,
+    member: Option<u8>,
     west: u32,
     value: f32,
 }
@@ -73,7 +74,7 @@ impl Message {
             parameter,
             surface,
             to: 255,
-            member: false,
+            member: None,
             west: 0,
             value,
         }
@@ -98,7 +99,7 @@ impl Message {
             parameter,
             surface: (100, u32::from(level_hpa) * 100),
             to: 255,
-            member: false,
+            member: None,
             west: 0,
             value,
         }
@@ -120,7 +121,12 @@ impl Message {
             (start, end, Some(_)) => format!("{start}-{end} hour ave fcst"),
         };
         let (name, place, hour) = (self.name, &self.place, self.hour);
-        format!("{number}:{offset}:d=20261229{hour:02}:{name}:{place}:{time}:\n")
+        let member = match self.member {
+            None => String::new(),
+            Some(0) => "ENS=low-res ctl".to_owned(),
+            Some(member) => format!("ENS=+{member}"),
+        };
+        format!("{number}:{offset}:d=20261229{hour:02}:{name}:{place}:{time}:{member}\n")
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -162,9 +168,10 @@ impl Message {
             ],
         );
         let template = match (self.member, statistic) {
-            (true, _) => 1,
-            (false, None) => 0,
-            (false, Some(_)) => 8,
+            (None, None) => 0,
+            (Some(_), None) => 1,
+            (None, Some(_)) => 8,
+            (Some(_), Some(_)) => 11,
         };
         let (kind, height) = self.surface;
         let mut product = vec![0, 0, 0, template, self.parameter[1], self.parameter[2]];
@@ -173,8 +180,8 @@ impl Message {
         product.extend([kind, 0]);
         product.extend(whole(&[height]));
         product.extend([self.to, 0, 0, 0, 0, 0]);
-        if self.member {
-            product.extend([3, 5, 30]);
+        if let Some(member) = self.member {
+            product.extend([3, member, 30]);
         }
         if let Some(statistic) = statistic {
             product.extend(date);
@@ -247,6 +254,10 @@ struct Site {
 impl Site {
     fn publish(&mut self, hour: u8, lead_h: u32, messages: &[Message]) {
         let path = format!("/gfs.20261229/{hour:02}/atmos/gfs.t{hour:02}z.pgrb2.0p25.f{lead_h:03}");
+        self.publish_at(path, hour, messages);
+    }
+
+    fn publish_at(&mut self, path: String, hour: u8, messages: &[Message]) {
         let (index, body) = file(hour, messages);
         self.files.insert(format!("{path}.idx"), index);
         self.files.insert(path, body);
@@ -458,6 +469,48 @@ fn over(start_h: i64, end_h: i64, statistic: Statistic) -> Timing {
     Timing::Over(interval, statistic)
 }
 
+/// What the specification says about a product, together with the limits of its provider.
+/// The place of its files and its leads are compared here.
+fn specified(product: &Product, member: Option<u8>) -> serde_json::Value {
+    let text = fs::read_to_string(format!("{FIXTURES}sources.yaml")).unwrap();
+    let all: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
+    let sources = all["sources"].as_array().unwrap();
+    let ours = sources.iter().find(|one| one["id"] == product.source);
+    let ours = ours.unwrap();
+    assert_eq!(ours["provider"], product.provider);
+    let leads = serde_json::json!([[0, LAST_LEAD_H, product.step_h]]);
+    assert_eq!(ours["surface_leads"], leads);
+    let hours: Vec<u8> = (0..24).step_by(product.run_period_h.into()).collect();
+    assert_eq!(ours["run_hours"], serde_json::json!(hours));
+    let address = match ours["url"].as_str() {
+        Some(url) => url.to_owned(),
+        None => {
+            let base = all["ecmwf_bases"][0].as_str().unwrap();
+            format!("{base}{}", ours["path"].as_str().unwrap())
+        }
+    };
+    let address = address.replace("{D}", "20261229").replace("{H}", "00");
+    let address = address.replace("{L3}", "072").replace("{L}", "72");
+    let name = member.map_or(String::new(), |member| match member {
+        0 => "c00".to_owned(),
+        member => format!("p{member:02}"),
+    });
+    let (path, _) = product.paths(RUN.parse().unwrap(), 72, member);
+    assert_eq!(
+        address.replace("{MEM}", &name),
+        format!("{}{path}", product.host)
+    );
+    ours.clone()
+}
+
+fn wish_of(variable: &'static Variable, member: Option<u8>, periods: Vec<Period>) -> Wish {
+    Wish {
+        variable,
+        member,
+        periods,
+    }
+}
+
 /// Fields of the levels of pressure at every third lead.
 const PROFILE: usize = 8 * 5;
 /// Fields of the leads 0, 1 to 6 and 7, without the profiles of 3 and 6.
@@ -605,7 +658,7 @@ fn repeated_load_takes_only_what_is_absent() {
     let stand = Stand::new("again", 3);
     let report = stand.load(5);
     let first = FIRST + 2 * USUAL;
-    assert_eq!(report.unpublished_from, Some(3));
+    assert_eq!(report.unpublished_from, [(None, 3)].into());
     assert_eq!((report.new, report.known), (first, 0));
     assert!(report.failures.is_empty() && !report.is_complete());
 
@@ -693,7 +746,7 @@ fn message_has_to_be_the_promised_one() {
     type Change = fn(&mut Message);
     let changes: [(&str, Change); 7] = [
         ("centre", |one| one.centre = 98),
-        ("member", |one| one.member = true),
+        ("member", |one| one.member = Some(5)),
         ("parameter", |one| one.parameter = [0, 0, 6]),
         ("level", |one| one.surface = (103, 10)),
         ("statistic", |one| one.period = (0, 1, Some(0))),
@@ -709,7 +762,7 @@ fn message_has_to_be_the_promised_one() {
         };
         let good = Message::new("TMP", 1);
         let variable = &GFS025.variables[0];
-        cut(&good.bytes(), (&GFS025, variable), run, &[period]).unwrap();
+        cut(&good.bytes(), (&GFS025, variable, None), run, &[period]).unwrap();
         let mut wrong = good;
         change(&mut wrong);
         if what == "nodes" {
@@ -726,7 +779,7 @@ fn message_has_to_be_the_promised_one() {
             assert_eq!(asked, 2 + 1 + FIRST + 2 + USUAL);
             continue;
         }
-        let refused = cut(&wrong.bytes(), (&GFS025, variable), run, &[period]);
+        let refused = cut(&wrong.bytes(), (&GFS025, variable, None), run, &[period]);
         let Err(FieldError::Unlike(reason)) = refused else {
             panic!("{what}");
         };
@@ -743,7 +796,7 @@ fn message_has_to_be_the_promised_one() {
     for (message, position, lead_h, what) in [(next, 0, 6, "run"), (longer, 6, 1, "end")] {
         let variable = &GFS025.variables[position];
         let period = variable.wanted(lead_h)[0][0];
-        let refused = cut(&message.bytes(), (&GFS025, variable), run, &[period]);
+        let refused = cut(&message.bytes(), (&GFS025, variable, None), run, &[period]);
         let reason = refused.err().unwrap().to_string();
         assert!(reason.ends_with(&format!("another {what}")), "{reason}");
     }
@@ -809,7 +862,7 @@ fn nothing_is_kept_without_the_model_surface() {
     ));
     assert!(stand.fields(RUN).is_empty());
     let wrong = stand.try_load("2026-12-29T03:00:00Z", 1);
-    assert!(matches!(wrong, Err(LoadError::Run)));
+    assert!(matches!(wrong, Err(LoadError::Run(6))));
 }
 
 #[test]
@@ -912,16 +965,16 @@ fn real_message_is_cut_to_the_area() {
         let index = Listing::Noaa(Index::noaa(&index, None).unwrap());
         let wish = |variable| {
             let wanted = Variable::wanted(variable, lead_h).into_iter();
-            wanted.map(move |periods| Wish { variable, periods })
+            wanted.map(move |periods| wish_of(variable, None, periods))
         };
         // The real files have everything that is wanted, each in its best form.
         for wish in GFS025.variables.iter().flat_map(wish) {
-            let (_, periods) = find(&index, &wish, run).unwrap();
+            let (_, periods) = find(&GFS025, &index, &wish, run).unwrap();
             assert_eq!(periods, wish.periods[..1], "{}", wish.variable.name);
         }
         let period = rain.wanted(lead_h)[0][0];
         let bytes = fs::read(format!("{name}.grib2")).unwrap();
-        let cut = cut(&bytes, (&GFS025, rain), run, &[period]).unwrap();
+        let cut = cut(&bytes, (&GFS025, rain, None), run, &[period]).unwrap();
         let node = cut.nodes.iter().position(|(index, _)| *index == 272_465);
         assert_eq!(cut.excerpt.values()[node.unwrap()], Some(value));
         assert!(cut.rejection.is_none());
@@ -950,6 +1003,7 @@ fn list_of_fields_is_that_of_the_specification() {
     let ours = ours.unwrap();
     let label = |one: &Variable| {
         let key = one.noaa_key(
+            None,
             RUN.parse().unwrap(),
             one.wanted(0).concat().first().copied().unwrap_or(Period {
                 statistic: super::super::Statistic::Instant,
@@ -991,7 +1045,7 @@ fn list_of_fields_is_that_of_the_specification() {
     assert_eq!(ours["run_hours"], serde_json::json!(hours));
     let url = ours["url"].as_str().unwrap();
     let url = url.replace("{D}", "20261229").replace("{H}", "00");
-    let (path, _) = GFS025.paths(RUN.parse().unwrap(), 72);
+    let (path, _) = GFS025.paths(RUN.parse().unwrap(), 72, None);
     assert_eq!(url.replace("{L3}", "072"), format!("{}{path}", GFS025.host));
     let (lat, lon) = (AREA.lat, AREA.lon);
     for (side, ours) in [
