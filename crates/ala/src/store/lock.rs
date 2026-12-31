@@ -15,7 +15,7 @@ pub enum LockError {
 /// Exclusive right of one process, released by the kernel when it ends.
 #[derive(Debug)]
 pub struct FileLock {
-    _file: File,
+    file: File,
 }
 
 impl FileLock {
@@ -31,10 +31,18 @@ impl FileLock {
             .open(path)
             .map_err(io_error)?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self { file }),
             Err(TryLockError::WouldBlock) => Err(LockError::Held(path.to_owned())),
             Err(TryLockError::Error(error)) => Err(io_error(error)),
         }
+    }
+}
+
+impl Drop for FileLock {
+    /// A child that has just been started may have the same open file until it runs its own
+    /// program. Closing would leave the lock with it, this takes it away from both.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 
@@ -47,8 +55,11 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ala-lock-{}", std::process::id()));
         let held = FileLock::acquire(&path).unwrap();
         assert!(matches!(FileLock::acquire(&path), Err(LockError::Held(_))));
+        // As a child has it.
+        let inherited = held.file.try_clone().unwrap();
         drop(held);
         assert!(FileLock::acquire(&path).is_ok());
+        drop(inherited);
         std::fs::remove_file(&path).unwrap();
     }
 }
