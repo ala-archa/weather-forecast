@@ -9,6 +9,7 @@ mod choice;
 mod cold;
 mod cold_rain;
 mod column;
+mod delay;
 mod drift;
 mod facts;
 mod fading;
@@ -43,6 +44,7 @@ pub(crate) use self::cold_rain::is_freezing;
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
+pub use self::delay::{Onset, either_independent, is_second_better};
 pub use self::drift::{Drift, DriftWay, PastError, drifts};
 pub use self::facts::at_least;
 pub use self::fading::{SLICES, faded, median, short_error};

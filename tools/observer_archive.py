@@ -1,4 +1,4 @@
-"""Takes the tables for the example observer_archive out of the archive of the research.
+"""Takes the tables for the examples of the crate ala out of the archive of the research.
 
 observer_archive.py <archive.zip> <new directory>
 
@@ -14,7 +14,16 @@ from pathlib import Path
 import numpy as np
 
 STUDY = 'ala-archa-joint-weather-2026/'
-TABLES = ['trip/synop.csv.gz', 'storm/messages.csv', 'storm/exact.csv.gz', 'storm/metar.csv.gz']
+TABLES = [
+    'trip/synop.csv.gz',
+    'trip/stations.csv.gz',
+    'trip/wind.csv.gz',
+    'trip/rain_fit.csv',
+    'trip/return.csv',
+    'storm/messages.csv',
+    'storm/exact.csv.gz',
+    'storm/metar.csv.gz',
+]
 
 
 def main():
@@ -29,7 +38,7 @@ def main():
             (directory / Path(name).name.removesuffix('.gz')).write_bytes(content)
         fields = np.load(io.BytesIO(study.read(STUDY + 'trip/ensemble.npz')))
     # Leads of 3, 6 ... 84 h and the members from 0 to 50, all in one line.
-    for field in 'TP':
+    for field in 'TPW':
         with (directory / f'{field}.csv').open('w') as out:
             for run, values in zip(fields['d' + field], fields[field]):
                 numbers = values.astype(float).ravel().tolist()

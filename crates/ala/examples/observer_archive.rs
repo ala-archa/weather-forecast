@@ -4,19 +4,17 @@
 //! observer_archive <directory made by tools/observer_archive.py>
 
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::fs;
 use std::path::Path;
 
 use ala::core::{ColdRain, MEMBERS, Outing, PastError, Window, at_least, drifts};
 use ala::domain::{Interval, UtcHour, UtcSecond};
 use ala::ingest::{StormRule, StormSignal, WeatherCodes, is_called_off, is_cold_and_wet};
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
-type Row = BTreeMap<String, String>;
+mod common;
+
+use common::{Result, Row, at, by_time, cell, dates, runs, table};
 
 const HOUR_S: i64 = 3600;
-const DAY_S: i64 = 24 * HOUR_S;
 /// 0.0065 °C per metre from the model at 3618 m down to the station at 2140 m.
 const LIFT: f64 = 9.607;
 /// Days of the reports, their first and last dates.
@@ -34,55 +32,8 @@ fn main() -> Result<()> {
     cold(directory)
 }
 
-fn table(directory: &Path, name: &str) -> Result<Vec<Row>> {
-    let text = fs::read_to_string(directory.join(name))?;
-    let mut lines = text.lines().map(|line| line.split(',').map(str::to_owned));
-    let names: Vec<String> = lines.next().ok_or("the table is empty")?.collect();
-    Ok(lines
-        .map(|line| names.iter().cloned().zip(line).collect())
-        .collect())
-}
-
-fn cell<'a>(row: &'a Row, name: &str) -> &'a str {
-    row.get(name).map_or("", String::as_str)
-}
-
-fn time(row: &Row) -> Result<UtcSecond> {
-    let text = cell(row, "t").replace(' ', "T");
-    // The airport gives no seconds.
-    let seconds = if text.len() == 16 { ":00" } else { "" };
-    Ok(format!("{text}{seconds}Z").parse()?)
-}
-
-/// By the time. A time that comes twice is an error.
-fn by_time(rows: impl IntoIterator<Item = Row>) -> Result<BTreeMap<UtcSecond, Row>> {
-    let mut found = BTreeMap::new();
-    for row in rows {
-        if found.insert(time(&row)?, row).is_some() {
-            return Err("a time comes twice".into());
-        }
-    }
-    Ok(found)
-}
-
 fn codes(row: &Row) -> WeatherCodes {
     WeatherCodes::of_synop(cell(row, "ix").parse().ok(), cell(row, "group7"))
-}
-
-/// Starts of the days, 06 of the local time.
-fn dates((first, last): (&str, &str)) -> Result<Vec<UtcSecond>> {
-    let (first, last): (UtcSecond, UtcSecond) = (first.parse()?, last.parse()?);
-    let count = (last.unix() - first.unix()) / DAY_S;
-    let all = (0..=count).map(|number| first.checked_add(number * DAY_S));
-    Ok(all.collect::<std::result::Result<_, _>>()?)
-}
-
-/// So many hours after the start, one after another.
-fn at(start: UtcSecond, hours: impl IntoIterator<Item = i64>) -> Result<Vec<UtcSecond>> {
-    let all = hours
-        .into_iter()
-        .map(|hour| start.checked_add(hour * HOUR_S));
-    Ok(all.collect::<std::result::Result<_, _>>()?)
 }
 
 fn counts(answers: &[Option<bool>]) -> String {
@@ -167,19 +118,6 @@ fn airport(directory: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Values of all leads and members of each run.
-fn runs(directory: &Path, name: &str) -> Result<BTreeMap<UtcSecond, Vec<Vec<f64>>>> {
-    let mut found = BTreeMap::new();
-    for line in fs::read_to_string(directory.join(name))?.lines() {
-        let (run, values) = line.split_once(',').ok_or("a line without values")?;
-        let values: std::result::Result<Vec<f64>, _> = values.split(',').map(str::parse).collect();
-        let values = values?;
-        let leads = values.chunks(usize::from(MEMBERS)).map(<[f64]>::to_vec);
-        found.insert(format!("{run}T00:00:00Z").parse()?, leads.collect());
-    }
-    Ok(found)
 }
 
 /// The outing of the ensemble so many days after its run, without gusts.
