@@ -234,10 +234,21 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(content.contains("synthetic-v1"));
     assert_eq!(content.matches("demo-nwp").count(), 97);
 
+    assert!(stand.log("edge").contains("there is no release yet"));
     stand.down();
     assert!(!stand.is_running());
+    let config = stand.dir.join("config");
+    let output = Command::new(Path::new(LAB).with_file_name("edge"))
+        .args(["import", "--lab"])
+        .args(["lab", "project", "edge"].map(|name| config.join(format!("{name}.yaml"))))
+        .arg(format!("{SPEC}/fixtures/complete"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
     stand.prepare();
     stand.up();
+    let release = "release 1 of 2026-01-01T00:00:00Z is active";
+    assert!(stand.log("edge").contains(release));
     // Longer than the period of the node, so it has looked at the clock again.
     thread::sleep(Duration::from_millis(1200));
     assert_eq!(stand.snapshots(), before);

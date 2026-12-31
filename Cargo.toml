@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 ala = { path = "crates/ala" }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 rustix = "1.1.7"
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["deserialize"] }
@@ -30,6 +31,13 @@ unsafe_code = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# Tests decode whole releases. Overflow checks and debug assertions stay on.
+[profile.dev.package.ala]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 # Offsets and lengths come from external data, silent wrapping is not acceptable.

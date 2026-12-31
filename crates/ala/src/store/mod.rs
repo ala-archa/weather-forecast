@@ -4,9 +4,12 @@ pub(crate) mod files;
 mod ledger;
 mod lock;
 mod owner;
+mod releases;
 mod snapshots;
 
+pub use self::files::read_bounded;
 pub use self::ledger::{Admission, Arrival, Ledger, LedgerError};
 pub use self::lock::{FileLock, LockError};
 pub use self::owner::{Owner, OwnerError};
+pub use self::releases::{Installed, ReleaseError, ReleaseReader, ReleaseStore, StoredRelease};
 pub use self::snapshots::{SnapshotStore, StoreError};

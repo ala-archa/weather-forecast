@@ -6,7 +6,7 @@ use std::path::Path;
 pub(crate) const TEMPORARY_PREFIX: &str = ".tmp-";
 
 /// Reads a file, failing instead of truncating when it exceeds the limit.
-pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(max_bytes.saturating_add(1))

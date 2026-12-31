@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ala::config::{ConfigError, EdgeSettings, Loaded, load_edge, load_edge_in_lab};
-use ala::node::Node;
+use ala::node::{Node, log};
+use ala::store::{Installed, ReleaseReader, ReleaseStore, read_bounded};
+use ala::wire::{Expected, MANIFEST_MAX_BYTES, Manifest, OBJECT_MAX_BYTES};
 
 const USAGE_ERROR: u8 = 2;
 
@@ -30,14 +32,21 @@ fn main() -> ExitCode {
             let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             run(config)
         }
-        [command, ..] if command == "run" => {
-            eprintln!("edge: only the test stand is supported yet, use run --lab");
+        [command, lab_flag, lab, project, node, release]
+            if command == "import" && lab_flag == "--lab" =>
+        {
+            let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
+            import(config, Path::new(release))
+        }
+        [command, ..] if command == "run" || command == "import" => {
+            eprintln!("edge: only the test stand is supported yet, use --lab");
             ExitCode::from(USAGE_ERROR)
         }
         _ => {
             eprintln!("Usage: edge --version");
             eprintln!("       edge check-config <project.yaml> <edge.yaml>");
             eprintln!("       edge run --lab <lab.yaml> <project.yaml> <edge.yaml>");
+            eprintln!("       edge import --lab <lab.yaml> <project.yaml> <edge.yaml> <release>");
             ExitCode::from(USAGE_ERROR)
         }
     }
@@ -52,7 +61,71 @@ fn run(config: Result<Loaded<EdgeSettings>, ConfigError>) -> ExitCode {
 
 /// Keeps its state directory and watches the clock, there are no listeners yet.
 fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
-    Node::start("edge", config)?.run(|_, _| Ok(()))
+    let node = Node::start("edge", config)?;
+    let _store = open_store(config)?;
+    // A damaged release must not stop the node, a new one may still come.
+    let active = ReleaseReader::new(&config.node.root).active();
+    match active.and_then(|release| release.map(|release| release.verify()).transpose()) {
+        Ok(Some(release)) => {
+            let release = release.manifest().release();
+            let (seq, anchor) = (release.seq, release.anchor);
+            log("edge", format_args!("release {seq} of {anchor} is active"));
+        }
+        Ok(None) => log("edge", "there is no release yet"),
+        Err(error) => log("edge", format_args!("active release is unusable: {error}")),
+    }
+    node.run(|_, _| Ok(()))
+}
+
+fn open_store(config: &Loaded<EdgeSettings>) -> Result<ReleaseStore, Box<dyn Error>> {
+    let expected = Expected {
+        mode: config.node.mode,
+        stream: config.node.stream.clone(),
+        grid: config.project.area.grid(),
+    };
+    let clock_error_s = config.project.clock.clock_error_s;
+    let keep = config.node.map.active_previous_count;
+    Ok(ReleaseStore::open(
+        &config.node.root,
+        expected,
+        clock_error_s,
+        keep,
+    )?)
+}
+
+fn import(config: Result<Loaded<EdgeSettings>, ConfigError>, release: &Path) -> ExitCode {
+    let result = config
+        .map_err(Into::into)
+        .and_then(|config| import_release(&config, release));
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("edge: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Installs a release from a directory, as long as none can be received.
+fn import_release(config: &Loaded<EdgeSettings>, release: &Path) -> Result<String, Box<dyn Error>> {
+    let path = release.join("manifest.json");
+    let body = read_bounded(&path, MANIFEST_MAX_BYTES as u64)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let manifest = Manifest::parse(body)?;
+    let seq = manifest.release().seq;
+    let mut node = Node::start("edge", config)?;
+    let mut store = open_store(config)?;
+    let installed = store.install(manifest, node.now()?, |entry| {
+        let path = release.join(format!("{}.zst", entry.id));
+        read_bounded(&path, u64::from(OBJECT_MAX_BYTES))
+    })?;
+    Ok(match installed {
+        Installed::New => format!("release {seq} is active"),
+        Installed::Unchanged => format!("release {seq} is already active"),
+    })
 }
 
 fn check_config(project: &Path, node: &Path) -> ExitCode {

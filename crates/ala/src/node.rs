@@ -74,6 +74,10 @@ impl Node {
         })
     }
 
+    pub fn now(&mut self) -> Result<UtcInstant, ClockError> {
+        self.clock.now()
+    }
+
     /// Calls the function while the time is trusted, until it fails. Long work has to
     /// ask the clock again.
     pub fn run(

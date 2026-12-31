@@ -35,6 +35,8 @@ make lab-test       # чтение всех фикстур без сети
 make lab-up         # оба узла в изолированной сети, состояние в var/lab
 make lab-status     # и lab-down: остановка с сохранением состояния
 cargo run -p lab -- advance config 3600  # сдвинуть время стенда на час
+# Поставить выпуск на остановленный стенд
+cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
 # Проверка конфигурации узла, для edge аналогично
 cargo run -p valley -- check-config config/project.yaml config/valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест

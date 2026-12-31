@@ -1,11 +1,13 @@
 //! Format of a release, shared by both nodes.
 
+mod consistency;
 mod fields;
 mod manifest;
 mod object;
 mod planes;
 mod verify;
 
+pub use self::consistency::InconsistentCell;
 pub use self::fields::{Allowed, FieldSpec, HourField, PlaneField, StaticField, TimeOfValue};
 pub use self::manifest::{
     AdmissionError, Draft, Expected, MANIFEST_MAX_BYTES, Manifest, ManifestError, SourceRun,

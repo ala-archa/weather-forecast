@@ -159,7 +159,7 @@ pub enum ObjectError {
     Window(u64),
     #[error("Zstd dictionaries are not used")]
     Dictionary,
-    #[error("Zstd frame is damaged or incomplete")]
+    #[error("Zstd frame is damaged or incomplete: {0}")]
     Frame(#[source] io::Error),
     #[error("frame has more than {0} bytes of data")]
     TooMuchData(usize),
