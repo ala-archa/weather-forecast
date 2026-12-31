@@ -237,6 +237,9 @@ fn t02_only_what_was_ready_at_the_cutoff_is_used() {
     close(temperature(&point(&next, 0)), 4.0);
     assert_eq!(next.origins.len(), 3);
     assert_ne!(next.origins[1].revisions, before.origins[0].revisions);
+    // A correction does not make the run a new one.
+    assert_eq!(next.origins[1].ready_at, at("06:00:00.001"));
+    assert_eq!(next.origins[1].appeared_at, at("06:00:00"));
 }
 
 /// A run loaded a day later is of no use for the journal, but it may be replayed with a

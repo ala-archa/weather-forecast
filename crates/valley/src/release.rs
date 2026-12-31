@@ -1,14 +1,16 @@
 //! A release out of the known fields: all cells of the grid, the checks and the manifest.
 
 mod cells;
+pub mod hourly;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
@@ -17,7 +19,7 @@ use ala::core::Thresholds;
 use ala::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::CELLS;
 use ala::ingest::{Arrivals, Choice, Models, RunOrigin, read_models};
-use ala::node::Node;
+use ala::node::{Node, log};
 use ala::store::{Catalog, SnapshotStore, read_bounded};
 use ala::wire::{
     Draft, Manifest, ObjectEntry, ObjectId, Packed, PlaneField, SourceRun, VerifiedRelease,
@@ -35,6 +37,8 @@ const MANIFEST: &str = "manifest.json";
 const MIN_GROUND: usize = 995;
 /// Share of the cells with a height that must have every required value.
 const MIN_KNOWN: usize = 990;
+/// Without a new run for so long the same inputs must not look like a fresh forecast.
+const MAX_SILENCE_H: i64 = 12;
 
 /// Why there is nothing to publish.
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -48,6 +52,10 @@ pub enum NotReady {
         known: usize,
         all: usize,
     },
+    #[error("no run of the models is known")]
+    NoRuns,
+    #[error("no new run of the models has come for {MAX_SILENCE_H} hours, the last one at {0}")]
+    Silence(UtcInstant),
 }
 
 /// Calculates a release by hand into a new directory, the server must be stopped.
@@ -85,7 +93,6 @@ fn make(
     let catalog = Catalog::open(root, mode)?;
     catalog.close(cutoff)?;
     let next = crate::open_outbox(config)?.state()?.high_water + 1;
-    let seq = Seq::try_from(next)?;
 
     let geodata = Geodata::open(geodata, &config.project)?;
     let heights = geodata.heights.values().iter();
@@ -95,48 +102,104 @@ fn make(
     )?;
     drop(geodata);
 
+    let last = || Ok((Seq::try_from(next)?, node.now()?));
+    let built = build(config, (&store, &catalog), &ground, cutoff, new_dir, last)?;
+    println!("{built}");
+    println!(
+        "{} threads, {} of memory at most",
+        config.node.threads,
+        peak_memory()
+    );
+    Ok(())
+}
+
+/// A calculated release and how long it took.
+struct Built {
+    manifest: Manifest,
+    read: Duration,
+    calculated: Duration,
+}
+
+impl fmt::Display for Built {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let release = self.manifest.release();
+        let objects = self.manifest.objects().iter();
+        let bytes: u64 = objects.map(|one| u64::from(one.bytes)).sum();
+        write!(
+            f,
+            "release {} from {}: {} hours, {} sources, {bytes} bytes, \
+             fields read in {:.1} s, calculated in {:.1} s",
+            release.seq,
+            release.anchor,
+            self.manifest.hours(),
+            release.sources.len(),
+            self.read.as_secs_f64(),
+            self.calculated.as_secs_f64()
+        )
+    }
+}
+
+/// Calculates a release of a closed cutoff into a new directory. After an error nothing is
+/// left there.
+///
+/// The number and the time are asked for at the end, when everything else is ready.
+fn build(
+    config: &Loaded<ValleySettings>,
+    inputs: (&SnapshotStore, &Catalog),
+    ground: &Ground,
+    cutoff: UtcHour,
+    new_dir: &Path,
+    last: impl FnOnce() -> Result<(Seq, UtcInstant), Box<dyn Error>>,
+) -> Result<Built, Box<dyn Error>> {
     fs::create_dir(new_dir).map_err(|error| format!("{}: {error}", new_dir.display()))?;
     let made = (|| {
         let started = Instant::now();
-        let models = models(config, (&store, &catalog), cutoff)?;
+        let models = models(config, inputs, cutoff)?;
         let read = started.elapsed();
         for reason in &models.refused {
-            eprintln!("refused: {reason}");
+            log("forecast", format_args!("refused: {reason}"));
         }
+        require_news(&models, cutoff)?;
         let started = Instant::now();
         let release = Release {
             config,
             models: &models,
-            ground: &ground,
+            ground,
         };
-        let manifest = release.write((cutoff, seq), new_dir, || Ok(node.now()?))?;
-        println!(
-            "fields read in {:.1} s, calculated in {:.1} s, {} threads, {} of memory at most",
-            read.as_secs_f64(),
-            started.elapsed().as_secs_f64(),
-            config.node.threads,
-            peak_memory()
-        );
-        Ok::<_, Box<dyn Error>>(manifest)
+        let manifest = release.write(cutoff, new_dir, last)?;
+        Ok(Built {
+            manifest,
+            read,
+            calculated: started.elapsed(),
+        })
     })();
-    let manifest = match made {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            // Without a manifest it is not a release, but it would block the next attempt.
-            let _ = fs::remove_dir_all(new_dir);
-            return Err(error);
+    if made.is_err() {
+        // Without a manifest it is not a release, but it would block the next attempt.
+        let _ = fs::remove_dir_all(new_dir);
+    }
+    made
+}
+
+/// The latest run of at least one source must have appeared not long ago. Older runs that
+/// come late are not news.
+fn require_news(models: &Models, cutoff: UtcHour) -> Result<(), Box<dyn Error>> {
+    let mut latest = HashMap::new();
+    for one in models.origins.iter().chain(&models.ensemble_origins) {
+        let run = latest
+            .entry(&one.series.source)
+            .or_insert((one.start, one.appeared_at));
+        if one.start > run.0 {
+            *run = (one.start, one.appeared_at);
+        } else if one.start == run.0 {
+            // The same run may have come in two ways.
+            run.1 = run.1.min(one.appeared_at);
         }
-    };
-    let bytes: u64 = manifest
-        .objects()
-        .iter()
-        .map(|one| u64::from(one.bytes))
-        .sum();
-    println!(
-        "release {seq} from {cutoff}: {} hours, {} sources, {bytes} bytes",
-        manifest.hours(),
-        manifest.release().sources.len()
-    );
+    }
+    let last = latest.into_values().map(|(_, appeared_at)| appeared_at);
+    let last = last.max().ok_or(NotReady::NoRuns)?;
+    if last < cutoff.checked_add(-MAX_SILENCE_H)?.start().into() {
+        return Err(NotReady::Silence(last).into());
+    }
     Ok(())
 }
 
@@ -186,9 +249,9 @@ impl Release<'_> {
     /// Writes the objects into an empty directory and the manifest after them.
     fn write(
         &self,
-        (cutoff, seq): (UtcHour, Seq),
+        cutoff: UtcHour,
         dir: &Path,
-        now: impl FnOnce() -> Result<UtcInstant, Box<dyn Error>>,
+        last: impl FnOnce() -> Result<(Seq, UtcInstant), Box<dyn Error>>,
     ) -> Result<Manifest, Box<dyn Error>> {
         let (project, node) = (&self.config.project, &self.config.node);
         let known = self.ground.known();
@@ -215,16 +278,20 @@ impl Release<'_> {
         for (hour, one) in done.iter().enumerate() {
             if let Some(first) = &one.lost.first {
                 let count = one.lost.count;
-                eprintln!("hour {hour}: {count} values do not fit, the first one: {first}");
+                log(
+                    "forecast",
+                    format_args!("hour {hour}: {count} values do not fit, the first one: {first}"),
+                );
             }
         }
 
+        let (seq, generated) = last()?;
         let release = Draft {
             mode: node.mode,
             stream: node.stream.clone(),
             seq,
             anchor: cutoff,
-            generated: now()?,
+            generated,
             grid,
             algorithm: project.forecast.algorithm.id().to_owned(),
             terrain: version(project.area.terrain, &self.ground.planes),

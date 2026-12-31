@@ -1,6 +1,7 @@
 //! Isolated test stand that runs the real nodes without access to any network.
 
 mod demo;
+mod demo_models;
 mod fetch;
 mod prepare;
 mod probe;
@@ -10,7 +11,7 @@ mod station;
 mod supervise;
 mod tools;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
@@ -26,6 +27,7 @@ Usage: lab prepare <config-dir> <spec-dir>
        lab status <config-dir>
        lab advance <config-dir> <seconds>
        lab link <config-dir> <up|down>
+       lab valley <config-dir> <on|off>
        lab down <config-dir>";
 
 fn main() -> ExitCode {
@@ -53,13 +55,9 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         ("advance", [config, seconds]) => {
             stand::advance(Path::new(config), seconds.to_str()?.parse().ok()?)
         }
-        ("link", [config, state]) => {
-            let is_up = match state.to_str()? {
-                "up" => true,
-                "down" => false,
-                _ => return None,
-            };
-            stand::link(Path::new(config), is_up)
+        ("link", [config, state]) => stand::link(Path::new(config), choice(state, ["down", "up"])?),
+        ("valley", [config, state]) => {
+            stand::valley(Path::new(config), choice(state, ["off", "on"])?)
         }
         ("down", [config]) => stand::down(Path::new(config)),
         // Internal commands, started inside of the isolated namespaces.
@@ -82,4 +80,9 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         }
         _ => return None,
     })
+}
+
+/// Which of two words it is, the second one means yes.
+fn choice(word: &OsStr, words: [&str; 2]) -> Option<bool> {
+    Some(words.iter().position(|one| word == *one)? == 1)
 }

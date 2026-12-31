@@ -84,6 +84,14 @@ impl SharedClock {
         Ok((reading, is_trusted))
     }
 
+    /// The time, absent while the clock cannot be trusted.
+    pub fn trusted(&self) -> Option<UtcInstant> {
+        match self.moment() {
+            Ok(Moment::Trusted(now)) => Some(now),
+            Ok(Moment::Untrusted(_)) | Err(_) => None,
+        }
+    }
+
     pub fn moment(&self) -> Result<Moment, ClockError> {
         let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         clock

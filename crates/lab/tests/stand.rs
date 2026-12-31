@@ -58,6 +58,7 @@ impl Stand {
         for name in ["project", "valley", "edge", "lab"] {
             let text = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
             let text = text.replace("root: ../var/lab", "root: ../state");
+            let text = text.replace("../doc/", &format!("{REPOSITORY}/doc/"));
             fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
         }
         let stand = Self {
@@ -70,6 +71,48 @@ impl Stand {
     fn prepare(&self) {
         let output = self.lab("prepare", &[SPEC]);
         assert!(output.status.success(), "{}", text(&output));
+        // The server calculates no releases of its own unless a test asks for them.
+        fs::remove_dir_all(self.state("models")).unwrap();
+    }
+
+    /// With the runs of a model, so that the server calculates releases, and a fast link.
+    fn with_models(test: &str) -> Self {
+        let stand = with_breaking_link(test);
+        stand.configure(
+            "lab",
+            &[("fail_after_blocks: 7", "fail_after_blocks: 1000000")],
+        );
+        let output = stand.lab("prepare", &[SPEC]);
+        assert!(output.status.success(), "{}", text(&output));
+        stand
+    }
+
+    fn advance(&self, hours: u32) {
+        let output = self.lab("advance", &[&(hours * 3600).to_string()]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+
+    fn valley(&self, state: &str) {
+        let output = self.lab("valley", &[state]);
+        assert!(output.status.success(), "{}", text(&output));
+        wait_until("the valley server is switched", || {
+            self.processes("valley", "run").is_empty() == (state == "off")
+        });
+    }
+
+    /// Waits for a line of the valley server.
+    fn wait_for(&self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !self.log("valley").contains(line) {
+            assert!(Instant::now() < deadline, "{line}: {}", self.log("valley"));
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Manifest of a release as the valley server has it.
+    fn issued(&self, seq: u64) -> serde_json::Value {
+        let path = format!("valley/outbox/releases/{seq}/manifest.json");
+        serde_json::from_slice(&fs::read(self.state(&path)).unwrap()).unwrap()
     }
 
     fn lab(&self, command: &str, args: &[&str]) -> Output {
@@ -1879,4 +1922,132 @@ fn observations_reach_the_valley_once() {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].sample, *sample);
     }
+}
+
+const FIRST_RUN: &str = "ifs025 of 2025-12-31T18:00:00Z: ";
+
+/// The whole way of a forecast: the runs of a model, the calculation, the delivery and the
+/// map, that goes on without the valley server and without the link.
+#[test]
+fn calculated_release_reaches_the_map_and_stays_there_without_the_valley() {
+    let stand = Stand::with_models("whole-way");
+    stand.up();
+    stand.wait_for(FIRST_RUN);
+    // The run has come after the first hour was closed.
+    stand.wait_for("no release from 2026-01-01T00:00:00Z: no run of the models is known");
+    assert_eq!(stand.status(), ("empty".to_owned(), None, 0, 0));
+
+    stand.advance(1);
+    wait_for_active(&stand, 1);
+    let log = stand.log("valley");
+    assert!(log.contains("release 1 from 2026-01-01T01:00:00Z: 84 hours, 1 sources"));
+    let manifest = stand.issued(1);
+    assert_eq!(manifest["kind"], "synthetic");
+    assert_eq!(manifest["algorithm"], "synthetic-v1");
+    assert_eq!(manifest["sources"][0]["id"], "ifs025");
+    assert_eq!(manifest["sources"][0]["init"], "2025-12-31T18:00:00Z");
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 0, 72));
+    let point = "/map/v1/releases/1/point?col=25&row=17&first=0&count=72";
+    let series = stand.fetch(point)["series"].clone();
+    let first = &series[0];
+    assert_eq!(first["start"], "2026-01-01T01:00:00Z");
+    assert_eq!(first["flags"].as_u64().unwrap() & 64, 64);
+    let terrain = manifest["terrain"].as_str().unwrap();
+    assert!(terrain.starts_with("cop30-demo-rgi7-"), "{terrain}");
+    for hour in series.as_array().unwrap() {
+        for field in ["t2", "gust", "precip", "wind_speed", "rh2"] {
+            assert!(hour[field].is_number(), "{field}: {hour}");
+        }
+    }
+    // The server has not waited for the calculation.
+    let place = |line: &str| log.find(line).unwrap();
+    assert!(
+        place("forecast of the hut for 2026-01-01T01:00:00Z") < place("release 1 from"),
+        "{log}"
+    );
+
+    // The hour has its release already, and the next one gets the next number.
+    stand.valley("off");
+    stand.valley("on");
+    stand.wait_for("the release from 2026-01-01T01:00:00Z is already there");
+    stand.link("down");
+    stand.advance(1);
+    stand.wait_for("release 2 from 2026-01-01T02:00:00Z");
+    // An hour of the shown release has passed.
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 1, 72));
+    stand.link("up");
+    wait_for_active(&stand, 2);
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(2), 0, 72));
+
+    // Nothing of the valley is left, and the age of the release is still true.
+    stand.valley("off");
+    let shown = stand.answer("/map/v1/releases/2/layers/20/t2");
+    stand.advance(7);
+    assert_eq!(stand.status(), ("stale".to_owned(), Some(2), 7, 72));
+    assert_eq!(stand.answer("/map/v1/releases/2/layers/20/t2"), shown);
+    stand.valley("on");
+    wait_for_active(&stand, 3);
+    // Those hours will never have a release.
+    assert_eq!(stand.issued(3)["anchor"], "2026-01-01T09:00:00Z");
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(3), 0, 72));
+    let (missed, released, _) = told_events(&stand);
+    assert_eq!((missed, released), (6, vec![1, 2, 3]));
+    let log = EventLog::open(&stand.state("valley")).unwrap();
+    let end = "9999-01-01T00:00:00Z".parse().unwrap();
+    let events = log.known_at(end, i64::MAX).unwrap().into_iter();
+    let cutoffs = events.filter_map(|one| match one.event {
+        Event::Released { cutoff, .. } => Some(cutoff.unwrap().to_string()),
+        _ => None,
+    });
+    let wanted = ["01", "02", "09"].map(|hour| format!("2026-01-01T{hour}:00:00Z"));
+    assert_eq!(cutoffs.collect::<Vec<_>>(), wanted);
+}
+
+/// A stop in the middle of the calculation, a lost database and models that have fallen
+/// silent.
+#[test]
+fn only_whole_releases_with_new_numbers_and_fresh_inputs_are_issued() {
+    let stand = Stand::with_models("numbers");
+    // Only the first run ever comes.
+    let index = stand.state("models/index.json");
+    let mut runs: serde_json::Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    let items = runs["items"].as_array_mut().unwrap();
+    items.retain(|item| item["key"] == "2025-12-31T18:00:00Z");
+    assert_eq!(items.len(), 1);
+    fs::write(&index, runs.to_string()).unwrap();
+    stand.up();
+    stand.wait_for(FIRST_RUN);
+    stand.advance(1);
+    let unfinished = stand.state("valley/calculation");
+    wait_until("the calculation goes on", || {
+        unfinished.join("h000.zst").exists()
+    });
+    stand.valley("off");
+    assert!(unfinished.exists());
+    assert!(!stand.log("valley").contains("release 1 from"));
+    assert!(!stand.state("valley/outbox/releases/1").exists());
+    stand.valley("on");
+    wait_for_active(&stand, 1);
+    assert_eq!(stand.issued(1)["anchor"], "2026-01-01T01:00:00Z");
+    assert!(!unfinished.exists());
+    stand.advance(1);
+    wait_for_active(&stand, 2);
+
+    // The hut remembers the numbers when the valley has lost them.
+    stand.valley("off");
+    fs::remove_dir_all(stand.state("valley/outbox")).unwrap();
+    stand.valley("on");
+    stand.advance(1);
+    wait_for_active(&stand, 3);
+
+    // The run has come two minutes after midnight.
+    stand.advance(9);
+    wait_for_active(&stand, 4);
+    assert_eq!(stand.issued(4)["anchor"], "2026-01-01T12:00:00Z");
+    stand.advance(1);
+    stand.wait_for(
+        "no release from 2026-01-01T13:00:00Z: no new run of the models has come for 12 hours",
+    );
+    assert_eq!(stand.status(), ("fresh".to_owned(), Some(4), 1, 72));
+    assert_eq!(numbers(&stand), [4, 0, 4]);
 }

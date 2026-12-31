@@ -8,6 +8,7 @@ use ala::store::{FileLock, free_bytes};
 use lab::{Outcome, fixtures};
 
 use crate::demo;
+use crate::demo_models;
 use crate::stand::Stand;
 use crate::tools;
 
@@ -64,6 +65,11 @@ pub fn prepare(config: &Path, spec: &Path) -> Outcome<()> {
         demo::write_run(fresh, run)
     })?;
     println!("synthetic model run {run} created");
+    let runs = replace_dir(&stand.lab.models_dir(), |fresh| {
+        fs::create_dir(fresh)?;
+        demo_models::write_runs(fresh, now, CERTIFICATES_LIFE_S)
+    })?;
+    println!("{runs} synthetic runs for the forecast created");
     println!("stand time {}", clock.read()?.utc.second());
     println!("prepared in {}", root.canonicalize()?.display());
     Ok(())

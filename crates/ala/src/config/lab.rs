@@ -61,6 +61,11 @@ impl LabSettings {
         self.root.join("inputs")
     }
 
+    /// Synthetic runs of a model for the forecast.
+    pub fn models_dir(&self) -> PathBuf {
+        self.root.join("models")
+    }
+
     /// Real samples that check decoders and never reach a forecast.
     pub fn fixtures_dir(&self) -> PathBuf {
         self.root.join("fixtures")

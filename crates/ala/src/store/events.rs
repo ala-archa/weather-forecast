@@ -58,6 +58,9 @@ pub enum Event {
         stream: StreamId,
         seq: Seq,
         manifest: Sha256Digest,
+        /// Absent in the events of the versions that did not write it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cutoff: Option<UtcHour>,
     },
     /// The node says that this release is active. Whether anybody has seen it is not known.
     Confirmed {
@@ -272,6 +275,7 @@ mod tests {
             stream: "test".parse().unwrap(),
             seq: seq(number),
             manifest: Sha256Digest::of(contents),
+            cutoff: Some(cutoff()),
         }
     }
 
@@ -349,6 +353,18 @@ mod tests {
         assert_eq!(events.len(), 5);
         assert_eq!(events[0].registered_at, at("12:35:00"));
         assert_eq!(events[3].event, released(7, b"one"));
+    }
+
+    #[test]
+    fn release_of_a_former_version_has_no_cutoff() {
+        let contents = |event: &Event| serde_json::to_string(event).unwrap();
+        let new = contents(&released(7, b"map"));
+        let cutoff = r#","cutoff":"2026-12-31T12:00:00Z""#;
+        assert!(new.contains(cutoff), "{new}");
+        let old = new.replace(cutoff, "");
+        let event: Event = serde_json::from_str(&old).unwrap();
+        assert!(matches!(event, Event::Released { cutoff: None, .. }));
+        assert_eq!(contents(&event), old);
     }
 
     #[test]

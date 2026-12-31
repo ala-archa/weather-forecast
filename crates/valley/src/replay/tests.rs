@@ -505,6 +505,8 @@ fn answers_of_the_hut_are_told_as_they_were_known() {
         stream: stream.clone(),
         seq: seq(number),
         manifest: Sha256Digest::of(b"manifest"),
+        // The last one was written by a former version.
+        cutoff: (number < 4).then(|| hour(i64::try_from(number).unwrap() + 4)),
     };
     let confirmed = |number| Event::Confirmed {
         stream: stream.clone(),
@@ -538,10 +540,15 @@ fn answers_of_the_hut_are_told_as_they_were_known() {
         events.register(&[(event, time)], time).unwrap();
     }
     let report = valley.replay("operational", [6, 8, 9], "report");
-    let rows = report.rows("deliveries.csv", &[], &["seq", "state"]);
+    let rows = report.rows("deliveries.csv", &[], &["seq", "cutoff", "state"]);
+    let (six, seven) = (hour(6).to_string(), hour(7).to_string());
     assert_eq!(
         rows,
-        [["2", "confirmed"], ["3", "refused"], ["4", "unconfirmed"]]
+        [
+            ["2", six.as_str(), "confirmed"],
+            ["3", seven.as_str(), "refused"],
+            ["4", "", "unconfirmed"]
+        ]
     );
     let servers = report.rows("forecasts.csv", &[], &["server"]).concat();
     assert_eq!(servers, ["closed", "", ""]);

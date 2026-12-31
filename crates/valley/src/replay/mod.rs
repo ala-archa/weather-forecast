@@ -154,9 +154,11 @@ enum Work {
     Missed,
 }
 
-/// A release and what the hut has answered. The journal does not tell its cutoff.
+/// A release and what the hut has answered.
 #[derive(Debug, Default)]
 struct Delivery {
+    /// Absent in the journals of the versions that did not write it.
+    cutoff: Option<UtcHour>,
     released_at: Option<UtcInstant>,
     /// The first of the nodes.
     confirmed_at: Option<UtcInstant>,
@@ -394,8 +396,15 @@ fn journal(config: &Loaded<ValleySettings>, span: Span) -> Result<Journal, Box<d
             Event::Missed { cutoff } => {
                 found.works.insert(cutoff, Work::Missed);
             }
-            Event::Released { stream, seq, .. } if is_asked => {
-                found.delivery(&stream, seq).released_at = at;
+            Event::Released {
+                stream,
+                seq,
+                cutoff,
+                ..
+            } if is_asked => {
+                let one = found.delivery(&stream, seq);
+                one.released_at = at;
+                one.cutoff = cutoff;
             }
             Event::Confirmed { stream, seq, .. } if is_asked => {
                 let one = found.delivery(&stream, seq);

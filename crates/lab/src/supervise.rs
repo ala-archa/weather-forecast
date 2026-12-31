@@ -22,10 +22,13 @@ const POLL: Duration = Duration::from_millis(100);
 /// Any identifier except root works, files still belong to the developer.
 const NODE_USER: &str = "1000";
 
+/// The server that may be switched off while the rest of the stand goes on.
+const VALLEY: &str = "valley";
+
 /// Processes of the stand: the name of the log, the place, the program and its command.
 const PROCESSES: [(&str, &str, &str, &str); 5] = [
     ("relay", "valley", "lab", "relay"),
-    ("valley", "valley", "valley", "run"),
+    (VALLEY, "valley", "valley", "run"),
     ("station", "edge", "lab", "station"),
     ("edge", "edge", "edge", "run"),
     ("map", "edge", "edge", "map"),
@@ -78,18 +81,16 @@ pub fn supervise(config: &Path) -> Outcome<()> {
             .map_err(|error| format!("{} is not isolated: {error}", place.name))?;
     }
 
+    let start = |name: &str| start_process(&stand, &places, &lab, name);
     let mut nodes = Vec::new();
-    for (name, node, program, command) in PROCESSES {
-        for place in places.iter().filter(|place| place.name == node) {
-            let mut child = start_node(&stand, place, &lab.with_file_name(program), name, command)?;
-            wait_ready(&mut child, NODE_TIMEOUT)
-                .map_err(|error| format!("{name} did not start, {error}, see its log"))?;
-            nodes.push((name, child));
+    for (name, ..) in PROCESSES {
+        if name != VALLEY || !stand.valley_off_file().try_exists()? {
+            nodes.push((name, start(name)?));
         }
     }
     log("stand", "both nodes are running");
     writeln!(io::stdout(), "{READY}")?;
-    let result = watch(&stand, &mut nodes);
+    let result = watch(&stand, &mut nodes, || start(VALLEY));
     // The same as a power loss for the nodes, their state has to survive it.
     for (_, child) in &mut nodes {
         child.kill()?;
@@ -100,11 +101,30 @@ pub fn supervise(config: &Path) -> Outcome<()> {
     result
 }
 
-fn watch(stand: &Stand, nodes: &mut [(&'static str, Child)]) -> Outcome<()> {
-    let stop = stand.stop_file();
+fn watch(
+    stand: &Stand,
+    nodes: &mut Vec<(&'static str, Child)>,
+    start_valley: impl Fn() -> Outcome<Child>,
+) -> Outcome<()> {
+    let (stop, off) = (stand.stop_file(), stand.valley_off_file());
     loop {
         if stop.try_exists()? {
             return Ok(());
+        }
+        let valley = nodes.iter().position(|(name, _)| *name == VALLEY);
+        match (valley, off.try_exists()?) {
+            // The same as a power loss.
+            (Some(valley), true) => {
+                let (_, mut child) = nodes.remove(valley);
+                child.kill()?;
+                child.wait()?;
+                log("stand", "the valley server is off");
+            }
+            (None, false) => {
+                nodes.push((VALLEY, start_valley()?));
+                log("stand", "the valley server is on");
+            }
+            _ => {}
         }
         for (name, child) in &mut *nodes {
             if let Some(status) = child.try_wait()? {
@@ -196,6 +216,18 @@ fn inside(place: &Place, program: &Path) -> Outcome<Command> {
         .arg("--")
         .arg(program);
     Ok(command)
+}
+
+/// Starts one of the processes of the stand and waits until it is ready.
+fn start_process(stand: &Stand, places: &[Place], lab: &Path, wanted: &str) -> Outcome<Child> {
+    let process = PROCESSES.iter().find(|(name, ..)| *name == wanted);
+    let &(name, node, program, command) = process.ok_or("the process is not known")?;
+    let place = places.iter().find(|place| place.name == node);
+    let place = place.ok_or("the place is not known")?;
+    let mut child = start_node(stand, place, &lab.with_file_name(program), name, command)?;
+    wait_ready(&mut child, NODE_TIMEOUT)
+        .map_err(|error| format!("{name} did not start, {error}, see its log"))?;
+    Ok(child)
 }
 
 fn start_node(

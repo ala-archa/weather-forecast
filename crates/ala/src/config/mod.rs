@@ -98,6 +98,10 @@ pub struct LabRun {
     pub digest: Sha256Digest,
     pub clock_file: PathBuf,
     pub inputs_dir: PathBuf,
+    pub models_dir: PathBuf,
+    /// Heights in metres and percents of ice in the cells of the product.
+    pub terrain: PathBuf,
+    pub ice: PathBuf,
 }
 
 /// What the settings of both nodes have in common.
@@ -208,6 +212,9 @@ fn overlay<T>(
                 digest: file.digest,
                 clock_file: lab.clock_file(),
                 inputs_dir: lab.inputs_dir(),
+                models_dir: lab.models_dir(),
+                terrain: lab.terrain,
+                ice: lab.ice,
             });
             Ok(loaded)
         }

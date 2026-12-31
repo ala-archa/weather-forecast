@@ -3,6 +3,7 @@
 mod candidates;
 mod courier;
 mod demo_inputs;
+mod demo_models;
 mod diary;
 mod download;
 mod fetch;
@@ -23,6 +24,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use ala::config::{
     ConfigError, EvalMode, Loaded, ValleySettings, load_temp_eval, load_valley, load_valley_in_lab,
@@ -39,6 +42,7 @@ use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
 use crate::diary::Diary;
+use crate::release::hourly;
 
 const USAGE_ERROR: u8 = 2;
 /// Releases that wait for the delivery, below the state directory.
@@ -242,12 +246,7 @@ fn import(config: Result<Loaded<ValleySettings>, ConfigError>, release: &Path) -
         // A repeated import writes down what an interrupted one could not.
         let ready = ReleaseReader::new(config.node.root.join(OUTBOX));
         if let Ok(Some(active)) = ready.active() {
-            let event = Event::Released {
-                stream: config.node.stream.clone(),
-                seq: active.manifest().release().seq,
-                manifest: active.manifest().sha256(),
-            };
-            Diary::open(&config.node.root).note(event, now);
+            Diary::open(&config.node.root).note_release(active.manifest(), now);
         }
         Ok::<_, Box<dyn Error>>(imported)
     });
@@ -331,17 +330,23 @@ fn serve(
         Some(Event::Closed { cutoff, snapshot }) => Some((*cutoff, *snapshot)),
         _ => None,
     };
+    let high_water = Arc::new(AtomicU64::new(0));
+    let mut releases = Some(hourly::start(config, outbox, Arc::clone(&high_water))?);
     courier::start(
         config,
         config.node.root.join(OUTBOX),
         open_archive()?,
         Diary::open(&config.node.root),
+        high_water,
     )?;
     let mut candidates = temperature.and_then(|experiment| {
         let started = candidates::start(config, experiment);
         let report = |error| log("valley", format_args!("no candidates: {error}"));
         started.map_err(report).ok()
     });
+    if let Some(lab) = &config.lab {
+        demo_models::start(config, &lab.models_dir)?;
+    }
     let mut inputs = config
         .lab
         .as_ref()
@@ -378,6 +383,12 @@ fn serve(
             inputs.receive(clock, &store, &mut ledger)?;
         }
         if let Some((cutoff, snapshot)) = due.take() {
+            if let Some(queue) = &releases
+                && queue.send(cutoff).is_err()
+            {
+                log("valley", "the calculation of the releases has stopped");
+                releases = None;
+            }
             let models = (&store, &catalog);
             match hut::freeze(config, models, (cutoff, snapshot), || clock.now().ok()) {
                 Ok(Some(hours)) => log(

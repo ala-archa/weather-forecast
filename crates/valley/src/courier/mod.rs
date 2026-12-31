@@ -9,6 +9,7 @@ use std::error::Error;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -66,12 +67,14 @@ enum CourierError {
     Answer(Seq),
 }
 
-/// Starts the delivery on its own thread.
+/// Starts the delivery on its own thread. The largest number that the node has told to have
+/// accepted is written to `high_water`.
 pub fn start(
     config: &Loaded<ValleySettings>,
     outbox: PathBuf,
     archive: Archive,
     diary: Diary,
+    high_water: Arc<AtomicU64>,
 ) -> Result<(), Box<dyn Error>> {
     let clock = SharedClock::open(config)?;
     let link = &config.node.link;
@@ -80,6 +83,7 @@ pub fn start(
         outbox: ReleaseReader::new(outbox),
         archive,
         diary,
+        high_water,
         noted: None,
         clock,
         stream: config.node.stream.clone(),
@@ -104,6 +108,7 @@ struct Courier {
     outbox: ReleaseReader,
     archive: Archive,
     diary: Diary,
+    high_water: Arc<AtomicU64>,
     /// The last release whose delivery is written down.
     noted: Option<Seq>,
     clock: Arc<SharedClock>,
@@ -217,10 +222,7 @@ impl Courier {
     /// there may be more of them.
     async fn collect(&mut self) -> Result<bool, CourierError> {
         let mut session = self.client.connect().await?;
-        let status = session.status().await?;
-        if status.stream != self.stream {
-            return Err(CourierError::Stream(status.stream));
-        }
+        self.status(&mut session).await?;
         for _ in 0..PAGES_AT_ONCE {
             let cursor = self.archive.cursor()?;
             let page = match session.observations(cursor.as_ref()).await {
@@ -231,7 +233,7 @@ impl Courier {
                 page => page?,
             };
             let clock = Arc::clone(&self.clock);
-            let now = || trusted_time(&clock);
+            let now = || clock.trusted();
             let received_at = now().ok_or(ArchiveError::Clock)?;
             let accepted = self.archive.accept(&page, received_at, now)?;
             report(&accepted, &page.epoch);
@@ -241,6 +243,16 @@ impl Courier {
             }
         }
         Ok(true)
+    }
+
+    async fn status(&self, session: &mut Session) -> Result<SyncStatus, CourierError> {
+        let status = session.status().await?;
+        if status.stream != self.stream {
+            return Err(CourierError::Stream(status.stream));
+        }
+        self.high_water
+            .fetch_max(status.high_water, Ordering::Relaxed);
+        Ok(status)
     }
 
     /// Lets the node remove what is kept here.
@@ -264,10 +276,7 @@ impl Courier {
     async fn deliver(&mut self) -> Result<(), CourierError> {
         let mut session = self.client.connect().await?;
         loop {
-            let status = session.status().await?;
-            if status.stream != self.stream {
-                return Err(CourierError::Stream(status.stream));
-            }
+            let status = self.status(&mut session).await?;
             let Some(last) = self.outbox.active()? else {
                 return Ok(());
             };
@@ -317,7 +326,7 @@ impl Courier {
             seq,
             recipient: self.client.host().to_owned(),
         };
-        if let Some(now) = trusted_time(&self.clock)
+        if let Some(now) = self.clock.trusted()
             && self.diary.note(event, now)
         {
             self.noted = Some(seq);
@@ -411,7 +420,7 @@ impl Courier {
                 let seq = manifest.release().seq;
                 log("courier", format_args!("release {seq} is refused: {error}"));
                 self.refused = Some((manifest.sha256(), Instant::now() + REFUSAL_PERIOD));
-                if let Some(now) = trusted_time(&self.clock) {
+                if let Some(now) = self.clock.trusted() {
                     let event = Event::Refused {
                         stream: self.stream.clone(),
                         seq,
@@ -428,13 +437,6 @@ impl Courier {
 
     fn is_worth_finishing(&self, manifest: &Manifest, left: usize) -> bool {
         matches!(self.clock.moment(), Ok(Moment::Trusted(now)) if is_worth(manifest, left, now))
-    }
-}
-
-fn trusted_time(clock: &SharedClock) -> Option<UtcInstant> {
-    match clock.moment() {
-        Ok(Moment::Trusted(now)) => Some(now),
-        Ok(Moment::Untrusted(_)) | Err(_) => None,
     }
 }
 

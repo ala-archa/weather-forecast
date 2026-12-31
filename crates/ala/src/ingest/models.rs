@@ -319,6 +319,8 @@ pub struct RunOrigin {
     /// are not used. The catalog gives the same ones again for the same cutoff.
     pub revisions: Sha256Digest,
     pub fields: usize,
+    /// When the first of them became available. Corrections of some of them do not change it.
+    pub appeared_at: UtcInstant,
     /// When the last of them became available.
     pub ready_at: UtcInstant,
     /// Fields that could not be read, they count as absent.
@@ -526,6 +528,7 @@ pub(super) fn origin(
         geometry: Arc::clone(geometry),
         revisions: digest(fields),
         fields: fields.len(),
+        appeared_at: ready.clone().fold(first.ready_at, Ord::min),
         ready_at: ready.fold(first.ready_at, Ord::max),
         unreadable: 0,
     })

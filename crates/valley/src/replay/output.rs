@@ -170,7 +170,7 @@ fn forecasts(found: &Findings) -> String {
 /// What happened to the releases of the map. An answer means that a release is active in
 /// the hut, whether anybody has looked at it is not known.
 fn deliveries(found: &Findings) -> String {
-    let mut text = "stream,seq,released_at,confirmed_at,refused_at,state\n".to_owned();
+    let mut text = "stream,seq,cutoff,released_at,confirmed_at,refused_at,state\n".to_owned();
     for ((stream, seq), one) in &found.journal.deliveries {
         let state = match (one.confirmed_at, one.refused_at) {
             (Some(_), _) => "confirmed",
@@ -179,7 +179,8 @@ fn deliveries(found: &Findings) -> String {
         };
         let _ = writeln!(
             text,
-            "{stream},{seq},{},{},{},{state}",
+            "{stream},{seq},{},{},{},{},{state}",
+            cell(one.cutoff),
             cell(one.released_at),
             cell(one.confirmed_at),
             cell(one.refused_at),

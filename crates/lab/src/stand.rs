@@ -54,6 +54,11 @@ impl Stand {
         self.lab.root.join("stop")
     }
 
+    /// Its presence keeps the valley server off.
+    pub fn valley_off_file(&self) -> PathBuf {
+        self.lab.root.join("valley.off")
+    }
+
     pub fn log_file(&self, name: &str) -> Outcome<File> {
         let path = self.lab.logs_dir().join(format!("{name}.log"));
         OpenOptions::new()
@@ -167,13 +172,28 @@ pub fn advance(config: &Path, seconds: u32) -> Outcome<()> {
 pub fn link(config: &Path, is_up: bool) -> Outcome<()> {
     let stand = Stand::open(config)?;
     stand.ensure_prepared()?;
-    let file = stand.lab.link_down_file();
-    if !is_up {
+    mark(&stand.lab.link_down_file(), !is_up)?;
+    println!("the link is {}", if is_up { "up" } else { "down" });
+    Ok(())
+}
+
+/// Switches the valley server off and on, the hut goes on working without it.
+pub fn valley(config: &Path, is_on: bool) -> Outcome<()> {
+    let stand = Stand::open(config)?;
+    stand.ensure_prepared()?;
+    mark(&stand.valley_off_file(), !is_on)?;
+    let state = if is_on { "on" } else { "off" };
+    println!("the valley server goes {state}");
+    Ok(())
+}
+
+/// Creates an empty file or removes it.
+fn mark(file: &Path, is_there: bool) -> Outcome<()> {
+    if is_there {
         fs::write(file, b"")?;
     } else if file.exists() {
         fs::remove_file(file)?;
     }
-    println!("the link is {}", if is_up { "up" } else { "down" });
     Ok(())
 }
 
