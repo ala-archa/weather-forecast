@@ -3,6 +3,7 @@
 //! Heights are in metres above sea level, temperatures in °C, vapour pressure
 //! in hPa. What is not known is `None`, it is never replaced by a number.
 
+mod alarms;
 mod blend;
 mod chances;
 mod change;
@@ -39,6 +40,7 @@ mod wind;
 mod window;
 mod withheld;
 
+pub use self::alarms::{AlarmDay, Alarms, Counts, Detection};
 pub use self::blend::{Absent, Blend, Voice};
 pub use self::chances::{Chances, Votes};
 pub(crate) use self::chances::{is_cold, is_wind};

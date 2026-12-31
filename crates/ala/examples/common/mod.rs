@@ -8,8 +8,8 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use ala::core::MEMBERS;
-use ala::domain::UtcSecond;
+use ala::core::{MEMBERS, Outing, Window};
+use ala::domain::{UtcHour, UtcSecond};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub type Row = BTreeMap<String, String>;
@@ -75,4 +75,45 @@ pub fn runs(directory: &Path, name: &str) -> Result<BTreeMap<UtcSecond, Vec<Vec<
         found.insert(format!("{run}T00:00:00Z").parse()?, leads.collect());
     }
     Ok(found)
+}
+
+/// Temperature, gusts and water of all runs.
+pub struct Models {
+    fields: [BTreeMap<UtcSecond, Vec<Vec<f64>>>; 3],
+}
+
+impl Models {
+    pub fn read(directory: &Path) -> Result<Self> {
+        let read = |name| runs(directory, name);
+        Ok(Self {
+            fields: [read("T.csv")?, read("W.csv")?, read("P.csv")?],
+        })
+    }
+
+    /// The outing so many days after its run. It begins at 06 of the local time.
+    pub fn outing(&self, start: UtcSecond, lead: u32, hours: u32) -> Result<Outing> {
+        let run = start.checked_add(-i64::from(lead) * 24 * HOUR_S)?;
+        let cutoff = UtcHour::try_from(run.checked_add(12 * HOUR_S)?)?;
+        // The first lead is of 3 h, and the outing begins at 00 UTC.
+        let first = usize::try_from(lead)? * 8 - 1;
+        let blocks = usize::try_from(hours)? / 3;
+        let [temperature, wind, water] = &self.fields;
+        let cut = |field: &BTreeMap<_, Vec<Vec<f64>>>, first: usize, count: usize, unit: f64| {
+            let leads = field.get(&run)?.get(first..first + count)?;
+            let member = |number: usize| -> Option<Vec<f64>> {
+                let values = leads.iter().map(|lead| Some(lead.get(number)? * unit));
+                values.collect()
+            };
+            (0..usize::from(MEMBERS))
+                .map(member)
+                .collect::<Option<Vec<_>>>()
+        };
+        // Temperature is there from earlier than the others, so each may be absent alone.
+        Ok(Outing {
+            window: Window::after(cutoff, lead, 6, hours).ok_or("no such window")?,
+            temperature: cut(temperature, first, blocks + 1, 1.0).ok_or_else(Vec::new),
+            gust: cut(wind, first + 1, blocks, 1.0).ok_or_else(Vec::new),
+            water: cut(water, first + 1, blocks, 10_800.0).ok_or_else(Vec::new),
+        })
+    }
 }

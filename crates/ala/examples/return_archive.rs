@@ -8,14 +8,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ala::core::{
-    Chances, DriftWay, MEMBERS, Onset, Outing, PastError, RainFit, RegionChances, Window, at_least,
-    drifts, either_independent, is_second_better,
+    Chances, DriftWay, MEMBERS, Onset, PastError, RainFit, RegionChances, at_least, drifts,
+    either_independent, is_second_better,
 };
-use ala::domain::{UtcHour, UtcSecond};
+use ala::domain::UtcSecond;
 
 mod common;
 
-use common::{Result, Row, at, by_time, cell, dates, runs, table};
+use common::{Models, Result, Row, at, by_time, cell, dates, table};
 
 const HOUR_S: i64 = 3600;
 const DAYS: (&str, &str) = ("2026-08-22T00:00:00Z", "2026-12-29T00:00:00Z");
@@ -52,7 +52,7 @@ fn main() -> Result<()> {
     let mut shares = BTreeMap::new();
     for (hours, fits) in [(12, fits.as_slice()), (18, LONG_FITS.as_slice())] {
         for (lead, fit) in (1..=2).zip(fits) {
-            for (start, one) in models.shares(&days, &starts, lead, hours, fit)? {
+            for (start, one) in shares_of(&models, &days, &starts, lead, hours, fit)? {
                 shares.insert((hours, lead, start), one);
             }
         }
@@ -179,84 +179,45 @@ struct Shares {
     region: f64,
 }
 
-struct Models {
-    fields: [BTreeMap<UtcSecond, Vec<Vec<f64>>>; 3],
-}
-
-impl Models {
-    fn read(directory: &Path) -> Result<Self> {
-        let read = |name| runs(directory, name);
-        Ok(Self {
-            fields: [read("T.csv")?, read("W.csv")?, read("P.csv")?],
-        })
-    }
-
-    fn outing(&self, start: UtcSecond, lead: u32, hours: u32) -> Result<Outing> {
-        let run = start.checked_add(-i64::from(lead) * 24 * HOUR_S)?;
-        let cutoff = UtcHour::try_from(run.checked_add(12 * HOUR_S)?)?;
-        // The first lead is of 3 h, and the outing begins at 00 UTC.
-        let first = usize::try_from(lead)? * 8 - 1;
-        let blocks = usize::try_from(hours)? / 3;
-        let [temperature, wind, water] = &self.fields;
-        let cut = |field: &BTreeMap<_, Vec<Vec<f64>>>, first: usize, count: usize, unit: f64| {
-            let leads = field.get(&run)?.get(first..first + count)?;
-            let member = |number: usize| -> Option<Vec<f64>> {
-                let values = leads.iter().map(|lead| Some(lead.get(number)? * unit));
-                values.collect()
-            };
-            (0..usize::from(MEMBERS))
-                .map(member)
-                .collect::<Option<Vec<_>>>()
-        };
-        let absent = "a run without a field";
-        Ok(Outing {
-            window: Window::after(cutoff, lead, 6, hours).ok_or("no such window")?,
-            temperature: Ok(cut(temperature, first, blocks + 1, 1.0).ok_or(absent)?),
-            gust: Ok(cut(wind, first + 1, blocks, 1.0).ok_or(absent)?),
-            water: Ok(cut(water, first + 1, blocks, 10_800.0).ok_or(absent)?),
-        })
-    }
-
-    /// The temperature after the last three weeks and the mark by the fit of the length.
-    fn shares(
-        &self,
-        days: &Measured,
-        starts: &[UtcSecond],
-        lead: u32,
-        hours: u32,
-        fit: &RainFit,
-    ) -> Result<BTreeMap<UtcSecond, Shares>> {
-        let mut past = Vec::new();
-        let mut outings = Vec::new();
-        for &start in starts {
-            let outing = self.outing(start, lead, hours)?;
-            let members = outing
-                .temperature
-                .as_deref()
-                .map_err(|_| "no temperature")?;
-            for (slot, time) in outing.window.moments().into_iter().enumerate() {
-                let sum: f64 = members.iter().filter_map(|member| member.get(slot)).sum();
-                past.extend(days.temperature(&time).map(|measured| PastError {
-                    days: lead,
-                    time,
-                    error: measured - sum / f64::from(MEMBERS),
-                }));
-            }
-            outings.push((start, outing));
+/// The temperature after the last three weeks and the mark by the fit of the length.
+fn shares_of(
+    models: &Models,
+    days: &Measured,
+    starts: &[UtcSecond],
+    lead: u32,
+    hours: u32,
+    fit: &RainFit,
+) -> Result<BTreeMap<UtcSecond, Shares>> {
+    let mut past = Vec::new();
+    let mut outings = Vec::new();
+    for &start in starts {
+        let outing = models.outing(start, lead, hours)?;
+        let members = outing
+            .temperature
+            .as_deref()
+            .map_err(|_| "no temperature")?;
+        for (slot, time) in outing.window.moments().into_iter().enumerate() {
+            let sum: f64 = members.iter().filter_map(|member| member.get(slot)).sum();
+            past.extend(days.temperature(&time).map(|measured| PastError {
+                days: lead,
+                time,
+                error: measured - sum / f64::from(MEMBERS),
+            }));
         }
-        let mut found = BTreeMap::new();
-        for (start, outing) in outings {
-            let drifts = drifts(outing.window, lead, &past);
-            let outing = outing.with_drift(0.0, &drifts, DriftWay::T21);
-            let outing = outing.ok_or("no temperature")?;
-            let votes = Chances::of(&outing).wind_or_cold.ok_or("no votes")?;
-            let mark = RegionChances::of(&outing, fit).ok_or("no mark")?.mark;
-            let local = votes.share();
-            let region = either_independent(local, mark).ok_or("not a share")?;
-            found.insert(start, Shares { local, region });
-        }
-        Ok(found)
+        outings.push((start, outing));
     }
+    let mut found = BTreeMap::new();
+    for (start, outing) in outings {
+        let drifts = drifts(outing.window, lead, &past);
+        let outing = outing.with_drift(0.0, &drifts, DriftWay::T21);
+        let outing = outing.ok_or("no temperature")?;
+        let votes = Chances::of(&outing).wind_or_cold.ok_or("no votes")?;
+        let mark = RegionChances::of(&outing, fit).ok_or("no mark")?.mark;
+        let local = votes.share();
+        let region = either_independent(local, mark).ok_or("not a share")?;
+        found.insert(start, Shares { local, region });
+    }
+    Ok(found)
 }
 
 /// Pairs, second dates, bad outings until 18 and until midnight, choices unlike that for
