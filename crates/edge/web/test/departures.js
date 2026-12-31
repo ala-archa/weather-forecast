@@ -7,7 +7,8 @@ import { rowsOf, span, summarize } from '../summary.js';
 import { inChrome } from './chrome.js';
 
 await inChrome(async ({
-  ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, shown, tap, text, until,
+  ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, shown, step, tap, text,
+  until,
 }) => {
   const set = (name, value) => run(`(() => {
     const field = document.getElementById('plan-${name}');
@@ -133,18 +134,18 @@ await inChrome(async ({
     if (path.includes('/point')) await new Promise((done) => { (window.held ??= []).push(done); });
     return answer;
   }`);
-  await tap('south');
+  await step(0, 1);
   await until('first held answer', () => run('window.held?.length === 1'));
   await says(/Читаем прогноз/);
   assert.deepEqual(await cards(), []);
-  await tap('south');
+  await step(0, 1);
   await until('second held answer', () => run('window.held.length === 2'));
   await run('window.held[1]()');
   await becomes({ cell: STATION + 2 * SIDE });
   await matches(STATION + 2 * SIDE);
   await run('window.held[0]()');
   await restore();
-  await tap('east');
+  await step(1, 0);
   await becomes({ cell: STATION + 2 * SIDE + 1 });
   await matches(STATION + 2 * SIDE + 1);
   await tap('station');
@@ -159,9 +160,9 @@ await inChrome(async ({
     return new Response(JSON.stringify(point));
   }`);
   const reread = async () => {
-    await tap('north');
+    await step(0, -1);
     await becomes({ cell: STATION - SIDE });
-    await tap('south');
+    await step(0, 1);
     await becomes({ cell: STATION });
   };
   await alter(`({ series }) => Object.assign(series[14], { t2: null, gust: 0, precip: 1e307 })`);
@@ -207,7 +208,7 @@ await inChrome(async ({
       return new Response('{"error":"moved"}', { status: ${code} });
     }`);
     before = asks();
-    await tap('south');
+    await step(0, 1);
     await becomes({ cell: STATION + SIDE });
     assert.ok(asks() > before);
     await matches(STATION + SIDE);
@@ -218,7 +219,7 @@ await inChrome(async ({
   await intercept(`async (path, ask) => path.includes('/point') ? new Response('{"error":"gone"}', { status: 410 }) : ask()`);
   before = points();
   const refusals = asks();
-  await tap('south');
+  await step(0, 1);
   await blocked('Узел не может отдать прогноз');
   assert.deepEqual(await cards(), []);
   assert.ok(asks() - refusals <= 3, 'the page repeats without a pause');
@@ -236,7 +237,7 @@ await inChrome(async ({
     if (path.includes('/point')) await new Promise((done) => { window.late = done; });
     return answer;
   }`);
-  await tap('south');
+  await step(0, 1);
   await until('held answer', () => run('Boolean(window.late)'));
   await look();
   await blocked('Нет связи');
@@ -333,7 +334,7 @@ await inChrome(async ({
   await fits();
   await picture('no-zone');
   await tap('by-hour');
-  assert.equal(await visible('values'), true);
+  assert.equal(await visible('plots'), true);
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   await reload();
   await tap('by-departure');

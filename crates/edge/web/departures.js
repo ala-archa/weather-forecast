@@ -1,7 +1,7 @@
 // Tab that compares departures at the same hour of several dates. It shows the hours that the map
 // has already read and asks the node for nothing.
 
-import { pickHour, reading, refresh } from './app.js';
+import { pickHour, reading, redraw, refresh } from './app.js';
 import { HAS_ZONE, HOUR_MS, REASONS, local } from './data.js';
 import { damageText, rowsOf, span, summarize, tomorrow } from './summary.js';
 
@@ -35,6 +35,8 @@ function openTab(id) {
   }
   el('hours').hidden = isOpen();
   el('departures').hidden = !isOpen();
+  // The width may have changed while the charts were away.
+  if (!isOpen()) redraw();
   update();
   el(id).focus();
 }
@@ -159,13 +161,12 @@ function update() {
   draw(cards.map((card, place) => cardNode(card, place, plan, found)));
 }
 
-const hours = el('values').closest('section');
-hours.id = 'hours';
+const hours = el('hours');
 hours.setAttribute('role', 'tabpanel');
 hours.setAttribute('aria-labelledby', 'by-hour');
 hours.removeAttribute('aria-label');
 damage.className = 'caution';
-el('values').before(damage);
+el('plots').before(damage);
 
 fill('hour', count(0, 23).map((hour) => [hour, `${String(hour).padStart(2, '0')}:00`]), 6);
 fill('length', count(1, 24).map((length) => [length, `${length} ч`]), 12);

@@ -1,17 +1,32 @@
+// The page: asks the node, decides what may be shown and spreads the chosen hour and point.
+
 import {
-  CELLS, LAYERS, REASONS, SIDE, STATES, STATION, bannerOf, cellColor, colorOf, credits, decode, describe,
-  hourLabel, hourStart, local, moveOffset, sourcesText, trust, valueAt,
+  CELLS, LAYERS, REASONS, SIDE, STATES, STATION, agoText, bannerOf, calendar, cellValue, colorOf, credits,
+  decode, describe, glance, hourLabel, hourStart, lastingTexts, local, moveOffset, number, passingNames, sourcesText, trust,
 } from './data.js';
+import { createMap } from './map.js';
+import { createPlots, createStrip } from './plots.js';
+import { createTable, windArrow } from './table.js';
 
 const API = '/map/v1';
-const PIXELS = 4;
 const TICK_MS = 1000;
 const POLL_MS = 60_000;
 const RETRY_MS = 10_000;
 const REQUEST_MS = 30_000;
+/** Read layers are kept to go back and forth in time, 56 kB each. */
+const KEPT_PLANES = 80;
+/** An hour of the day that a button of the day leads to. */
+const MORNING = 8;
+/** For how long the map explains a touch beyond the forecast. */
+const HINT_MS = 2500;
+const MAP_ONLY = { id: 'none', name: 'Только карта', fields: [] };
+/** Layers with buttons of their own, the rest is in the list. */
+const MAIN = ['t2', 'wind', 'gust', 'precip', 'cloud', 'chill', 'none'];
+const SHORT = { precip: 'Осадки', chill: 'Ощущается' };
+const CHOICES = [...LAYERS, MAP_ONLY];
 
 const el = (id) => document.getElementById(id);
-const state = { status: null, manifest: null, terrain: null, cell: STATION, offset: 0, planes: null, series: null };
+const state = { status: null, manifest: null, terrain: null, cell: STATION, offset: 0, layer: LAYERS[0], planes: new Map() };
 /**
  * What the screen shows: the release, its status and the moment when that status was asked for.
  * Apart from `state`, which may already be ahead of the screen. Null while the forecast is hidden.
@@ -21,6 +36,11 @@ let asked = null;
 let checking = false;
 let check = 0;
 let turn = 0;
+/** The turn that reads layers for a moving hour. Only one does, it catches up with the last hour. */
+let following = 0;
+let map = null;
+let mapAsked = false;
+let hint = 0;
 
 /** The release or the time has moved on, so the status has to be read again. */
 class Moved extends Error {}
@@ -56,12 +76,13 @@ function block(reason) {
   turn += 1;
   view = null;
   // Nothing old may appear when the forecast comes back.
-  state.planes = state.series = null;
+  state.planes.clear();
+  state.terrain = null;
   el('forecast').hidden = true;
   el('blocked').hidden = false;
   el('blocked').textContent = REASONS[reason];
   el('warning').hidden = true;
-  for (const id of ['release', 'sources', 'warning']) el(id).textContent = '';
+  for (const id of ['release', 'sources', 'warning', 'fresh', 'lasting']) el(id).textContent = '';
   delete document.body.dataset.shown;
   tell();
 }
@@ -101,15 +122,42 @@ async function ask(mine, reload) {
     Object.assign(view, { status, start });
     showStatus();
   }
-  if (!same || reload) await show();
+  if (!same || reload) await show(reload);
+}
+
+/** A plane of a layer, asked for once while the release is shown. */
+function plane(seq, offset, field) {
+  const { planes } = state;
+  const key = `${seq}/${offset}/${field}`;
+  if (!planes.has(key)) {
+    const reading = get(`/releases/${seq}/layers/${offset}/${field}`)
+      .then((answer) => answer.arrayBuffer()).then((bytes) => decode(bytes));
+    // A failure is not kept, the next turn asks again.
+    reading.catch(() => planes.delete(key));
+    planes.set(key, reading);
+    if (planes.size > KEPT_PLANES) planes.delete(planes.keys().next().value);
+  }
+  return planes.get(key);
+}
+
+/** Hours of a point. Those on the screen are not asked for again. */
+async function hoursOf({ seq, first_offset: first, usable_hours: count }, cell) {
+  const known = view && !view.renew && view.point.seq === seq && view.cell === cell && view.first === first;
+  if (known && view.point.series.length === count) return view.point;
+  const [row, col] = [Math.floor(cell / SIDE), cell % SIDE];
+  return (await get(`/releases/${seq}/point?col=${col}&row=${row}&first=${first}&count=${count}`)).json();
 }
 
 /** Shows what is chosen, with the release and the hours of the last status. */
-async function show() {
+async function show(reload = false) {
   const mine = ++turn;
   tell();
   const { seq, first_offset: first, usable_hours: count } = state.status;
-  if (state.manifest?.seq !== seq || !state.planes) {
+  if (reload) {
+    state.planes.clear();
+    if (view) view.renew = true;
+  }
+  if (state.manifest?.seq !== seq || !state.terrain) {
     const [described, bytes] = await Promise.all([get(`/releases/${seq}`), get(`/releases/${seq}/static`)]);
     const [manifest, planes] = [await described.json(), decode(await bytes.arrayBuffer(), 2)];
     if (mine !== turn) return;
@@ -117,6 +165,7 @@ async function show() {
     const offset = state.manifest
       ? moveOffset(state.offset, state.manifest.anchor, manifest.anchor, first, count) : first;
     Object.assign(state, { manifest, terrain, offset });
+    state.planes.clear();
   }
   state.offset = moveOffset(state.offset, state.manifest.anchor, state.manifest.anchor, first, count);
   await load(mine);
@@ -124,32 +173,46 @@ async function show() {
 
 /** Reads the chosen layer and point, everything comes from one release. */
 async function load(mine) {
-  const { status, start, manifest, terrain, offset, cell } = state;
-  const { seq, first_offset: first, usable_hours: count } = status;
-  const layer = LAYERS[el('layer').value];
-  const [row, col] = [Math.floor(cell / SIDE), cell % SIDE];
+  const { status, start, manifest, terrain, offset, cell, layer } = state;
+  const { seq, first_offset: first } = status;
   const [point, ...planes] = await Promise.all([
-    get(`/releases/${seq}/point?col=${col}&row=${row}&first=${first}&count=${count}`).then((answer) => answer.json()),
-    ...layer.fields.map((field) => get(`/releases/${seq}/layers/${offset}/${field}`)
-      .then((answer) => answer.arrayBuffer()).then((bytes) => decode(bytes))),
+    hoursOf(status, cell), ...layer.fields.map((field) => plane(seq, offset, field)),
   ]);
   if (mine !== turn) return;
-  state.planes = { ...terrain, ...Object.fromEntries(layer.fields.map((field, i) => [field, planes[i]])) };
-  state.series = point.series;
+  const sameHours = view?.point === point && view.first === first && view.status.seq === seq;
   view = { status, start, manifest, point, cell, first };
-  const banner = bannerOf(manifest.kind);
-  el('banner').hidden = !banner;
-  el('banner').textContent = banner ?? '';
-  el('credits').textContent = credits(manifest.terrain);
+  if (el('forecast').hidden) reveal();
+  if (!sameHours) drawPoint();
+  // The hour may have gone further meanwhile, the map says which one it draws.
+  drawHour();
+  drawMap(layer, { ...terrain, ...Object.fromEntries(layer.fields.map((field, i) => [field, planes[i]])) });
+  map.mark(cell);
+  if (offset === state.offset) map.wait(false);
+  document.body.dataset.shown = [seq, offset, layer.id, cell].join(' ');
+  showStatus();
+  if (!mapAsked) loadBase();
+}
+
+/** The forecast appears for the first time or comes back. */
+function reveal() {
   el('forecast').hidden = false;
   el('blocked').hidden = true;
   el('blocked').textContent = '';
-  drawMap(layer);
-  drawLegend(layer);
-  drawCard(point, layer);
-  drawPlot();
-  document.body.dataset.shown = [seq, offset, layer.id, cell].join(' ');
-  showStatus();
+  if (map) map.wake();
+  else map = createMap(el('map'), { pick: (cell) => choose({ cell }), outside: explain });
+}
+
+/** Without the background there is no map, all numbers of the point are shown all the same. */
+async function loadBase() {
+  mapAsked = true;
+  try {
+    const answer = await fetch('/assets/base.json', { signal: AbortSignal.timeout(REQUEST_MS) });
+    if (!answer.ok) throw new Error(String(answer.status));
+    map.addBase(await answer.json());
+  } catch {
+    mapAsked = false;
+    el('note').textContent = 'Карта не загрузилась. Она появится, когда прогноз обновится.';
+  }
 }
 
 /** Something was chosen. A failure is explained by the status of the node. */
@@ -177,11 +240,14 @@ function showStatus() {
     block(reason);
     return;
   }
-  const published = local(Date.parse(manifest.generated));
+  const generated = Date.parse(manifest.generated);
+  const published = local(generated);
   const from = local(hourStart(manifest.anchor, status.first_offset));
   put('release', `Выпуск ${manifest.seq}: ${moved ? 'проверяется…' : STATES[status.state]}. `
     + `Опубликован ${published.day}, ${published.time}, возраст ${age} ч, впереди ${status.usable_hours} ч с ${from.day}, ${from.time}.`);
   put('sources', sourcesText(manifest, age));
+  const aging = status.state === 'aging' ? ', начинает устаревать' : '';
+  put('fresh', agoText(Date.parse(status.now) + since(start) - generated) + aging);
   const stale = status.state === 'stale';
   el('warning').hidden = !stale;
   put('warning', stale ? `ПРОГНОЗ УСТАРЕЛ · ему ${age} ч, новых выпусков нет · погода могла измениться` : '');
@@ -202,245 +268,239 @@ function wake() {
   refresh();
 }
 
-function drawMap(layer) {
-  const { planes, cell } = state;
-  const context = el('map').getContext('2d');
-  const size = SIDE * PIXELS;
-  const image = context.createImageData(size, size);
-  const ice = el('ice').checked;
-  let empty = 0;
-  for (let at = 0; at < CELLS; at += 1) {
-    const [row, col] = [Math.floor(at / SIDE), at % SIDE];
-    const color = cellColor(layer, planes, at);
-    empty += color === null;
-    const light = shade(planes.height, row, col);
-    const edge = ice && planes.glacier[at] >= 50 && borders(planes.glacier, row, col);
-    for (let y = 0; y < PIXELS; y += 1) {
-      for (let x = 0; x < PIXELS; x += 1) {
-        const pixel = 4 * ((row * PIXELS + y) * size + col * PIXELS + x);
-        const stripe = (row * PIXELS + y + col * PIXELS + x) % 8 < 3;
-        const base = color ?? (stripe ? [138, 138, 138] : [255, 255, 255]);
-        for (let i = 0; i < 3; i += 1) {
-          image.data[pixel + i] = edge ? 25 : base[i] * (color ? light : 1);
-        }
-        image.data[pixel + 3] = 255;
-      }
-    }
+const make = (tag, text = '', className = '') => Object.assign(document.createElement(tag), { textContent: text, className });
+
+function rowOf(name, ...value) {
+  const row = make('div');
+  const text = make('dd');
+  text.append(...value);
+  row.append(make('dt', name), text);
+  return row;
+}
+
+/** Whatever does not depend on the chosen hour. */
+function drawPoint() {
+  const { manifest, point, cell, first } = view;
+  const { series } = point;
+  const banner = bannerOf(manifest.kind);
+  el('banner').hidden = !banner;
+  put('banner', banner ?? '');
+  put('credits', credits(manifest.terrain));
+  const height = point.z_m === null ? 'высота неизвестна' : `${point.z_m} м`;
+  put('place', cell === STATION ? 'Хижина Рацека' : 'Точка на карте');
+  put('ground', `Рельеф ${height}${cell === STATION ? ', станция 3370 м' : ''}`);
+  put('lasting', lastingTexts(series.reduce((all, { flags }) => all | (flags ?? 0), 0)).join(' '));
+  Object.assign(el('hour'), { min: first, max: first + series.length - 1 });
+  el('days').replaceChildren(...daysOf(manifest, first, series.length).map(([name, offset]) => {
+    const button = make('button', name);
+    button.onclick = () => pickHour(offset);
+    return button;
+  }));
+  drawSeries();
+}
+
+/** Buttons of the days: the first hour, then the morning of every next day. */
+function daysOf(manifest, first, count) {
+  const days = [['Сейчас', first]];
+  for (let offset = first + 1; offset < first + count; offset += 1) {
+    const { hour, weekday, day } = calendar(hourStart(manifest.anchor, offset));
+    if (hour === '00') days.push([`${weekday} ${day}`, offset + MORNING]);
   }
-  context.putImageData(image, 0, 0);
-  if (layer.id === 'wind') drawArrows(context, planes);
-  drawMarks(context, cell);
-  el('note').textContent = empty === CELLS
-    ? 'Для этого часа слой не рассчитан.'
-    : empty > 0 ? 'Штриховка: данных нет.' : '';
+  return days;
 }
 
-/** Light from the north-west, neutral at the border of the area. */
-function shade(height, row, col) {
-  if (row === 0 || col === 0 || row === SIDE - 1 || col === SIDE - 1) return 1;
-  const at = row * SIDE + col;
-  const around = [at + 1, at - 1, at + SIDE, at - SIDE].map((other) => valueAt(height, other, 1));
-  if (around.includes(null)) return 1;
-  const [east, west, south, north] = around;
-  return 1 + Math.max(-0.25, Math.min(0.15, (east - west + south - north) / 250));
+/** Charts and the table. Hidden ones are drawn when they are opened. */
+function drawSeries() {
+  if (!view) return;
+  const { manifest, point, first } = view;
+  const start = hourStart(manifest.anchor, first);
+  strip.draw(point.series, start);
+  if (el('plots').offsetWidth > 0) plots.draw(point.series, start);
+  if (el('table').offsetWidth > 0) table.draw(point.series, start);
 }
 
-function borders(glacier, row, col) {
-  return [[0, 1], [0, -1], [1, 0], [-1, 0]].some(([down, right]) => {
-    const [y, x] = [row + down, col + right];
-    return y >= 0 && x >= 0 && y < SIDE && x < SIDE && glacier[y * SIDE + x] < 50;
-  });
+/** Numbers of the chosen hour. They are all here already, only the map has to be read. */
+function drawHour() {
+  const { manifest, point, first } = view;
+  const { offset } = state;
+  const index = offset - first;
+  const hour = point.series[index];
+  const { weekday } = calendar(hourStart(manifest.anchor, offset));
+  put('time', hourLabel(manifest.anchor, offset));
+  put('moment', `${weekday}, ${hourLabel(manifest.anchor, offset)}`);
+  el('hour').value = offset;
+  el('hour').setAttribute('aria-valuetext', hourLabel(manifest.anchor, offset));
+  el('back').disabled = index === 0;
+  el('next').disabled = index === point.series.length - 1;
+  const { t2, chill, range, tiles } = glance(hour);
+  put('t2', t2);
+  el('t2').classList.toggle('none', hour.t2 === null);
+  put('chill', chill);
+  put('range', range);
+  el('tiles').replaceChildren(...tiles.map(([name, value, note], i) => {
+    const arrow = i === 0 && hour.wind_from_deg !== null ? [windArrow(hour.wind_from_deg), ' '] : [];
+    return rowOf(name, ...arrow, value, make('small', note));
+  }));
+  const remarks = passingNames(hour.flags ?? 0);
+  el('remarks').hidden = remarks.length === 0;
+  put('remarks', remarks.length > 0 ? `Точность этого часа ниже обычной: ${remarks.join(', ')}.` : '');
+  const ice = point.ice_percent === null ? 'нет данных' : `${point.ice_percent} %`;
+  el('values').replaceChildren(...[...describe(hour), ['Доля ледника', ice]].map(([name, value]) => rowOf(name, value)));
+  strip.choose(index);
+  if (el('plots').offsetWidth > 0) plots.choose(index);
+  if (el('table').offsetWidth > 0) table.choose(index);
 }
 
-function drawArrows(context, planes) {
-  context.strokeStyle = '#191919';
-  context.lineWidth = 2;
-  for (let row = 10; row < SIDE; row += 18) {
-    for (let col = 10; col < SIDE; col += 18) {
-      const [u, v] = ['u10', 'v10'].map((field) => valueAt(planes[field], row * SIDE + col, 10));
-      if (u === null || v === null || Math.hypot(u, v) < 0.5) continue;
-      context.save();
-      context.translate((col + 0.5) * PIXELS, (row + 0.5) * PIXELS);
-      context.rotate(Math.atan2(-v, u));
-      context.beginPath();
-      context.moveTo(-14, 0);
-      context.lineTo(14, 0);
-      context.moveTo(6, -6);
-      context.lineTo(14, 0);
-      context.lineTo(6, 6);
-      context.stroke();
-      context.restore();
-    }
-  }
+function drawMap(layer, planes) {
+  const empty = map.draw(layer, planes);
+  drawLegend(layer);
+  for (const button of el('main-layers').children) button.setAttribute('aria-pressed', button.dataset.layer === layer.id);
+  const inList = !MAIN.includes(layer.id);
+  el('layer').value = inList ? layer.id : '';
+  el('layer').classList.toggle('on', inList);
+  el('note').textContent = empty === CELLS ? 'Для этого часа слой не рассчитан.' : '';
+  const { offset, cell } = state;
+  const time = layer.interval ? `${hourLabel(view.manifest.anchor, offset, true)}: ` : '';
+  const [text] = layer.id === 'none' ? [''] : [cellText(layer, planes, cell)];
+  clearTimeout(hint);
+  hint = 0;
+  view.pin = text && `${time}${text}`;
+  put('pin', view.pin);
 }
 
-function drawMarks(context, cell) {
-  const label = (text, x, y, width) => {
-    context.fillStyle = 'rgba(255, 255, 255, .85)';
-    context.fillRect(x, y, width, 34);
-    context.fillStyle = '#191919';
-    context.font = 'bold 24px system-ui';
-    context.fillText(text, x + 8, y + 25);
-  };
-  label('С ↑', 590, 20, 58);
-  label('1 км', 20, 604, 134);
-  context.fillRect(20, 638, 1000 / 30 * PIXELS, 6);
-  const [x, y] = [(cell % SIDE + 0.5) * PIXELS, (Math.floor(cell / SIDE) + 0.5) * PIXELS];
-  for (const [color, width] of [['#191919', 9], ['#ffffff', 4]]) {
-    context.strokeStyle = color;
-    context.lineWidth = width;
-    context.beginPath();
-    context.arc(x, y, 14, 0, 7);
-    context.stroke();
-  }
+function cellText(layer, planes, cell) {
+  if (layer.codes) return layer.codes[planes[layer.id][cell]]?.[0] ?? 'нет данных';
+  const value = cellValue(layer, planes, cell);
+  if (layer.states && value === null) return layer.states[planes.snow_state[cell]]?.[0] ?? 'нет данных';
+  if (layer.id === 'flags') return value === null ? 'нет данных' : passingNames(value).join(', ') || 'замечаний нет';
+  return number(value, layer.unit, ['°C', 'м/с', 'гПа'].includes(layer.unit) ? 1 : layer.unit === 'мм' ? 2 : 0);
+}
+
+/** A touch beyond the forecast is answered for a moment in place of the value. */
+function explain() {
+  clearTimeout(hint);
+  put('pin', 'Здесь прогноза нет, он только внутри рамки');
+  hint = setTimeout(() => put('pin', view?.pin ?? ''), HINT_MS);
 }
 
 function drawLegend(layer) {
   const legend = el('legend');
   legend.replaceChildren();
-  const add = (parent, tag, className, text = '') => {
-    const child = document.createElement(tag);
-    child.className = className;
-    child.textContent = text;
-    parent.append(child);
-    return child;
-  };
+  if (layer.id === 'none') return;
+  const { min, max, step, unit } = layer;
   if (!layer.codes) {
-    const stops = Array.from({ length: 11 }, (_, i) =>
-      `rgb(${colorOf(layer, layer.min + (layer.max - layer.min) * i / 10)})`);
-    add(legend, 'div', 'bar').style.background = `linear-gradient(90deg, ${stops.join()})`;
-    const ends = add(legend, 'div', 'ends');
-    for (const value of [layer.min, (layer.min + layer.max) / 2, layer.max]) {
-      add(ends, 'span', '', `${String(value).replace('-', '−').replace('.', ',')} ${layer.unit}`);
+    const parts = step ? (max - min) / step : 24;
+    const steps = make('div', '', 'steps');
+    for (let i = 0; i <= parts; i += 1) {
+      const part = make('i');
+      part.style.background = `rgb(${colorOf(layer, min + (max - min) * i / parts)})`;
+      steps.append(part);
     }
+    const ends = make('div', '', 'ends');
+    // As many numbers as fit without fractions.
+    const count = [3, 4, 5].find((parts) => Number.isInteger((max - min) / parts)) ?? 1;
+    for (let i = 0; i <= count; i += 1) {
+      ends.append(make('span', number(min + (max - min) * i / count, i === count ? unit : '').trim()));
+    }
+    legend.append(steps, ends);
   }
-  for (const [name, color] of Object.values(layer.codes ?? layer.states ?? {})) {
-    const key = add(legend, 'span', 'key');
-    add(key, 'i', '').style.background = color;
-    key.append(name);
-  }
-  const key = add(legend, 'span', 'key');
-  add(key, 'i', 'hatch');
-  key.append('нет данных');
-}
-
-function drawCard(point, layer) {
-  const { status, manifest, offset, cell } = state;
-  const { first_offset: first, usable_hours: count } = status;
-  el('time').textContent = hourLabel(manifest.anchor, offset, layer.interval);
-  Object.assign(el('hour'), { min: first, max: first + count - 1, value: offset });
-  el('hour').setAttribute('aria-valuetext', hourLabel(manifest.anchor, offset));
-  el('back').disabled = offset === first;
-  el('next').disabled = offset === first + count - 1;
-  const height = point.z_m === null ? 'высота неизвестна' : `${point.z_m} м`;
-  el('place').textContent = cell === STATION
-    ? `Ячейка станции, рельеф ${height} (станция 3370 м)` : `Точка, рельеф ${height}`;
-  const ice = point.ice_percent === null ? 'нет данных' : `${point.ice_percent} %`;
-  const rows = [...describe(point.series[offset - first]), ['Доля ледника', ice]];
-  el('values').replaceChildren(...rows.map(([name, value]) => {
-    const row = document.createElement('div');
-    const [term, text] = [document.createElement('dt'), document.createElement('dd')];
-    term.textContent = name;
-    text.textContent = value;
-    row.append(term, text);
-    return row;
-  }));
-}
-
-const PLOT = { left: 56, right: 680, top: 14, bottom: 160 };
-const plotX = (index, count) => PLOT.left + (PLOT.right - PLOT.left) * index / Math.max(1, count - 1);
-
-function drawPlot() {
-  const { series, status, manifest, offset } = state;
-  const context = el('plot').getContext('2d');
-  context.clearRect(0, 0, 690, 200);
-  const known = series.map((hour) => hour.t2).filter((value) => value !== null);
-  context.font = '20px system-ui';
-  context.fillStyle = '#666666';
-  if (known.length === 0) {
-    context.fillText('нет данных', PLOT.left, 90);
-    return;
-  }
-  const [low, high] = [Math.floor(Math.min(...known)), Math.ceil(Math.max(...known))];
-  const y = (value) => PLOT.bottom - (PLOT.bottom - PLOT.top) * (value - low) / Math.max(1, high - low);
-  context.lineWidth = 1;
-  context.strokeStyle = '#c2c2c2';
-  for (const value of new Set([low, high])) {
-    context.fillText(String(value).replace('-', '−'), 4, y(value) + 7);
-    context.beginPath();
-    context.moveTo(PLOT.left, y(value));
-    context.lineTo(PLOT.right, y(value));
-    context.stroke();
-  }
-  series.forEach((_, index) => {
-    const { day, time } = local(hourStart(manifest.anchor, status.first_offset + index));
-    if (time !== '00:00') return;
-    const x = plotX(index, series.length);
-    context.fillRect(x, PLOT.top, 1, PLOT.bottom - PLOT.top + 8);
-    if (x < 610) context.fillText(day, x + 4, 188);
-  });
-  context.strokeStyle = '#257de0';
-  context.lineWidth = 4;
-  context.beginPath();
-  let drawn = false;
-  series.forEach(({ t2 }, index) => {
-    // A gap stays a gap.
-    if (t2 !== null) context[drawn ? 'lineTo' : 'moveTo'](plotX(index, series.length), y(t2));
-    drawn = t2 !== null;
-  });
-  context.stroke();
-  const index = offset - status.first_offset;
-  context.fillStyle = '#191919';
-  context.fillRect(plotX(index, series.length) - 1, PLOT.top, 3, PLOT.bottom - PLOT.top);
+  const key = (name, look, color) => {
+    const sign = make('i', '', look);
+    if (color) sign.style.background = color;
+    const item = make('span', '', 'key');
+    item.append(sign, name);
+    legend.append(item);
+  };
+  for (const [name, color] of Object.values(layer.codes ?? layer.states ?? {})) key(name, '', color);
+  key('нет данных', 'hatch');
+  if (layer.id === 'glacier') legend.append(make('p', 'По контурам 1994 и 2002 годов.', 'small'));
 }
 
 function move(right, down) {
   const row = Math.min(SIDE - 1, Math.max(0, Math.floor(state.cell / SIDE) + down));
   const col = Math.min(SIDE - 1, Math.max(0, state.cell % SIDE + right));
-  choose({ cell: row * SIDE + col });
+  choose({ cell: row * SIDE + col }).then(() => map?.follow());
 }
 
-export function pickHour(offset) {
+/** Numbers follow the hour at once. The map asks only for the hour where the hand has stopped. */
+export async function pickHour(offset) {
   if (!state.status) return;
   const { first_offset: first, usable_hours: count } = state.status;
-  choose({ offset: Math.min(first + count - 1, Math.max(first, offset)) });
+  state.offset = Math.min(first + count - 1, Math.max(first, offset));
+  if (reading()) {
+    drawHour();
+    map.wait(true);
+  }
+  if (following === turn) return;
+  let drawn;
+  do {
+    drawn = state.offset;
+    const shown = choose({});
+    following = turn;
+    await shown;
+    if (following !== turn) return;
+  } while (view && drawn !== state.offset);
+  following = 0;
 }
 
-/** Part of an element under the pointer, from 0 to 1. */
-function under(event) {
-  const box = event.currentTarget.getBoundingClientRect();
-  return [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height];
+const strip = createStrip(el('scale'));
+const pickIndex = (index) => view && pickHour(view.first + index);
+const plots = createPlots(el('plots'), pickIndex);
+const table = createTable(el('table'), pickIndex);
+
+function openView(asTable) {
+  el('plots').hidden = asTable;
+  el('table').hidden = !asTable;
+  el('as-plots').setAttribute('aria-pressed', !asTable);
+  el('as-table').setAttribute('aria-pressed', asTable);
+  redraw();
 }
 
-const inside = (part) => Math.min(SIDE - 1, Math.max(0, Math.floor(part * SIDE)));
-LAYERS.forEach((layer, index) => el('layer').add(new Option(layer.name, index)));
-el('layer').onchange = () => choose({});
-el('ice').onchange = () => choose({});
-el('map').onclick = (event) => {
-  const [x, y] = under(event);
-  choose({ cell: inside(y) * SIDE + inside(x) });
-};
+/** The size, the theme or the open view has changed, the numbers are the same. */
+export function redraw() {
+  if (!view) return;
+  drawSeries();
+  drawHour();
+}
+
+for (const id of MAIN) {
+  const layer = CHOICES.find((one) => one.id === id);
+  const button = make('button', SHORT[id] ?? layer.name);
+  button.dataset.layer = id;
+  button.onclick = () => choose({ layer });
+  el('main-layers').append(button);
+}
+const rest = new Option('Другие слои…', '');
+rest.disabled = true;
+el('layer').append(rest, ...LAYERS.filter(({ id }) => !MAIN.includes(id)).map(({ id, name }) => new Option(name, id)));
+el('layer').value = '';
+el('layer').onchange = () => choose({ layer: LAYERS.find(({ id }) => id === el('layer').value) });
 el('map').onkeydown = (event) => {
   const step = event.shiftKey ? 10 : 1;
   const steps = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key];
-  if (!steps) return;
+  const zoom = { '+': 1, '=': 1, '-': -1 }[event.key];
+  if (event.ctrlKey || event.metaKey || !(steps || zoom)) return;
   event.preventDefault();
-  move(...steps);
+  if (steps) move(...steps);
+  else map?.zoom(zoom);
 };
-el('west').onclick = () => move(-1, 0);
-el('east').onclick = () => move(1, 0);
-el('north').onclick = () => move(0, -1);
-el('south').onclick = () => move(0, 1);
-el('station').onclick = () => choose({ cell: STATION });
+el('station').onclick = () => {
+  map?.home();
+  choose({ cell: STATION });
+};
 el('hour').oninput = () => pickHour(Number(el('hour').value));
 el('back').onclick = () => pickHour(state.offset - 1);
 el('next').onclick = () => pickHour(state.offset + 1);
-el('plot').onclick = (event) => {
-  if (!state.status) return;
-  const count = state.status.usable_hours;
-  const part = (under(event)[0] * 690 - PLOT.left) / (PLOT.right - PLOT.left);
-  pickHour(state.status.first_offset + Math.round(part * (count - 1)));
-};
+el('as-plots').onclick = () => openView(false);
+el('as-table').onclick = () => openView(true);
+document.addEventListener('theme', redraw);
+document.fonts?.ready.then(redraw);
+let width = innerWidth;
+addEventListener('resize', () => {
+  // The bar of a phone changes only the height.
+  if (innerWidth !== width) redraw();
+  width = innerWidth;
+});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) wake();
 });

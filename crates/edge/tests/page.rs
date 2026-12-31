@@ -9,36 +9,59 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use ala::domain::Sha256Digest;
 use common::map::Map;
 use common::{fixtures, renumbered};
 
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/web");
-const FILES: [(&str, &str, &str); 3] = [
-    ("/assets/style.css", "style.css", "text/css; charset=utf-8"),
-    ("/assets/app.js", "app.js", "text/javascript; charset=utf-8"),
-    (
-        "/assets/data.js",
-        "data.js",
-        "text/javascript; charset=utf-8",
-    ),
+const CSS: &str = "text/css; charset=utf-8";
+const SCRIPT: &str = "text/javascript; charset=utf-8";
+/// Written here, name and kind.
+const FILES: [(&str, &str); 7] = [
+    ("style.css", CSS),
+    ("app.js", SCRIPT),
+    ("data.js", SCRIPT),
+    ("map.js", SCRIPT),
+    ("plots.js", SCRIPT),
+    ("table.js", SCRIPT),
+    ("theme.js", SCRIPT),
 ];
 
 /// Files of the tab that is built in only with the feature.
-const DEPARTURES: [(&str, &str, &str); 3] = [
+const DEPARTURES: [(&str, &str); 3] = [
+    ("departures.css", CSS),
+    ("departures.js", SCRIPT),
+    ("summary.js", SCRIPT),
+];
+
+/// Taken from elsewhere or made by `tools/basemap.py`: where the source lies, name and kind.
+const TAKEN: [(&str, &str, &str); 7] = [
+    ("", "licenses.txt", "text/plain; charset=utf-8"),
+    ("terrain/", "base.json", "application/json"),
+    ("terrain/", "relief.jpg", "image/jpeg"),
+    ("vendor/", "leaflet.js", SCRIPT),
+    ("vendor/", "leaflet.css", CSS),
+    ("vendor/", "JetBrainsMono-Regular.woff2", "font/woff2"),
+    ("vendor/", "JetBrainsMono-Bold.woff2", "font/woff2"),
+];
+
+/// Of the published releases: Leaflet 1.9.4 from npm, JetBrains Mono 2.304 from GitHub.
+const PUBLISHED: [(&str, &str); 4] = [
     (
-        "/assets/departures.css",
-        "departures.css",
-        "text/css; charset=utf-8",
+        "leaflet.js",
+        "db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a",
     ),
     (
-        "/assets/departures.js",
-        "departures.js",
-        "text/javascript; charset=utf-8",
+        "leaflet.css",
+        "a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6",
     ),
     (
-        "/assets/summary.js",
-        "summary.js",
-        "text/javascript; charset=utf-8",
+        "JetBrainsMono-Regular.woff2",
+        "a9cb1cd82332b23a47e3a1239d25d13c86d16c4220695e34b243effa999f45f2",
+    ),
+    (
+        "JetBrainsMono-Bold.woff2",
+        "c503cc5ec5f8b2c7666b7ecda1adf44bd45f2e6579b2eba0fc292150416588a2",
     ),
 ];
 
@@ -50,15 +73,22 @@ fn source(name: &str) -> String {
 fn page_is_served_with_a_strict_policy() {
     let map = Map::start("page-files");
     let mut total = 0;
-    let mut files = vec![("/", index(), "text/html; charset=utf-8")];
+    let html = index().into_bytes();
+    let mut files = vec![("/".to_owned(), html, "text/html; charset=utf-8")];
     let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
-    for (path, name, content_type) in FILES.iter().chain(tab) {
-        files.push((path, source(name), content_type));
+    let own = FILES
+        .iter()
+        .chain(tab)
+        .map(|(name, kind)| ("", *name, *kind));
+    for (place, name, content_type) in own.chain(TAKEN) {
+        let content = fs::read(format!("{WEB}/{place}{name}")).unwrap();
+        files.push((format!("/assets/{name}"), content, content_type));
     }
     for (path, content, content_type) in files {
+        let path = path.as_str();
         let answer = map.request("GET", path);
         assert_eq!(answer.code, 200);
-        assert_eq!(answer.body, content, "{path}");
+        assert!(answer.bytes == content, "{path}");
         assert_eq!(answer.headers["content-type"], content_type);
         assert_eq!(answer.headers["cache-control"], "no-cache");
         let policy = &answer.headers["content-security-policy"];
@@ -69,11 +99,13 @@ fn page_is_served_with_a_strict_policy() {
         assert_eq!(map.refusal("POST", path).0, 405);
         total += answer.bytes.len();
     }
-    assert!(total < 100_000, "{total}");
+    // The first visit reads all of it through the network of the hut.
+    assert!(total < 1_300_000, "{total}");
     for path in [
         "/index.html",
         "/assets/",
         "/assets/test",
+        "/assets/vendor/leaflet.js",
         "/assets/..%2Fapp.js",
     ] {
         assert_eq!(map.refusal("GET", path), (404, "not_found".to_owned()));
@@ -86,7 +118,7 @@ fn index() -> String {
     if !cfg!(feature = "departures") {
         return index;
     }
-    let place = "<section aria-label=\"Час и точка\">";
+    let place = "<section id=\"hours\" aria-label=\"По часам\">";
     let (before, after) = index.split_once(place).unwrap();
     [before, &source("departures.html"), place, after].concat()
 }
@@ -103,20 +135,39 @@ fn tab_of_departures_is_only_in_its_own_build() {
     assert_eq!(holds("По времени выхода"), cfg!(feature = "departures"));
     if !cfg!(feature = "departures") {
         let map = Map::start("page-without-tab");
-        for (path, _, _) in DEPARTURES {
-            assert_eq!(map.refusal("GET", path), (404, "not_found".to_owned()));
+        for (name, _) in DEPARTURES {
+            let path = format!("/assets/{name}");
+            assert_eq!(map.refusal("GET", &path), (404, "not_found".to_owned()));
         }
     }
 }
 
 #[test]
 fn page_refers_to_nothing_outside() {
-    let html = [("", "index.html", ""), ("", "departures.html", "")];
-    for (_, name, _) in FILES.into_iter().chain(DEPARTURES).chain(html) {
-        let text = source(name);
+    let html = [("index.html", ""), ("departures.html", "")];
+    for (name, _) in FILES.into_iter().chain(DEPARTURES).chain(html) {
+        // Fonts are our own files.
+        let text = source(name).replace("url(/assets/", "");
         for sign in ["://", "url(", "@import", "src=\"//", "href=\"//"] {
             assert!(!text.contains(sign), "{sign} in {name}");
         }
+    }
+}
+
+#[test]
+fn parts_of_others_are_as_they_were_published() {
+    let licenses = source("licenses.txt");
+    for (name, digest) in PUBLISHED {
+        let content = fs::read(format!("{WEB}/vendor/{name}")).unwrap();
+        assert_eq!(Sha256Digest::of(&content).to_string(), digest, "{name}");
+        assert!(licenses.contains(name), "{name}");
+    }
+    for sign in [
+        "Volodymyr Agafonkin",
+        "SIL OPEN FONT LICENSE",
+        "OpenStreetMap contributors",
+    ] {
+        assert!(licenses.contains(sign), "{sign}");
     }
 }
 

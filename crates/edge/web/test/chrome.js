@@ -78,24 +78,39 @@ async function open() {
   };
   /** What is on the screen: number of the release, hour, layer and cell. */
   const shown = async () => {
-    const [seq, hour, layer, cell] = (await run('document.body.dataset.shown ?? ""')).split(' ');
+    const [seq, hour, layer, cell] = (await run('document.body?.dataset.shown ?? ""')).split(' ');
     return { seq: Number(seq), hour: Number(hour), layer, cell: Number(cell) };
   };
   const becomes = (wanted) => until(JSON.stringify(wanted), async () => {
     const now = await shown();
     return Object.entries(wanted).every(([key, value]) => now[key] === value);
   });
-  const boxOf = (id) => run(`(() => {
-    document.getElementById('${id}').scrollIntoView({ block: 'center' });
-    const { x, y, width, height } = document.getElementById('${id}').getBoundingClientRect();
+  /** Place of an element on the screen. The one that is scrolled to may be another, around it. */
+  const boxOf = (selector, around = selector) => run(`(() => {
+    document.querySelector('${around}').scrollIntoView({ block: 'center' });
+    const { x, y, width, height } = document.querySelector('${selector}').getBoundingClientRect();
     return { x, y, width, height };
   })()`);
+  /** Real touch at a place of the screen, it may be led to another place. */
+  const touch = async (x, y, [right, down] = [0, 0]) => {
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 8 && (right || down); i += 1) {
+      await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + right * i / 8, y: y + down * i / 8 }] });
+    }
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
   /** Real touch at a part of the element. */
   const tap = async (id, across = 0.5, down = 0.5) => {
-    const box = await boxOf(id);
-    const touchPoints = [{ x: box.x + box.width * across, y: box.y + box.height * down }];
-    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints });
-    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const box = await boxOf(`#${id}`);
+    await touch(box.x + box.width * across, box.y + box.height * down);
+  };
+  /** The place of the forecast on the screen, whatever the zoom is. */
+  const frame = () => boxOf('#weather', '#map');
+  /** Moves the point by keys, as many cells to the right and down. */
+  const step = async (right, down) => {
+    await run('document.getElementById("map").focus()');
+    for (let i = 0; i < Math.abs(right); i += 1) await press(right > 0 ? 'ArrowRight' : 'ArrowLeft');
+    for (let i = 0; i < Math.abs(down); i += 1) await press(down > 0 ? 'ArrowDown' : 'ArrowUp');
   };
   const press = async (key, modifiers = 0) => {
     const code = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35 }[key];
@@ -123,7 +138,8 @@ async function open() {
   await send('Page.navigate', { url: origin });
   await until('page', () => run(`location.origin === '${origin}' && document.readyState === 'complete'`));
   return {
-    ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, shown, tap, text, until,
+    ask, becomes, blocked, boxOf, fits, frame, get, look, origin, picture, press, run, screen, seen, send, shown, step, tap,
+    text, touch, until,
   };
 }
 

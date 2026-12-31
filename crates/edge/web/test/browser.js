@@ -2,37 +2,61 @@
 
 import assert from 'node:assert/strict';
 
-import { CELLS, LAYERS, SIDE, STATION, cellColor, decode, describe, hourLabel } from '../data.js';
+import { CELLS, LAYERS, SIDE, STATION, cellColor, decode, describe, glance, hourLabel } from '../data.js';
+import { CHARTS } from '../plots.js';
 import { inChrome } from './chrome.js';
 
 await inChrome(async ({
-  ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, shown, tap, text, until,
+  ask, becomes, blocked, boxOf, fits, frame, get, look, origin, picture, press, run, screen, seen, send, shown, step, tap,
+  text, touch, until,
 }) => {
+  /** Main layers have buttons, the rest is in the list. */
   const choose = (layer) => run(`(() => {
-    const list = document.getElementById('layer');
-    list.value = ${LAYERS.findIndex(({ id }) => id === layer)};
-    list.dispatchEvent(new Event('change'));
+    const button = document.querySelector('[data-layer=${layer}]');
+    if (button) button.click();
+    else {
+      const list = document.getElementById('layer');
+      list.value = '${layer}';
+      list.dispatchEvent(new Event('change'));
+    }
   })()`);
+  /** Middle of a cell on the screen. */
+  const cellAt = async (cell) => {
+    const { x, y, width, height } = await frame();
+    return [x + (cell % SIDE + 0.5) * width / SIDE, y + (Math.floor(cell / SIDE) + 0.5) * height / SIDE];
+  };
+  const still = () => until('map at rest', async () => {
+    const places = [];
+    for (let i = 0; i < 3; i += 1) {
+      places.push(JSON.stringify(await frame()));
+      await new Promise((done) => { setTimeout(done, 120); });
+    }
+    return new Set(places).size === 1;
+  });
 
   await blocked('Прогноза ещё нет');
   // The tab of departures brings its own files and asks for nothing else.
   const start = seen.requests.map((url) => url.replace(origin, ''));
   const tab = ['/assets/departures.css', '/assets/departures.js', '/assets/summary.js'];
   assert.deepEqual(start.filter((url) => !url.startsWith('data:') && !tab.includes(url)).sort(),
-    ['/', '/assets/app.js', '/assets/data.js', '/assets/style.css', '/map/v1/status']);
+    ['/', ...['JetBrainsMono-Bold.woff2', 'JetBrainsMono-Regular.woff2', 'app.js', 'data.js', 'leaflet.css', 'leaflet.js', 'map.js',
+      'plots.js', 'style.css', 'table.js', 'theme.js'].map((name) => `/assets/${name}`), '/map/v1/status']);
   await fits();
   await picture('empty');
 
   await ask('import 1');
   await look();
   await becomes({ seq: 1, hour: 0, layer: 't2', cell: STATION });
+  await until('map', () => run('document.querySelectorAll("#weather, .name.hut").length > 1'));
+  await still();
   await fits();
   assert.match(await text('banner'), /ДЕМО/);
-  assert.match(await text('credits'), /Copernicus/);
+  assert.match(await text('credits'), /Copernicus.*OpenStreetMap.*ODbL/);
+  assert.match(await run('document.querySelector("#map").innerText'), /© участники OpenStreetMap/);
   assert.match(await text('release'), /Выпуск 1: свежий.*возраст 0 ч, впереди 72 ч с 1 янв\.?, 06:00\./);
   await picture('phone');
-  const small = await run(`[...document.querySelectorAll('button, select, input[type=range]')]
-    .filter((control) => control.checkVisibility() && (control.offsetWidth < 44 || control.offsetHeight < 44)).map((control) => control.id)`);
+  const small = await run(`[...document.querySelectorAll('button, select, summary, input[type=range], #map a')]
+    .filter((control) => control.checkVisibility() && (control.offsetWidth < 44 || control.offsetHeight < 44)).map((control) => control.outerHTML)`);
   assert.deepEqual(small, []);
 
   const { anchor } = await (await get('/releases/1')).json();
@@ -41,26 +65,79 @@ await inChrome(async ({
     const point = await (await get(`/releases/${seq}/point?col=${cell % SIDE}&row=${Math.floor(cell / SIDE)}&first=${hour}&count=1`)).json();
     const rows = await run(`[...document.querySelectorAll('#values div')].map((row) => [...row.children].map((part) => part.textContent))`);
     assert.deepEqual(rows, [...describe(point.series[0]), ['Доля ледника', `${point.ice_percent} %`]]);
-    assert.ok((await text('place')).includes(`${point.z_m} м`));
+    assert.ok((await text('ground')).includes(`Рельеф ${point.z_m} м`));
+    const { t2, chill, range, tiles } = glance(point.series[0]);
+    assert.deepEqual([await text('t2'), await text('chill'), await text('range')], [t2, chill, range]);
+    const drawn = await run(`[...document.querySelectorAll('#tiles div')].map((tile) => tile.textContent.replace('↑ ', ''))`);
+    assert.deepEqual(drawn, tiles.map((parts) => parts.join('')));
+    const charts = await run(`[...document.querySelectorAll('.plot b')].map((value) => value.textContent)`);
+    assert.deepEqual(charts, CHARTS.map(({ read }) => read(point.series[0])));
   };
   await matches();
 
-  // Point: touch, buttons and keys.
-  await tap('map', 100.5 / SIDE, 40.5 / SIDE);
-  await until('touched cell', async () => {
-    const { cell } = await shown();
-    return Math.abs(cell % SIDE - 100) <= 1 && Math.abs(Math.floor(cell / SIDE) - 40) <= 1;
-  });
+  // Point: the touched cell is the chosen one, close up and after the map was moved as well.
+  const touchCell = async (cell, slack = 0) => {
+    await touch(...await cellAt(cell));
+    await until(`cell ${cell}`, async () => {
+      const now = (await shown()).cell;
+      return Math.max(Math.abs(now % SIDE - cell % SIDE), Math.abs(Math.floor(now / SIDE) - Math.floor(cell / SIDE))) <= slack;
+    });
+  };
+  await touchCell(40 * SIDE + 100, 1);
   await matches();
-  let { cell } = await shown();
-  for (const [id, step] of [['north', -SIDE], ['east', 1], ['south', SIDE], ['west', -1]]) {
-    await tap(id);
-    await becomes({ cell: cell += step });
+  const { width: whole } = await frame();
+  // From afar to near, one press is 0.75 of a doubling.
+  for (let i = 0; i < 2; i += 1) {
+    await run('document.querySelector(".leaflet-control-zoom-in").click()');
+    await still();
   }
-  await run('document.getElementById("map").focus()');
-  for (const [key, step] of [['ArrowDown', SIDE], ['ArrowLeft', -1], ['ArrowUp', -SIDE], ['ArrowRight', 1]]) {
-    await press(key);
-    await becomes({ cell: cell += step });
+  const { width: near } = await frame();
+  assert.ok(near > 2.5 * whole, `${whole} ${near}`);
+  await fits();
+  const middle = await boxOf('#map');
+  const [x, y] = [middle.x + middle.width / 2, middle.y + middle.height / 2];
+  const before = await frame();
+  await touch(x, y, [-90, 70]);
+  await still();
+  const after = await frame();
+  assert.ok(after.x < before.x - 40 && after.y > before.y + 30, 'the map does not follow the finger');
+  const under = Math.floor((y - after.y) / after.height * SIDE) * SIDE + Math.floor((x - after.x) / after.width * SIDE);
+  await touchCell(under - 3 * SIDE - 5);
+  await touchCell(under + 4 * SIDE + 6);
+  await matches();
+  await picture('phone-near');
+  // The picture changes the size of the window for a moment, the map takes it in.
+  await new Promise((done) => { setTimeout(done, 500); });
+  await still();
+
+  // The background and the forecast have the same metres: the hut of OSM is in the cell of the station.
+  await tap('station');
+  await becomes({ cell: STATION });
+  await still();
+  await until('hut of OSM in its cell', async () => {
+    const apart = await run(`(() => {
+      const middle = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return [x + width / 2, y + height / 2]; };
+      const hut = [...document.querySelectorAll('.name.hut')].find((name) => name.textContent.startsWith('Хижина Рацека'));
+      if (!hut) return null;
+      const [one, other] = [hut.querySelector('i'), document.querySelector('.ring')].map(middle);
+      return Math.hypot(one[0] - other[0], one[1] - other[1]);
+    })()`);
+    return apart !== null && apart * 5010 / (await frame()).width < 45;
+  });
+
+  // Beyond the frame there is only the map.
+  await run('document.querySelector(".leaflet-control-zoom-out").click()');
+  await still();
+  const box = await frame();
+  await touch(box.x + box.width + 12, box.y + box.height / 2);
+  await until('explanation', async () => /прогноза нет/.test(await text('pin')));
+  assert.equal((await shown()).cell, STATION);
+  await until('value again', async () => !/прогноза нет/.test(await text('pin')));
+
+  let cell = STATION;
+  for (const [right, down] of [[0, 1], [-1, 0], [0, -1], [1, 0]]) {
+    await step(right, down);
+    await becomes({ cell: cell += right + down * SIDE });
   }
   await press('ArrowRight', 8);
   await becomes({ cell: cell += 10 });
@@ -80,12 +157,50 @@ await inChrome(async ({
   assert.equal(await text('time'), hourLabel(anchor, 71));
   assert.equal(await run('document.getElementById("next").disabled'), true);
   await matches();
-  await tap('plot', (56 + 624 * 40 / 71) / 690);
-  await until('hour of the plot', async () => Math.abs((await shown()).hour - 40) <= 1);
+  const chart = await boxOf('.plot canvas');
+  await touch(chart.x + 30 + (chart.width - 30) * 40.5 / 72, chart.y + chart.height / 2);
+  await becomes({ hour: 40 });
+  await matches();
+  const strip = await boxOf('#hour');
+  await touch(strip.x + strip.width * 50.5 / 72, strip.y + strip.height / 2);
+  await becomes({ hour: 50 });
+  assert.ok(Math.abs(await run(`document.querySelector('#scale .cursor').getBoundingClientRect().x`) - strip.x - strip.width * 50.5 / 72) < 2);
+
+  // The numbers follow the hand at once, the node is asked only for the hours that are drawn.
+  const planes = () => seen.requests.filter((url) => url.includes('/layers/')).length;
+  const read = planes();
+  await run(`(() => {
+    const range = document.getElementById('hour');
+    for (let hour = 49; hour >= 20; hour -= 1) { range.value = hour; range.dispatchEvent(new Event('input')); }
+  })()`);
+  assert.equal(await text('time'), hourLabel(anchor, 20));
+  await becomes({ hour: 20 });
+  assert.ok(planes() - read <= 2, `${planes() - read} layers were read`);
   await matches();
 
+  // The table holds the same numbers, and a touch in it chooses the hour.
+  await tap('as-table');
+  const column = (hour) => run(`[...document.querySelectorAll('td[data-hour="${hour}"]')].map((cell) => cell.textContent)`);
+  const at20 = await (await get('/releases/1/point?col=25&row=17&first=20&count=1')).json();
+  assert.equal((await column(20))[1], String(Math.round(at20.series[0].t2)).replace('-', '−'));
+  await run(`document.querySelector('td[data-hour="22"]').click()`);
+  await becomes({ hour: 22 });
+  assert.equal(await run(`document.querySelectorAll('.chosen').length`), 6);
+  await fits();
+  await picture('phone-table');
+  await tap('as-plots');
+  await matches();
+
+  // The theme is chosen by hand and stays.
+  const theme = () => run('document.documentElement.dataset.theme');
+  const first = await theme();
+  await tap('theme');
+  assert.notEqual(await theme(), first);
+  await picture('phone-other-theme');
+  await tap('theme');
+  assert.equal(await theme(), first);
+
   // Every layer is drawn, and the corners tell north from south and west from east.
-  await run(`document.getElementById('ice').click()`);
   const ground = decode(await (await get('/releases/1/static')).arrayBuffer(), 2);
   const terrain = { height: ground.subarray(0, CELLS), glacier: ground.subarray(CELLS) };
   const corners = [0, SIDE - 1, CELLS - SIDE, CELLS - 1];
@@ -101,8 +216,8 @@ await inChrome(async ({
     }
     const drawn = await run(`(() => {
       const context = new OffscreenCanvas(668, 668).getContext('2d', { willReadFrequently: true });
-      context.drawImage(document.getElementById('map'), 0, 0);
-      return [[0, 0], [664, 0], [0, 664], [664, 664]].map(([x, y]) => [...context.getImageData(x, y, 1, 1).data].slice(0, 3));
+      context.drawImage(document.getElementById('weather'), 0, 0);
+      return [[0, 0], [667, 0], [0, 667], [667, 667]].map(([x, y]) => [...context.getImageData(x, y, 1, 1).data].slice(0, 3));
     })()`);
     corners.forEach((corner, i) => {
       const wanted = cellColor(layer, planes, corner);
@@ -116,6 +231,33 @@ await inChrome(async ({
   }
   const heights = corners.map((corner) => cellColor(LAYERS.find(({ id }) => id === 'height'), terrain, corner).join());
   assert.equal(new Set(heights).size, 4, 'corners do not tell the sides of the map');
+
+  await choose('none');
+  await becomes({ layer: 'none' });
+  assert.equal(await text('pin'), '');
+  assert.equal(await run(`document.getElementById('weather').getContext('2d').getImageData(300, 300, 1, 1).data[3]`), 0);
+
+  // A gap is told as a gap everywhere, never as a zero.
+  await run(`window.answer = window.fetch;
+    window.fetch = async (path, options) => {
+      const answer = await window.answer(path, options);
+      if (!path.includes('/point')) return answer;
+      const point = await answer.json();
+      for (const field of Object.keys(point.series[${hour}])) if (field !== 'start') point.series[${hour}][field] = null;
+      return new Response(JSON.stringify(point));
+    }`);
+  await step(1, 0);
+  await becomes({ cell: STATION + 1, hour });
+  assert.equal(await text('t2'), 'нет данных');
+  await tap('as-table');
+  assert.deepEqual(await column(hour), ['—', '—', '—', '—', '—']);
+  await tap('as-plots');
+  assert.doesNotMatch(await run(`document.getElementById('tiles').innerText + document.getElementById('plots').querySelector('b').innerText`), /\d/);
+  assert.equal(await run(`[...document.querySelectorAll('.dot')].every((dot) => dot.hidden)`), true);
+  await picture('phone-gap');
+  await run('window.fetch = window.answer');
+  await tap('station');
+  await becomes({ cell: STATION });
 
   await screen(1280, 800, false);
   await choose('wind');
@@ -159,10 +301,10 @@ await inChrome(async ({
   // Touching the page does not put off the next question about the status.
   const asks = () => seen.requests.filter((url) => url.endsWith('/status')).length;
   const sleep70 = `Date.now = ((real) => () => real() + 70_000)(Date.now)`;
-  let before = asks();
+  const asked = asks();
   await run(sleep70);
-  await tap('north');
-  await until('question about the status', () => asks() > before, 5000);
+  await step(0, -1);
+  await until('question about the status', () => asks() > asked, 5000);
   await until('confirmed status', async () => (await text('blocked')) === '');
   await tap('station');
   await becomes({ cell: STATION });

@@ -13,16 +13,20 @@ use crate::http::{Refusal, Tag, Tagged};
 
 /// Even a mistake in the page cannot load anything from another address.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-                      img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                      img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
+const TEXT: &str = "text/plain; charset=utf-8";
+const JSON: &str = "application/json";
+const JPEG: &str = "image/jpeg";
+const FONT: &str = "font/woff2";
 
 const INDEX: &str = include_str!("../web/index.html");
 /// The tab goes before the section that it shares the place with.
 #[cfg(feature = "departures")]
 const DEPARTURES: [&str; 2] = [
-    r#"<section aria-label="Час и точка">"#,
+    r#"<section id="hours" aria-label="По часам">"#,
     include_str!("../web/departures.html"),
 ];
 
@@ -50,7 +54,24 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Result<impl Into
     let (content_type, body): (_, &[u8]) = match name.as_str() {
         "app.js" => (SCRIPT, include_bytes!("../web/app.js")),
         "data.js" => (SCRIPT, include_bytes!("../web/data.js")),
+        "map.js" => (SCRIPT, include_bytes!("../web/map.js")),
+        "plots.js" => (SCRIPT, include_bytes!("../web/plots.js")),
+        "table.js" => (SCRIPT, include_bytes!("../web/table.js")),
+        "theme.js" => (SCRIPT, include_bytes!("../web/theme.js")),
         "style.css" => (CSS, include_bytes!("../web/style.css")),
+        "licenses.txt" => (TEXT, include_bytes!("../web/licenses.txt")),
+        "base.json" => (JSON, include_bytes!("../web/terrain/base.json")),
+        "relief.jpg" => (JPEG, include_bytes!("../web/terrain/relief.jpg")),
+        "leaflet.js" => (SCRIPT, include_bytes!("../web/vendor/leaflet.js")),
+        "leaflet.css" => (CSS, include_bytes!("../web/vendor/leaflet.css")),
+        "JetBrainsMono-Regular.woff2" => (
+            FONT,
+            include_bytes!("../web/vendor/JetBrainsMono-Regular.woff2"),
+        ),
+        "JetBrainsMono-Bold.woff2" => (
+            FONT,
+            include_bytes!("../web/vendor/JetBrainsMono-Bold.woff2"),
+        ),
         #[cfg(feature = "departures")]
         "departures.js" => (SCRIPT, include_bytes!("../web/departures.js")),
         #[cfg(feature = "departures")]

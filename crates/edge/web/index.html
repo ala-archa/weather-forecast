@@ -1,56 +1,97 @@
 <!doctype html>
 <html lang="ru">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ала-Арча · прогноз</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/leaflet.css">
 <link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/theme.js"></script>
+<script defer src="/assets/leaflet.js"></script>
 <script type="module" src="/assets/app.js"></script>
 <body>
 <div id="top">
+  <header>
+    <h1>Ала-Арча</h1>
+    <span id="fresh"></span>
+    <button id="theme" aria-label="Тёмная тема" aria-pressed="false"></button>
+  </header>
   <p id="banner" role="alert" hidden></p>
   <p id="warning" role="alert" hidden></p>
 </div>
 <noscript>Для карты нужен JavaScript.</noscript>
 <main>
-  <header>
-    <h1>Ала-Арча</h1>
-    <p id="release" aria-live="polite">Загрузка…</p>
-    <p id="sources" class="small"></p>
-  </header>
   <p id="blocked" role="alert" hidden></p>
   <div id="forecast" hidden>
-    <section aria-label="Карта">
-      <label class="wide">Слой <select id="layer"></select></label>
-      <canvas id="map" width="668" height="668" tabindex="0" role="application"
-        aria-label="Карта участка, север сверху. Стрелки двигают точку, с Shift на десять ячеек"></canvas>
+    <section id="now" aria-label="Час и точка">
+      <div class="head">
+        <h2 id="place"></h2>
+        <button id="station" class="quiet">К хижине</button>
+      </div>
+      <p id="ground" class="small"></p>
+      <p id="moment"></p>
+      <div class="hero">
+        <strong id="t2"></strong>
+        <dl>
+          <div><dt>ощущается</dt><dd id="chill"></dd></div>
+          <div><dt>вероятный диапазон</dt><dd id="range"></dd></div>
+        </dl>
+      </div>
+      <dl id="tiles"></dl>
+      <p id="remarks" hidden></p>
+      <details>
+        <summary>Все величины часа</summary>
+        <dl id="values" class="rows"></dl>
+      </details>
+    </section>
+    <section id="area" aria-label="Карта">
+      <div id="layers">
+        <div id="main-layers" class="chips" role="group" aria-label="Слой карты"></div>
+        <select id="layer" aria-label="Другие слои"></select>
+      </div>
+      <div id="frame">
+        <div id="map" tabindex="0" role="application"
+          aria-label="Карта, север сверху. Стрелки двигают точку, с Shift на десять ячеек, плюс и минус меняют масштаб"></div>
+        <output id="pin"></output>
+      </div>
       <div id="legend"></div>
       <p id="note" class="small"></p>
-      <div class="buttons">
-        <button id="west" aria-label="Точку на ячейку западнее">←</button>
-        <button id="north" aria-label="Точку на ячейку севернее">↑</button>
-        <button id="south" aria-label="Точку на ячейку южнее">↓</button>
-        <button id="east" aria-label="Точку на ячейку восточнее">→</button>
-        <button id="station">Станция</button>
-      </div>
-      <label class="check"><input id="ice" type="checkbox" checked> Ледники, контуры 1994 и 2002 годов</label>
     </section>
-    <section aria-label="Час и точка">
-      <div class="buttons">
-        <button id="back" aria-label="Предыдущий час">−1 ч</button>
+    <section id="hours" aria-label="По часам">
+      <div class="head">
+        <h2>По часам</h2>
+        <div class="switch" role="group" aria-label="Вид">
+          <button id="as-plots" aria-pressed="true">Графики</button>
+          <button id="as-table" aria-pressed="false">Таблица</button>
+        </div>
+      </div>
+      <div id="days" class="chips" role="group" aria-label="Перейти к дню"></div>
+      <div id="plots"></div>
+      <div id="table" tabindex="0" role="region" aria-label="Таблица по часам" hidden></div>
+    </section>
+    <nav id="dock" aria-label="Час прогноза">
+      <button id="back" aria-label="Предыдущий час">‹</button>
+      <div id="strip">
         <strong id="time" aria-live="polite"></strong>
-        <button id="next" aria-label="Следующий час">+1 ч</button>
+        <div id="scale">
+          <canvas></canvas>
+          <i class="cursor"></i>
+          <input id="hour" type="range" aria-label="Час прогноза">
+        </div>
       </div>
-      <input id="hour" type="range" aria-label="Час прогноза">
-      <h2 id="place"></h2>
-      <dl id="values"></dl>
-      <h3>Температура, °C</h3>
-      <canvas id="plot" width="690" height="200" role="img" aria-label="Температура в точке по часам. Нажатие выбирает час"></canvas>
-    </section>
+      <button id="next" aria-label="Следующий час">›</button>
+    </nav>
   </div>
   <footer class="small">
-    <p>Оценка по рельефу, шаг сетки 30 м. Время Бишкека.</p>
-    <p id="credits"></p>
+    <p id="release" aria-live="polite">Загрузка…</p>
+    <p id="sources"></p>
+    <details>
+      <summary>Как считается прогноз</summary>
+      <p>Оценка по рельефу, шаг сетки 30 м. Время Бишкека. Прогноз есть только внутри рамки на карте.</p>
+      <p id="lasting"></p>
+      <p id="credits"></p>
+      <p><a href="/assets/licenses.txt">Лицензии карты, шрифта и программ</a></p>
+    </details>
   </footer>
 </main>
 </body>

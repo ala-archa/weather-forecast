@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { CHARTS, rangeOf, runsOf } from '../plots.js';
 import {
-  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, bannerOf, cellColor, colorOf, credits, decode, describe, flagNames,
-  hourLabel, local, moveOffset, rgb, sourcesText, trust, valueAt, windText,
+  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cellColor, cellValue, colorOf, credits, decode, describe,
+  flagNames, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, sourcesText, trust, valueAt,
+  waterText, windText,
 } from '../data.js';
 
 const layer = (id) => LAYERS.find((found) => found.id === id);
@@ -33,9 +35,11 @@ test('a gap is never shown as a number', () => {
 });
 
 test('colors stay inside of the scale', () => {
-  assert.deepEqual(colorOf(layer('t2'), -99), rgb('#0e3d7e'));
-  assert.deepEqual(colorOf(layer('t2'), 0), rgb('#efefef'));
-  assert.deepEqual(colorOf(layer('t2'), 99), rgb('#8f1d1e'));
+  assert.deepEqual(colorOf(layer('t2'), -99), rgb('#1c0c3a'));
+  assert.deepEqual(colorOf(layer('t2'), 0), rgb('#f4f1e4'));
+  assert.deepEqual(colorOf(layer('t2'), 99), rgb('#9c1f1d'));
+  assert.deepEqual(colorOf(layer('t2'), 0.9), colorOf(layer('t2'), 0));
+  assert.notDeepEqual(colorOf(layer('t2'), 1.1), colorOf(layer('t2'), 0));
 });
 
 test('time is that of Bishkek', () => {
@@ -90,4 +94,59 @@ test('the oldest run is told apart from the age of the release', () => {
     sources: [{ id: 'gfs', init: '2026-01-01T06:00:00Z' }, { id: 'icon', init: '2026-01-01T00:00:00Z' }],
   };
   assert.match(sourcesText(manifest, 1), /^Источники: gfs, icon\. .* начат 1 янв.*, 06:00, 13 ч назад\.$/);
+});
+
+const GAP = Object.fromEntries(['t2', 'chill', 't_p10', 't_p90', 'wind_speed', 'wind_from_deg', 'gust', 'precip', 'p_wet',
+  'cloud', 'rh2', 'snowline', 'freezing', 'ps', 'phase', 'snow_state', 'flags'].map((field) => [field, null]));
+
+test('the hour at a glance has no numbers where there are none', () => {
+  const { t2, chill, range, tiles } = glance(GAP);
+  assert.doesNotMatch([t2, chill, range, ...tiles.flat()].join(), /\d/);
+  for (const { read } of CHARTS) assert.doesNotMatch(read(GAP).replace('0 °C', ''), /\d/);
+});
+
+test('small numbers keep their meaning', () => {
+  assert.deepEqual([null, 0, 0.01, 0.05, 1.26].map(waterText), ['—', '0', '<0,1', '0,1', '1,3']);
+  const warm = { ...GAP, t_p10: -17.4, t_p90: -17.1 };
+  assert.equal(glance(warm).range, '−17,4 … −17,1\u00a0°C');
+  assert.equal(glance({ ...warm, t_p90: -14.6 }).range, '−17 … −15\u00a0°C');
+  assert.deepEqual(glance({ ...GAP, precip: 0.01, phase: 3 }).tiles[2], ['Осадки', '<0,1\u00a0мм', 'снег, за час']);
+  assert.deepEqual(glance({ ...GAP, precip: 0, p_wet: 7 }).tiles[2], ['Осадки', 'нет', 'вероятность 7\u00a0%']);
+});
+
+test('remarks of the hour are told apart from the limits of the method', () => {
+  assert.deepEqual(passingNames(1 | 2 | 4 | 8 | 32 | 64 | 128), ['мало источников', 'не хватает входных данных']);
+  assert.equal(lastingTexts(1 | 2 | 8 | 64).length, 2);
+  // Every remark is told in one of the two places.
+  for (let bit = 0; bit < 10; bit += 1) {
+    if (bit !== 6) assert.equal(passingNames(1 << bit).length + lastingTexts(1 << bit).length, 1, String(bit));
+  }
+});
+
+test('lines of a chart stop at a gap', () => {
+  const series = [1, null, 3, 4, null].map((t2) => ({ ...GAP, t2 }));
+  assert.deepEqual(runsOf('t2', series), [[0], [2, 3]]);
+  assert.deepEqual(rangeOf(CHARTS[0], series), { low: 0, high: 5 });
+  assert.equal(rangeOf(CHARTS[0], [GAP]), null);
+  assert.deepEqual(rangeOf(CHARTS[2], [{ ...GAP, precip: 0 }]), { low: 0, high: 1 });
+});
+
+test('a value of the map is that of its cell', () => {
+  assert.equal(cellValue(layer('wind'), { u10: [30], v10: [-40] }, 0), 5);
+  assert.equal(cellValue(layer('wind'), { u10: [MISSING], v10: [0] }, 0), null);
+  assert.equal(cellValue(layer('height'), { height: [3369] }, 0), 3369);
+  assert.equal(cellValue(layer('phase'), { phase: [3] }, 0), null);
+});
+
+test('nights are those of Ala-Archa', () => {
+  // In Bishkek the sun is up from about 8:32 to 17:39 on 1 January and from 5:25 to 20:43 on 21 June.
+  for (const [moment, up] of [['01-01T02:15', false], ['01-01T02:50', true], ['01-01T11:20', true], ['01-01T11:55', false],
+    ['06-20T23:10', false], ['06-20T23:40', true], ['06-21T14:30', true], ['06-21T15:00', false]]) {
+    assert.equal(isDay(Date.parse(`2027-${moment}:00Z`)), up, moment);
+  }
+});
+
+test('age is told in minutes, then in hours', () => {
+  assert.deepEqual([-5, 59 * 60_000, 3_600_000, 90 * 60_000].map(agoText),
+    ['обновлён 0 мин назад', 'обновлён 59 мин назад', 'обновлён 1 ч назад', 'обновлён 1 ч назад']);
 });

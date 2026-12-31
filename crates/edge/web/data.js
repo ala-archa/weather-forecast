@@ -29,24 +29,33 @@ export const MULTIPLIERS = {
 };
 
 const BLUE = ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'];
-const AROUND_ZERO = ['#0e3d7e', '#257de0', '#9dc8f7', '#efefef', '#f6b0b0', '#ec4647', '#8f1d1e'];
+/** Every color is 6 °C away from the next, the pale one is at zero. */
+const AROUND_ZERO = [
+  '#1c0c3a', '#33195f', '#4a45a3', '#2f72bf', '#46a5cf', '#9ed4dc', '#f4f1e4', '#f6c173', '#e8743b', '#9c1f1d',
+];
+const CALM_TO_STORM = ['#eef3ee', '#a9d3b8', '#f0c75e', '#e0702f', '#7c1235'];
+const WATER = ['#f1f1ee', '#a9d0f2', '#5f9fe0', '#1f5fb4', '#2c1a6b'];
+const SKY = ['#7db7e8', '#cdd6dd', '#8b929b'];
 export const HATCH = null;
 
 const scale = (id, name, unit, min, max, fields = [id], more = {}) =>
   ({ id, name, unit, min, max, fields, colors: BLUE, ...more });
-const cold = { colors: AROUND_ZERO };
+const cold = { colors: AROUND_ZERO, step: 2 };
 const interval = { interval: true };
 
-/** Everything that can be chosen. Scales are constant, so hours can be compared. */
+/**
+ * Everything that can be chosen. Scales are constant, so hours can be compared.
+ * With a `step` the values are drawn in bands of that width.
+ */
 export const LAYERS = [
-  scale('t2', 'Температура', '°C', -30, 30, ['t2'], cold),
-  scale('t_p10', 'Температура, холодный вариант (10 %)', '°C', -30, 30, ['t_p10'], cold),
-  scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -30, 30, ['t_p90'], cold),
-  scale('chill', 'Ветроохлаждение', '°C', -30, 30, ['chill'], cold),
-  scale('wind', 'Ветер', 'м/с', 0, 25, ['u10', 'v10']),
-  scale('gust', 'Порывы', 'м/с', 0, 35, ['gust'], interval),
+  scale('t2', 'Температура', '°C', -36, 18, ['t2'], cold),
+  scale('t_p10', 'Температура, холодный вариант (10 %)', '°C', -36, 18, ['t_p10'], cold),
+  scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -36, 18, ['t_p90'], cold),
+  scale('chill', 'Ветроохлаждение', '°C', -36, 18, ['chill'], cold),
+  scale('wind', 'Ветер', 'м/с', 0, 24, ['u10', 'v10'], { colors: CALM_TO_STORM, step: 2 }),
+  scale('gust', 'Порывы', 'м/с', 0, 36, ['gust'], { ...interval, colors: CALM_TO_STORM, step: 3 }),
   scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], interval),
-  scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], interval),
+  scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], { ...interval, colors: WATER }),
   scale('p_wet', 'Вероятность осадков', '%', 0, 100, ['p_wet'], interval),
   scale('phase', 'Фаза осадков', '', 0, 0, ['phase'], {
     interval: true,
@@ -63,9 +72,9 @@ export const LAYERS = [
   }),
   scale('freezing', 'Уровень 0 °C', 'м', 1500, 5500),
   scale('rh2', 'Влажность', '%', 0, 100),
-  scale('cloud', 'Облачность', '%', 0, 100),
+  scale('cloud', 'Облачность', '%', 0, 100, ['cloud'], { colors: SKY, step: 10 }),
   scale('ps', 'Давление у поверхности', 'гПа', 540, 700),
-  scale('flags', 'Качество: число замечаний', '', 0, 5),
+  scale('flags', 'Качество: число замечаний', '', 0, 5, ['flags'], { step: 1 }),
   scale('height', 'Высота', 'м', 3100, 4900, []),
   scale('glacier', 'Доля ледника', '%', 0, 100, []),
 ];
@@ -77,8 +86,21 @@ const FLAGS = [
   'не хватает входных данных', 'фаза неточна', 'запасной рельеф',
 ];
 const SYNTHETIC = 64;
+/** Limits of the method that hold for every release, told once and not with every hour. */
+const LASTING = {
+  2: 'Рельеф в моделях отличается от настоящего, поэтому значения пересчитаны на высоту точки.',
+  4: 'Не у всех моделей есть данные по высотам, тогда перепад температуры с высотой берётся у другой модели.',
+  8: 'Осадки приходят из моделей суммой за несколько часов и разделены между этими часами.',
+  32: 'Вероятности ещё не сверены с измерениями.',
+};
 
 export const flagNames = (flags) => FLAGS.filter((_, bit) => flags & (1 << bit));
+
+/** Remarks about this very hour, without those that hold always. The banner tells about a demo. */
+export const passingNames = (flags) =>
+  flagNames(flags & ~SYNTHETIC & ~Object.keys(LASTING).reduce((all, bit) => all | bit, 0));
+
+export const lastingTexts = (flags) => Object.entries(LASTING).filter(([bit]) => flags & bit).map(([, text]) => text);
 
 /** Planes of little-endian numbers, whatever the order of the device is. */
 export function decode(buffer, planes = 1) {
@@ -96,7 +118,8 @@ export function valueAt(plane, cell, multiplier) {
 /** Color of a value on the scale of its layer. */
 export function colorOf(layer, value) {
   if (value === null) return HATCH;
-  const place = Math.min(1, Math.max(0, (value - layer.min) / (layer.max - layer.min)));
+  const shown = layer.step ? Math.round(value / layer.step) * layer.step : value;
+  const place = Math.min(1, Math.max(0, (shown - layer.min) / (layer.max - layer.min)));
   const steps = layer.colors.length - 1;
   const step = Math.min(steps - 1, Math.floor(place * steps));
   const part = place * steps - step;
@@ -105,6 +128,15 @@ export function colorOf(layer, value) {
 }
 
 export const rgb = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+
+/** Number of a cell of a layer in its unit. Null for a gap and for a layer of names. */
+export function cellValue(layer, planes, cell) {
+  if (layer.codes) return null;
+  const [first, second] = (layer.fields.length ? layer.fields : [layer.id])
+    .map((field) => valueAt(planes[field], cell, MULTIPLIERS[field] ?? 1));
+  if (layer.id !== 'wind') return first;
+  return first === null || second === null ? null : Math.hypot(first, second);
+}
 
 /** Color of a cell of a chosen layer from its planes. */
 export function cellColor(layer, planes, cell) {
@@ -117,15 +149,11 @@ export function cellColor(layer, planes, cell) {
     const state = layer.states[get('snow_state')];
     return state ? rgb(state[1]) : colorOf(layer, get('snowline'));
   }
-  if (layer.id === 'wind') {
-    const [u, v] = [get('u10'), get('v10')];
-    return colorOf(layer, u === null || v === null ? null : Math.hypot(u, v));
-  }
   if (layer.id === 'flags') {
     const flags = get('flags');
-    return colorOf(layer, flags === null ? null : flagNames(flags & ~SYNTHETIC).length);
+    return colorOf(layer, flags === null ? null : passingNames(flags).length);
   }
-  return colorOf(layer, get(layer.id));
+  return colorOf(layer, cellValue(layer, planes, cell));
 }
 
 const ZONE = 'Asia/Bishkek';
@@ -154,6 +182,31 @@ export function local(ms) {
   return { day: `${found.day} ${found.month}`, time: `${found.hour}:${found.minute}` };
 }
 
+const partsOfDay = inBishkek('ru', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit' });
+
+/** Weekday, day, month and hour in Bishkek. */
+export const calendar = (ms) => partsOfDay(ms);
+
+const DEGREE = Math.PI / 180;
+/** Middle of the area. */
+const PLACE = { lat: 42.517 * DEGREE, lonHours: 74.55 / 15 };
+/** The upper edge of the sun is at the horizon, with the refraction of the air. */
+const RISE = Math.sin(-0.833 * DEGREE);
+
+/** Whether the sun is up over a flat horizon. Good to some minutes, enough to shade the night. */
+export function isDay(ms) {
+  const days = ms / 86_400_000 - 10957.5;
+  const anomaly = (357.53 + 0.9856 * days) * DEGREE;
+  const mean = 280.46 + 0.98565 * days;
+  const longitude = (mean + 1.915 * Math.sin(anomaly) + 0.02 * Math.sin(2 * anomaly)) * DEGREE;
+  const declination = Math.asin(0.3978 * Math.sin(longitude));
+  const ascension = Math.atan2(0.9175 * Math.sin(longitude), Math.cos(longitude)) / DEGREE;
+  const equation = ((mean - ascension + 180) % 360 + 360) % 360 - 180;
+  const angle = ((ms / HOUR_MS) % 24 + PLACE.lonHours + equation / 15 - 12) * 15 * DEGREE;
+  return Math.sin(PLACE.lat) * Math.sin(declination)
+    + Math.cos(PLACE.lat) * Math.cos(declination) * Math.cos(angle) > RISE;
+}
+
 export const hourStart = (anchor, offset) => Date.parse(anchor) + offset * HOUR_MS;
 
 /** A moment for values at the start of an hour, both ends for those of the whole hour. */
@@ -173,23 +226,60 @@ const NONE = 'нет данных';
 // The space does not break, a number stays with its unit.
 export const number = (value, unit, digits = 0) =>
   value === null ? NONE : `${value.toFixed(digits).replace('-', '−').replace('.', ',')}\u00a0${unit}`;
+/** Bare number for a place that already tells the unit. */
+export const bare = (value, digits = 0) => (value === null ? '—' : number(value, '', digits).trim());
 const POINTS = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'];
+
+const compass = (from) => POINTS[Math.round(from / 45) % 8];
 
 export function windText(speed, from) {
   if (speed === null) return NONE;
   if (from === null) return `штиль, ${number(speed, 'м/с', 1)}`;
-  return `${number(speed, 'м/с', 1)}, с направления ${POINTS[Math.round(from / 45) % 8]} (${from}°)`;
+  return `${number(speed, 'м/с', 1)}, с направления ${compass(from)} (${from}°)`;
+}
+
+const layerOf = (id) => LAYERS.find((layer) => layer.id === id);
+export const phaseName = ({ phase }) => layerOf('phase').codes[phase]?.[0] ?? 'фаза неизвестна';
+export const snowState = ({ snow_state: state }) => layerOf('snowline').states[state]?.[0];
+
+/** From the cold variant to the warm one. */
+function rangeText({ t_p10: cold10, t_p90: warm90 }, digits) {
+  if (cold10 === null || warm90 === null) return NONE;
+  return `${bare(cold10, digits)} … ${number(warm90, '°C', digits)}`;
+}
+
+/** Water of an hour in tenths. A trace is neither nothing nor a tenth. */
+export function waterText(precip) {
+  if (precip === null) return '—';
+  return precip > 0 && precip < 0.05 ? '<0,1' : bare(precip, precip === 0 ? 0 : 1);
+}
+
+/** The hour at a glance: large number, two lines beside it and tiles of name, value and note. */
+export function glance(hour) {
+  const { t2, chill, t_p10: cold10, t_p90: warm90, wind_from_deg: from, precip, p_wet: wet } = hour;
+  const narrow = cold10 !== null && warm90 !== null && cold10.toFixed(0) === warm90.toFixed(0);
+  const chance = wet === null ? '' : `вероятность ${wet}\u00a0%`;
+  return {
+    t2: t2 === null ? NONE : `${bare(t2)}°`,
+    chill: number(chill, '°C'),
+    range: rangeText(hour, narrow ? 1 : 0),
+    tiles: [
+      ['Ветер', number(hour.wind_speed, 'м/с'), hour.wind_speed === null ? '' : from === null ? 'штиль' : `дует с ${compass(from)}`],
+      ['Порывы', number(hour.gust, 'м/с'), 'за час'],
+      ['Осадки', precip === null ? NONE : precip === 0 ? 'нет' : `${waterText(precip)}\u00a0мм`, precip ? `${phaseName(hour)}, за час` : chance],
+      ['Облачность', number(hour.cloud, '%'), ''],
+      ['Граница снега', hour.snowline === null ? '—' : number(hour.snowline, 'м'), hour.snowline === null ? snowState(hour) ?? NONE : 'над уровнем моря'],
+      ['Влажность', number(hour.rh2, '%'), ''],
+    ],
+  };
 }
 
 /** Rows of the card for one hour of the point answer. */
 export function describe(hour) {
-  const phase = LAYERS.find((layer) => layer.id === 'phase').codes[hour.phase]?.[0] ?? 'фаза неизвестна';
-  const state = LAYERS.find((layer) => layer.id === 'snowline').states[hour.snow_state]?.[0];
-  const range = hour.t_p10 === null || hour.t_p90 === null
-    ? NONE : `${number(hour.t_p10, '', 1).trim()} … ${number(hour.t_p90, '°C', 1)}`;
+  const [phase, state] = [phaseName(hour), snowState(hour)];
   return [
     ['Температура воздуха', number(hour.t2, '°C', 1)],
-    ['Вероятный диапазон', range],
+    ['Вероятный диапазон', rangeText(hour, 1)],
     ['Ветроохлаждение, не температура', number(hour.chill, '°C', 1)],
     ['Ветер', windText(hour.wind_speed, hour.wind_from_deg)],
     ['Порывы за час', number(hour.gust, 'м/с', 1)],
@@ -201,7 +291,7 @@ export function describe(hour) {
     ['Влажность', number(hour.rh2, '%')],
     ['Облачность', number(hour.cloud, '%')],
     ['Давление', number(hour.ps, 'гПа', 1)],
-    ['Замечания', hour.flags === null ? NONE : flagNames(hour.flags).join(', ') || 'нет'],
+    ['Замечания', hour.flags === null ? NONE : passingNames(hour.flags).join(', ') || 'нет'],
   ];
 }
 
@@ -256,6 +346,15 @@ export function sourcesText(manifest, age) {
   return `Источники: ${names}. Самый старый расчёт моделей начат ${day}, ${time}, ${old} ч назад.`;
 }
 
+/** How long ago the release was made. */
+export function agoText(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `обновлён ${minutes} мин назад`;
+  return `обновлён ${Math.floor(minutes / 60)} ч назад`;
+}
+
+const OSM = 'Карта: © участники OpenStreetMap, лицензия ODbL 1.0, данные на 31 декабря 2026 года. '
+  + 'Рельеф карты: Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018.';
 const GLACIERS = 'Ледники: RGI 7.0 Consortium (2023), doi:10.5067/f6jmovy5navz, CC BY 4.0, пересчитаны в долю ячейки.';
 const TERRAINS = {
   cop30: 'Рельеф: produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.',
@@ -264,5 +363,5 @@ const TERRAINS = {
 
 export function credits(terrain) {
   const known = Object.keys(TERRAINS).find((id) => terrain.startsWith(id));
-  return `${known ? TERRAINS[known] : `Рельеф: ${terrain}.`} ${GLACIERS}`;
+  return `${known ? TERRAINS[known] : `Рельеф: ${terrain}.`} ${GLACIERS} ${OSM}`;
 }
