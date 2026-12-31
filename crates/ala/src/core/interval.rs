@@ -211,6 +211,8 @@ mod tests {
         let totals = [total("b", 66, 69, 1.5), total("a", 66, 72, 4.0)];
         assert_eq!(amount(hours(69, 72), &totals), Err(NoPart::Absent));
         assert_eq!(amount(hours(66, 69), &totals), Err(NoPart::Absent));
+        let totals = [total("a", 66, 69, 1.5), total("b", 66, 72, 4.0)];
+        assert_eq!(amount(hours(69, 72), &totals), Err(NoPart::Absent));
     }
 
     #[test]
@@ -256,6 +258,9 @@ mod tests {
     fn water_follows_the_hourly_models() {
         let wet = [Some(1.0), Some(0.0), Some(2.0)];
         assert_eq!(spread(6.0, 3, &[&wet]), Some(vec![2.0, 0.0, 4.0]));
+        // Only the proportions matter, not how much water the other model has.
+        let little = [Some(0.125), Some(0.0), Some(0.25)];
+        assert_eq!(spread(6.0, 3, &[&little]), Some(vec![2.0, 0.0, 4.0]));
         let other = [Some(0.0), Some(3.0), Some(0.0)];
         assert_eq!(spread(6.0, 3, &[&wet, &other]), Some(vec![1.0, 3.0, 2.0]));
         // A gap leaves the whole model out, it is not a dry hour.
