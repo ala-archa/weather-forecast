@@ -5,7 +5,7 @@ mod prometheus;
 
 use std::error::Error;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -52,9 +52,33 @@ enum Reading {
     Failed,
 }
 
+/// Journal of the node. Absent while it cannot be opened, everything else works without
+/// it. Held only for the time of one transaction.
+#[derive(Debug, Clone, Default)]
+pub struct SharedJournal(Arc<Mutex<Option<Journal>>>);
+
+impl SharedJournal {
+    pub fn lock(&self) -> MutexGuard<'_, Option<Journal>> {
+        // The database undoes what a panic has left unfinished.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives up a journal in which damage was found, the observer starts another one.
+    pub fn condemn(&self) {
+        let journal = self.lock().take();
+        if let Some(Err(error)) = journal.map(Journal::condemn) {
+            log("journal", format_args!("cannot be put aside: {error}"));
+        }
+    }
+}
+
 /// Starts a thread that records what is observed, or at least that the node works.
-pub fn start(config: &Loaded<EdgeSettings>, clock: Arc<SharedClock>) -> Result<(), Box<dyn Error>> {
+pub fn start(
+    config: &Loaded<EdgeSettings>,
+    clock: Arc<SharedClock>,
+) -> Result<SharedJournal, Box<dyn Error>> {
     let local = &config.node.local;
+    let journal = SharedJournal::default();
     let mut observer = Observer {
         boot: boot_id()?.parse()?,
         root: config.node.root.clone(),
@@ -62,7 +86,7 @@ pub fn start(config: &Loaded<EdgeSettings>, clock: Arc<SharedClock>) -> Result<(
         clock_error_s: config.project.clock.clock_error_s,
         clock,
         journal_days: local.journal_days,
-        journal: None,
+        journal: journal.clone(),
         has_measured: false,
         epoch: None,
         prometheus: Prometheus::new(local.prometheus_url.clone())?,
@@ -83,7 +107,7 @@ pub fn start(config: &Loaded<EdgeSettings>, clock: Arc<SharedClock>) -> Result<(
                 thread::sleep(period);
             }
         })?;
-    Ok(())
+    Ok(journal)
 }
 
 struct Observer {
@@ -100,8 +124,7 @@ struct Observer {
     clock_error_s: u32,
     clock: Arc<SharedClock>,
     journal_days: u32,
-    /// Absent while it cannot be opened, the map works without it.
-    journal: Option<Journal>,
+    journal: SharedJournal,
     has_measured: bool,
     /// The last reported epoch of the journal.
     epoch: Option<Name>,
@@ -120,8 +143,7 @@ impl Observer {
             }
             Err(error) => {
                 if error.is_damage() {
-                    // It is put aside when it is opened again.
-                    self.journal = None;
+                    self.journal.condemn();
                 }
                 let problem = error.to_string();
                 if self.problem.as_ref() != Some(&problem) {
@@ -136,8 +158,9 @@ impl Observer {
     }
 
     fn record(&mut self, is_station_asked: bool) -> Result<(), JournalError> {
-        if self.journal.is_none() {
-            self.journal = Some(self.open()?);
+        if self.journal.lock().is_none() {
+            let journal = self.open()?;
+            *self.journal.lock() = Some(journal);
         }
         // The present comes first, the history can wait.
         let reading = if is_station_asked {
@@ -149,8 +172,9 @@ impl Observer {
         let clock = self.write(reading)?;
         if is_answered && clock == ClockState::Trusted {
             for _ in 0..HISTORY_QUESTIONS {
-                let journal = self.journal.as_ref();
-                let skipped = journal.map(|journal| journal.skipped(WINDOW_S));
+                let journal = self.journal.lock();
+                let skipped = journal.as_ref().map(|journal| journal.skipped(WINDOW_S));
+                drop(journal);
                 let Some(window) = skipped.transpose()?.flatten() else {
                     break;
                 };
@@ -218,7 +242,8 @@ impl Observer {
     fn write(&mut self, reading: Reading) -> Result<ClockState, JournalError> {
         // Measurements arrive when the answer does, not when the question is asked.
         let read_at = self.read_at();
-        let Some(journal) = &mut self.journal else {
+        let mut journal = self.journal.lock();
+        let Some(journal) = journal.as_mut() else {
             return Ok(read_at.clock);
         };
         let (asked, series) = match reading {
@@ -261,8 +286,9 @@ impl Observer {
         let is_due = self
             .cleaned
             .is_none_or(|cleaned| cleaned.elapsed() >= CLEANING_PERIOD);
+        let mut journal = self.journal.lock();
         if let (ClockState::Trusted, Some(now), true, Some(journal)) =
-            (read_at.clock, read_at.shown, is_due, &mut self.journal)
+            (read_at.clock, read_at.shown, is_due, journal.as_mut())
         {
             self.cleaned = Some(Instant::now());
             if let Err(error) = journal.clean(now, self.journal_days) {

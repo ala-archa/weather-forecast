@@ -1,6 +1,7 @@
 //! Private API of the node in the hut, as its only client sees it.
 
 use std::error::Error;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,12 +25,14 @@ use tokio_rustls::TlsConnector;
 use ala::config::ValleyLink;
 use ala::domain::{Seq, Sha256Digest};
 use ala::node::SharedClock;
+use ala::store::Cursor;
 use ala::tls::{Identity, Role};
-use ala::wire::{BlockId, Manifest, Missing, SyncStatus};
+use ala::wire::{Ack, BlockId, Manifest, Missing, Page, SyncStatus};
 
 use super::pace::{Pace, PacedBody};
 
-const ANSWER_MAX_BYTES: usize = 64 * 1024;
+/// A full page of observations with the longest names is the largest one.
+const ANSWER_MAX_BYTES: usize = 256 * 1024;
 const HTTPS_PORT: u16 = 443;
 
 #[derive(Debug, Error)]
@@ -123,7 +126,7 @@ impl Client {
         };
         let stream = time::timeout(self.timeout, connect)
             .await
-            .map_err(|_| LinkError::Timeout)?
+            .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
             .map_err(LinkError::Connect)?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         Ok(Session {
@@ -159,6 +162,29 @@ impl Drop for Session {
 impl Session {
     pub async fn status(&mut self) -> Result<SyncStatus, LinkError> {
         self.json(Method::GET, "/status", Bytes::new()).await
+    }
+
+    /// Events from the cursor on, without one from the beginning of the journal. The last
+    /// known event is asked again: a hut that has gone back to an earlier copy of its
+    /// journal uses the numbers for other events.
+    pub async fn observations(&mut self, cursor: Option<&Cursor>) -> Result<Page, LinkError> {
+        let path = match cursor {
+            Some(Cursor { epoch, through }) => {
+                let after = through.saturating_sub(1);
+                format!("/observations?after={after}&epoch={epoch}")
+            }
+            None => "/observations?after=0".to_owned(),
+        };
+        self.json(Method::GET, &path, Bytes::new()).await
+    }
+
+    pub async fn confirm(&mut self, ack: &Ack) -> Result<(), LinkError> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("{}/observations/ack", self.base))
+            .header(CONTENT_TYPE, "application/json");
+        let body = serde_json::to_vec(ack).map_err(|_| LinkError::Request)?;
+        self.done(request, body.into()).await
     }
 
     pub async fn announce(&mut self, manifest: &Manifest) -> Result<Missing, LinkError> {

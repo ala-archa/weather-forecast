@@ -1,4 +1,4 @@
-//! Delivery of releases to the hut.
+//! Exchange with the hut: releases go there, observations come back.
 //!
 //! The node there tells what it has, so nothing about the delivery is kept here. Only
 //! the last release is of interest: what was missed during an outage is never sent.
@@ -21,11 +21,18 @@ use tokio::time::{self, Instant};
 use ala::config::{Loaded, ValleySettings};
 use ala::domain::{Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::node::{SharedClock, log};
-use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
-use ala::wire::{BLOCK_BYTES, BlockId, MIN_HOURS, Manifest, Missing, Moment, SyncStatus};
+use ala::store::{
+    Accepted, Archive, ArchiveError, Cursor, ReleaseError, ReleaseReader, StoredRelease,
+};
+use ala::wire::{
+    Ack, BLOCK_BYTES, BlockId, MIN_HOURS, Manifest, Missing, Moment, Name, PAGE_SAMPLES, SyncStatus,
+};
 
 use self::client::{Client, LinkError, Session};
 
+/// Pages of observations between two looks at the releases. A month without the link
+/// leaves several hundred of them.
+const PAGES_AT_ONCE: usize = 16;
 const FIRST_DELAY: Duration = Duration::from_secs(2);
 /// How soon a new release is noticed.
 const LOOK_PERIOD: Duration = Duration::from_secs(1);
@@ -47,6 +54,8 @@ enum CourierError {
     Link(#[from] LinkError),
     #[error(transparent)]
     Store(#[from] ReleaseError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
     #[error("the node expects stream {0}")]
     Stream(StreamId),
     #[error("the node does not know the time")]
@@ -58,18 +67,25 @@ enum CourierError {
 }
 
 /// Starts the delivery on its own thread.
-pub fn start(config: &Loaded<ValleySettings>, outbox: PathBuf) -> Result<(), Box<dyn Error>> {
+pub fn start(
+    config: &Loaded<ValleySettings>,
+    outbox: PathBuf,
+    archive: Archive,
+) -> Result<(), Box<dyn Error>> {
     let clock = SharedClock::open(config)?;
     let link = &config.node.link;
     let courier = Courier {
         client: Client::new(link, Arc::clone(&clock))?,
         outbox: ReleaseReader::new(outbox),
+        archive,
         clock,
         stream: config.node.stream.clone(),
         poll: Duration::from_secs(link.poll_seconds.into()),
         max_delay: Duration::from_secs(link.max_backoff_s.into()),
         refused: None,
         confirmed: 0,
+        acknowledged: None,
+        journal_problem: None,
     };
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
@@ -83,6 +99,7 @@ pub fn start(config: &Loaded<ValleySettings>, outbox: PathBuf) -> Result<(), Box
 struct Courier {
     client: Client,
     outbox: ReleaseReader,
+    archive: Archive,
     clock: Arc<SharedClock>,
     stream: StreamId,
     poll: Duration,
@@ -91,6 +108,10 @@ struct Courier {
     refused: Option<(Sha256Digest, Instant)>,
     /// Blocks that the node has confirmed since the last failure.
     confirmed: u32,
+    /// Events that the node knows to be kept here.
+    acknowledged: Option<Cursor>,
+    /// The last reported problem with the observations.
+    journal_problem: Option<String>,
 }
 
 /// What happened to a release that was being sent.
@@ -114,13 +135,25 @@ impl Courier {
             }
             self.confirmed = 0;
             let seen = latest(&self.outbox);
-            match self.deliver().await {
+            let collected = self.collect().await;
+            let has_more = matches!(collected, Ok(true));
+            let delivered = match collected {
+                // Another attempt at once would only wait for the same time.
+                Err(error @ CourierError::Link(LinkError::Connect(_))) => Err(error),
+                collected => {
+                    self.note_collected(collected);
+                    self.deliver().await
+                }
+            };
+            match delivered {
                 Ok(()) => {
                     if problem.take().is_some() {
                         log("courier", "the node answers again");
                     }
                     delay = FIRST_DELAY;
-                    wait_for_newer(&self.outbox, seen, self.poll).await;
+                    if !has_more {
+                        wait_for_newer(&self.outbox, seen, self.poll).await;
+                    }
                 }
                 Err(error) => {
                     let text = error.to_string();
@@ -139,6 +172,10 @@ impl Courier {
                     };
                     let wait = with_jitter(delay).max(asked.unwrap_or_default());
                     let wait = wait.min(LONGEST_WAIT);
+                    if has_more && !is_broken && asked.is_none() {
+                        // The problem does not concern the observations.
+                        continue;
+                    }
                     if is_broken || asked.is_some() {
                         time::sleep(wait).await;
                     } else if wait_for_newer(&self.outbox, seen, wait).await {
@@ -156,6 +193,65 @@ impl Courier {
         if let Some(now) = self.clock.current_time() {
             self.client.identity().check(now);
         }
+    }
+
+    /// A problem with the observations must not stop the releases.
+    fn note_collected(&mut self, collected: Result<bool, CourierError>) {
+        let problem = collected.err().map(|error| error.to_string());
+        if problem != self.journal_problem {
+            match &problem {
+                Some(text) => log("courier", format_args!("observations are delayed: {text}")),
+                None => log("courier", "observations come again"),
+            }
+            self.journal_problem = problem;
+        }
+    }
+
+    /// Takes the next events of the journal over a connection of its own. Tells whether
+    /// there may be more of them.
+    async fn collect(&mut self) -> Result<bool, CourierError> {
+        let mut session = self.client.connect().await?;
+        let status = session.status().await?;
+        if status.stream != self.stream {
+            return Err(CourierError::Stream(status.stream));
+        }
+        for _ in 0..PAGES_AT_ONCE {
+            let cursor = self.archive.cursor()?;
+            let page = match session.observations(cursor.as_ref()).await {
+                // The journal is another one, or a part of it is removed.
+                Err(LinkError::Refused {
+                    status: 409 | 410, ..
+                }) if cursor.is_some() => session.observations(None).await?,
+                page => page?,
+            };
+            let clock = Arc::clone(&self.clock);
+            let now = || trusted_time(&clock);
+            let received_at = now().ok_or(ArchiveError::Clock)?;
+            let accepted = self.archive.accept(&page, received_at, now)?;
+            report(&accepted, &page.epoch);
+            self.acknowledge(&mut session).await?;
+            if page.samples.len() < PAGE_SAMPLES {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Lets the node remove what is kept here.
+    async fn acknowledge(&mut self, session: &mut Session) -> Result<(), CourierError> {
+        let cursor = self.archive.cursor()?;
+        if let Some(Cursor { epoch, through }) = &cursor
+            && *through > 0
+            && cursor != self.acknowledged
+        {
+            let ack = Ack {
+                epoch: epoch.clone(),
+                through: *through,
+            };
+            session.confirm(&ack).await?;
+            self.acknowledged = cursor;
+        }
+        Ok(())
     }
 
     /// Brings the node to the last release over one connection.
@@ -294,6 +390,25 @@ impl Courier {
 
     fn is_worth_finishing(&self, manifest: &Manifest, left: usize) -> bool {
         matches!(self.clock.moment(), Ok(Moment::Trusted(now)) if is_worth(manifest, left, now))
+    }
+}
+
+fn trusted_time(clock: &SharedClock) -> Option<UtcInstant> {
+    match clock.moment() {
+        Ok(Moment::Trusted(now)) => Some(now),
+        Ok(Moment::Untrusted(_)) | Err(_) => None,
+    }
+}
+
+fn report(accepted: &Accepted, epoch: &Name) {
+    if accepted.is_new_epoch {
+        log("courier", format_args!("journal {epoch} is read"));
+    }
+    if let Some((first, last)) = accepted.lost {
+        log(
+            "courier",
+            format_args!("events {first} to {last} of journal {epoch} are lost"),
+        );
     }
 }
 

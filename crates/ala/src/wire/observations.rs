@@ -74,3 +74,11 @@ pub struct Page {
     pub samples: Vec<Sample>,
     pub frames: Vec<Frame>,
 }
+
+/// Confirms that all events up to a number are kept in the valley.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ack {
+    pub epoch: Name,
+    pub through: u64,
+}

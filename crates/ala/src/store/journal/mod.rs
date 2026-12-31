@@ -23,6 +23,8 @@ mod trust;
 
 const DIRECTORY: &str = "journal";
 const DATABASE: &str = "journal.db";
+/// Marks a journal that has to be put aside, although it can be opened.
+const CONDEMNED: &str = "damaged";
 const DATABASE_VERSION: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECONDS_PER_DAY: i64 = 24 * 3600;
@@ -322,7 +324,12 @@ impl Journal {
     /// Continues the journal in the state directory or starts a new one. A damaged one
     /// is put aside, its new directory is returned too.
     pub fn open(root: &Path, min_free_bytes: u64) -> Result<(Self, Option<PathBuf>), JournalError> {
-        match Self::open_existing(root, min_free_bytes) {
+        let opened = if root.join(DIRECTORY).join(CONDEMNED).exists() {
+            Err(JournalError::Damaged("found during its use".to_owned()))
+        } else {
+            Self::open_existing(root, min_free_bytes)
+        };
+        match opened {
             Err(error) if error.is_damage() => {
                 let dir = root.join(DIRECTORY);
                 let aside = root.join(format!("{DIRECTORY}-damaged-{}", new_epoch()?));
@@ -333,6 +340,15 @@ impl Journal {
             }
             result => Ok((result?, None)),
         }
+    }
+
+    /// Closes a journal in which damage was found. The next opening puts it aside: the
+    /// check of the file does not see a wrong value in it.
+    pub fn condemn(self) -> Result<(), JournalError> {
+        let path = self.dir.join(CONDEMNED);
+        File::create(&path)
+            .and_then(|_| sync_dir(&self.dir))
+            .map_err(|source| JournalError::Io { path, source })
     }
 
     fn open_existing(root: &Path, min_free_bytes: u64) -> Result<Self, JournalError> {

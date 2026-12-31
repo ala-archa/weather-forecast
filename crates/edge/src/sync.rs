@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes, HttpBody};
-use axum::extract::rejection::PathRejection;
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -24,13 +24,14 @@ use tokio::time;
 use ala::config::{EdgeSettings, Loaded};
 use ala::domain::{Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::node::{SharedClock, log};
-use ala::store::{Installed, ReleaseError, ReleaseStore, free_bytes};
+use ala::store::{Installed, Journal, JournalError, ReleaseError, ReleaseStore, free_bytes};
 use ala::wire::{
-    AdmissionError, BLOCK_BYTES, BlockId, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing,
-    Moment, ObjectError, ObjectId, SyncStatus,
+    Ack, AdmissionError, BLOCK_BYTES, BlockId, MANIFEST_MAX_BYTES, Manifest, ManifestError,
+    Missing, Moment, Name, ObjectError, ObjectId, Page, SyncStatus,
 };
 
 use crate::http::{Limits, Listener, Refusal, blocking, changing_json};
+use crate::observe::SharedJournal;
 use crate::tls;
 
 /// There is one client. The rest is for its connections that are not closed yet.
@@ -46,6 +47,9 @@ const CERTIFICATE_PERIOD: Duration = Duration::from_secs(24 * 3600);
 /// For the body of one request.
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const COMMIT_MAX_BYTES: usize = 1024;
+const ACK_MAX_BYTES: usize = 1024;
+/// Greatest number of the contract, any program reads it exactly.
+const NUMBER_MAX: u64 = (1 << 53) - 1;
 const BLOCK_DIGEST_HEADER: &str = "x-block-sha256";
 
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
@@ -55,6 +59,11 @@ const CLOCK_UNKNOWN: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "cl
 const NO_SPACE: Refusal = Refusal::new(StatusCode::INSUFFICIENT_STORAGE, "no_space");
 const UNKNOWN: Refusal = Refusal::new(StatusCode::NOT_FOUND, "release_unknown");
 const GONE: Refusal = Refusal::new(StatusCode::GONE, "release_gone");
+// The valley server has to read the journal from its beginning.
+const OTHER_EPOCH: Refusal = Refusal::new(StatusCode::CONFLICT, "epoch_changed");
+const AHEAD: Refusal = Refusal::new(StatusCode::CONFLICT, "cursor_ahead");
+const EVENTS_GONE: Refusal = Refusal::new(StatusCode::GONE, "events_gone");
+const NO_JOURNAL: Refusal = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "journal_unavailable");
 // The valley server has to choose another number.
 const CONFLICT: Refusal = Refusal::new(StatusCode::CONFLICT, "digest_conflict");
 const OLD_NUMBER: Refusal = Refusal::new(StatusCode::CONFLICT, "old_number");
@@ -86,6 +95,7 @@ pub fn start(
     config: &Loaded<EdgeSettings>,
     store: ReleaseStore,
     clock: Arc<SharedClock>,
+    journal: SharedJournal,
 ) -> Result<Runtime, Box<dyn Error>> {
     if let Some(seq) = store.state()?.pending {
         let left = store.missing(seq)?.count();
@@ -101,6 +111,7 @@ pub fn start(
         reserve: u64::from(config.node.map.min_free_mib) << 20,
         clock: Arc::clone(&clock),
         store: Mutex::new(store),
+        journal,
     });
     let runtime = runtime::Builder::new_multi_thread()
         .worker_threads(NETWORK_THREADS)
@@ -133,6 +144,11 @@ pub fn start(
 fn router(sync: Arc<Sync>) -> Router {
     Router::new()
         .route("/sync/v1/status", get(status))
+        .route("/sync/v1/observations", get(observations))
+        .route(
+            "/sync/v1/observations/ack",
+            post(confirm).layer(DefaultBodyLimit::max(ACK_MAX_BYTES)),
+        )
         .route(
             "/sync/v1/releases/{seq}",
             get(missing)
@@ -154,6 +170,35 @@ fn router(sync: Arc<Sync>) -> Router {
 
 async fn status(State(sync): State<Arc<Sync>>) -> Result<Response, Refusal> {
     json(&blocking(move || sync.status()).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct After {
+    after: u64,
+    epoch: Option<Name>,
+}
+
+async fn observations(
+    State(sync): State<Arc<Sync>>,
+    query: Result<Query<After>, QueryRejection>,
+) -> Result<Response, Refusal> {
+    let Query(After { after, epoch }) = query.map_err(|_| BAD_REQUEST)?;
+    if after > NUMBER_MAX {
+        return Err(BAD_REQUEST);
+    }
+    let page = blocking(move || sync.page(epoch.as_ref(), after));
+    json(&page.await?)
+}
+
+async fn confirm(State(sync): State<Arc<Sync>>, request: Request) -> Result<Response, Refusal> {
+    let body = body(request).await?;
+    let ack: Ack = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    if !(1..=NUMBER_MAX).contains(&ack.through) {
+        return Err(BAD_REQUEST);
+    }
+    blocking(move || sync.confirm(&ack)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn missing(
@@ -305,12 +350,41 @@ struct Sync {
     reserve: u64,
     clock: Arc<SharedClock>,
     store: Mutex<ReleaseStore>,
+    journal: SharedJournal,
 }
 
 impl Sync {
     fn store(&self) -> MutexGuard<'_, ReleaseStore> {
         // The database undoes what a panic has left unfinished.
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Works with any clock, the times of the events do not depend on it.
+    fn page(&self, epoch: Option<&Name>, after: u64) -> Result<Page, Refusal> {
+        self.with_journal(|journal| journal.page(epoch, after))
+    }
+
+    fn confirm(&self, ack: &Ack) -> Result<(), Refusal> {
+        self.with_journal(|journal| journal.confirm(&ack.epoch, ack.through))
+    }
+
+    fn with_journal<T>(
+        &self,
+        work: impl FnOnce(&mut Journal) -> Result<T, JournalError>,
+    ) -> Result<T, Refusal> {
+        let result = work(self.journal.lock().as_mut().ok_or(NO_JOURNAL)?);
+        result.map_err(|error| {
+            log("sync", format_args!("observations refused: {error}"));
+            if error.is_damage() {
+                self.journal.condemn();
+            }
+            match error {
+                JournalError::OtherEpoch { .. } => OTHER_EPOCH,
+                JournalError::Ahead { .. } => AHEAD,
+                JournalError::Gone { .. } => EVENTS_GONE,
+                _ => NO_JOURNAL,
+            }
+        })
     }
 
     fn now(&self) -> Result<UtcInstant, Refusal> {

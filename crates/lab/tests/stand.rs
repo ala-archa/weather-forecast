@@ -382,7 +382,7 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     thread::sleep(Duration::from_millis(1200));
     assert_eq!(stand.snapshots(), before);
     assert!(!stand.log("valley").contains("time is unknown"));
-    assert_eq!(stand.log("valley").matches("closed").count(), 2);
+    assert_eq!(stand.log("valley").matches("Z closed,").count(), 2);
 }
 
 /// Scenarios A01 and A13 of the specification.
@@ -1604,4 +1604,145 @@ fn refused_question_does_not_stop_the_others() {
         .collect();
     // Only one quarter of an hour is not whole, the one before it is.
     assert!(minutes.len() >= 8, "{minutes:?}");
+}
+
+/// Opens what the valley server has received, also while it works.
+fn archive_of(stand: &Stand) -> ala::store::Archive {
+    let stream = "demo-compact-v1".parse().unwrap();
+    ala::store::Archive::open(&stand.state("valley"), stream).unwrap()
+}
+
+/// All measurements that the valley server knew at the hour after the given time.
+fn known_after(stand: &Stand, time: &str) -> Vec<ala::store::Received> {
+    let archive = archive_of(stand);
+    let time: ala::domain::UtcSecond = time.parse().unwrap();
+    let day = |days: i64| time.checked_add(days * 86_400).unwrap().into();
+    let hour = ala::domain::UtcHour::floor(time);
+    archive.known_at(hour, (day(-3), day(3))).unwrap()
+}
+
+#[test]
+fn observations_reach_the_valley_once() {
+    let stand = Stand::prepared("observations");
+    stand.configure("edge", &[("poll_s: 120", "poll_s: 1")]);
+    stand.configure(
+        "valley",
+        &[
+            ("poll_seconds: 120", "poll_seconds: 1"),
+            ("max_backoff_s: 300", "max_backoff_s: 2"),
+        ],
+    );
+    stand.up();
+    let valley = |text: &str| stand.log("valley").contains(text);
+    let confirmed = || {
+        let (code, page) = private_call(&stand, "GET /sync/v1/observations?after=0", b"");
+        assert_eq!(code, 200);
+        (page["epoch"].as_str().unwrap().to_owned(), page)
+    };
+    wait_until("the journal is read", || valley(" is read"));
+    let (first, page) = confirmed();
+    let cursor =
+        |after: &str, epoch: &str| format!("GET /sync/v1/observations?after={after}&epoch={epoch}");
+    let error = |request: &str, body: &[u8]| {
+        let (code, answer) = private_call(&stand, request, body);
+        (code, answer["error"].as_str().unwrap_or("").to_owned())
+    };
+    assert!(!page["samples"].as_array().unwrap().is_empty());
+    let expected = |code, text: &str| (code, text.to_owned());
+    assert_eq!(
+        error(&cursor("0", "other"), b""),
+        expected(409, "epoch_changed")
+    );
+    for request in [
+        "GET /sync/v1/observations",
+        "GET /sync/v1/observations?after=x",
+        "GET /sync/v1/observations?after=9007199254740992",
+        "GET /sync/v1/observations?after=0&x=1",
+        "GET /sync/v1/observations?after=0&epoch=",
+    ] {
+        assert_eq!(
+            error(request, b""),
+            expected(400, "bad_request"),
+            "{request}"
+        );
+    }
+    let ack = "POST /sync/v1/observations/ack";
+    let other = br#"{"epoch":"other","through":1}"#;
+    assert_eq!(error(ack, other), expected(409, "epoch_changed"));
+    let zero = format!(r#"{{"epoch":"{first}","through":0}}"#);
+    assert_eq!(error(ack, zero.as_bytes()), expected(400, "bad_request"));
+    // An earlier confirmation takes nothing back.
+    let one = format!(r#"{{"epoch":"{first}","through":1}}"#);
+    assert_eq!(private_call(&stand, ack, one.as_bytes()).0, 204);
+
+    // Two hours without the link. The hour is closed without the measurements.
+    stand.link("down");
+    assert!(stand.lab("advance", &["7200"]).status.success());
+    let asked = stand.log("station").matches("query=").count();
+    wait_until("the hut goes on", || {
+        stand.log("station").matches("query=").count() > asked + 14
+    });
+    wait_until("the hour is closed", || {
+        valley("cutoff 2026-01-01T02:00:00Z closed")
+    });
+    stand.link("up");
+    let (_, status) = private_call(&stand, &cursor("1", &first), b"");
+    let all = status["next_after"].as_u64().unwrap();
+    wait_until("all of them have come", || {
+        archive_of(&stand)
+            .cursor()
+            .unwrap()
+            .is_some_and(|cursor| cursor.through >= all)
+    });
+    stand.down();
+
+    let before = known_after(&stand, "2026-01-01T02:00:00Z");
+    assert!(!before.is_empty());
+    let late = |one: &ala::store::Received| one.sample.observed_at.to_string();
+    assert!(
+        before
+            .iter()
+            .all(|one| late(one).as_str() < "2026-01-01T00:10")
+    );
+    // What the hut has recorded since the last page is lost with its journal.
+    let through = archive_of(&stand).cursor().unwrap().unwrap().through;
+    let (mut samples, _) = journal_of(&stand);
+    samples.retain(|one| one.id <= through);
+    assert!(samples.len() as u64 >= all);
+
+    // The node is installed anew while the valley server knows the old journal.
+    fs::remove_dir_all(stand.state("edge").join("journal")).unwrap();
+    stand.up();
+    wait_until("the new journal is read", || {
+        stand.log("valley").matches(" is read").count() == 2
+    });
+    stand.down();
+    assert!(stand.lab("advance", &["3600"]).status.success());
+    stand.up();
+    wait_until("the next hour is closed", || {
+        valley("cutoff 2026-01-01T03:00:00Z closed")
+    });
+    stand.down();
+    assert_ne!(
+        archive_of(&stand)
+            .cursor()
+            .unwrap()
+            .unwrap()
+            .epoch
+            .to_string(),
+        first
+    );
+    assert_eq!(known_after(&stand, "2026-01-01T02:00:00Z"), before);
+    let after = known_after(&stand, "2026-01-01T03:00:00Z");
+    // Everything of the first journal is there and as good as it was.
+    for sample in &samples {
+        let found: Vec<_> = after
+            .iter()
+            .filter(|one| {
+                (&one.sample.key, one.sample.observed_at) == (&sample.key, sample.observed_at)
+            })
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].sample, *sample);
+    }
 }

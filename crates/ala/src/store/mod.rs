@@ -1,5 +1,6 @@
 //! Local state: history of records and durable files.
 
+mod archive;
 pub(crate) mod files;
 mod journal;
 mod ledger;
@@ -8,6 +9,7 @@ mod owner;
 mod releases;
 mod snapshots;
 
+pub use self::archive::{Accepted, Archive, ArchiveError, Cursor, Received};
 pub use self::files::{free_bytes, read_bounded};
 pub use self::journal::{
     Asked, ClockState, Finding, Journal, JournalError, Loss, Measured, MeasuredError, Observation,

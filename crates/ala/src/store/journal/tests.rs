@@ -552,6 +552,27 @@ fn damaged_journal_is_put_aside() {
 }
 
 #[test]
+fn journal_with_a_wrong_value_is_put_aside() {
+    let root = Root::new("condemned");
+    let mut journal = root.open();
+    journal.put(&minutes(0..2));
+    let old = journal.epoch().clone();
+    journal
+        .database
+        .execute("UPDATE events SET qc = 'okk' WHERE id = 2", [])
+        .unwrap();
+    let error = journal.page(None, 0).unwrap_err();
+    assert!(error.is_damage());
+    journal.condemn().unwrap();
+    let (journal, aside) = Journal::open(&root.0, 0).unwrap();
+    assert!(aside.unwrap().join(DATABASE).exists());
+    assert_ne!(*journal.epoch(), old);
+    drop(journal);
+    let (_, aside) = Journal::open(&root.0, 0).unwrap();
+    assert_eq!(aside, None);
+}
+
+#[test]
 fn last_events_stay_when_the_clock_runs_ahead() {
     let root = Root::new("ahead");
     let mut journal = root.open();

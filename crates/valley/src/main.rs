@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use ala::config::{ConfigError, Loaded, ValleySettings, load_valley, load_valley_in_lab};
 use ala::node::{Node, log};
-use ala::store::{Installed, Ledger, ReleaseStore, SnapshotStore};
+use ala::store::{Archive, Installed, Ledger, ReleaseStore, SnapshotStore};
 use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
@@ -126,13 +126,20 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
             format_args!("the last release is unusable: {error}"),
         );
     }
-    courier::start(config, config.node.root.join(OUTBOX))?;
+    let open_archive = || Archive::open(&config.node.root, config.node.stream.clone());
+    let archive = open_archive()?;
+    if let Some(cutoff) = store.last_cutoff()? {
+        archive.close(cutoff)?;
+    }
+    courier::start(config, config.node.root.join(OUTBOX), open_archive()?)?;
     let mut inputs = config
         .lab
         .as_ref()
         .map(|lab| DemoInputs::new(&lab.inputs_dir));
     node.run(|now, clock| {
         if let Some(cutoff) = ledger.advance(now) {
+            // Before the snapshot, so that nothing can come into a closed hour.
+            archive.close(cutoff)?;
             let snapshot = ledger.snapshot(cutoff, config.snapshot_context())?;
             store.save(&snapshot)?;
             let count = snapshot.inputs.len();

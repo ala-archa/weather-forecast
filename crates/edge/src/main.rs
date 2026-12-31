@@ -111,8 +111,8 @@ fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
     }
     // Dropping the runtime would close the listener.
     let clock = SharedClock::open(config)?;
-    let _sync = sync::start(config, store, Arc::clone(&clock))?;
-    observe::start(config, clock)?;
+    let journal = observe::start(config, Arc::clone(&clock))?;
+    let _sync = sync::start(config, store, clock, journal)?;
     node.run(|_, _| Ok(()))
 }
 
