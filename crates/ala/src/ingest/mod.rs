@@ -37,6 +37,7 @@ pub use self::outing::{
 };
 pub use self::profile::{
     AIFS_COLUMN, ColumnFields, GFS_COLUMN, IFS_COLUMN, ReadProfileError, read_profile,
+    restore_levels,
 };
 pub use self::thermometer::{AIFS, SourceRuns, Thermometer, read_source, thermometers};
 pub use self::truth::{

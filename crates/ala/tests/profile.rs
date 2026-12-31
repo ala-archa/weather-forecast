@@ -5,12 +5,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ala::core::{Profile, ProfileError, Unusable};
+use ala::core::{NotRestored, Profile, ProfileError, Unusable};
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Level, Mode, Origin, Pressure,
     PressureUnit, Sha256Digest, SourceUnit, SurfaceNode, Timing, UtcInstant, UtcSecond,
 };
-use ala::ingest::{ColumnFields, Excerpt, GFS_COLUMN, ReadProfileError, read_profile};
+use ala::ingest::{
+    ColumnFields, Excerpt, GFS_COLUMN, ReadProfileError, read_profile, restore_levels,
+};
 use ala::store::{Catalog, SnapshotStore};
 
 const GROUND: f64 = 3205.0;
@@ -303,4 +305,44 @@ fn unexpected_unit_is_an_error() {
     let error = stand.read_as(&GFS_COLUMN, LEAD_S, &stand.geometry, 2);
     let error = error.unwrap_err();
     assert_eq!(error.to_string(), "HGT is in J kg**-1");
+}
+
+/// W28: the wind and the temperature of the catalog, 700 hPa is under this ground.
+#[test]
+fn levels_of_the_catalog_are_hidden_and_restored() {
+    let stand = Stand::new("withheld");
+    let speed = SourceUnit::MetrePerSecond;
+    for (level, height) in LEVELS {
+        let level = Level::PressureHpa(level);
+        // 550 hPa has 3 m/s more than its neighbours tell.
+        let more = if level == Level::PressureHpa(550) {
+            3.0
+        } else {
+            0.0
+        };
+        stand.put("UGRD", level, speed, Some(height / 500.0 + more));
+        stand.put("VGRD", level, speed, Some(0.0));
+    }
+    let restored = || {
+        let source = "gfs025".parse().unwrap();
+        let known = stand.catalog().loaded(&source, run()).unwrap();
+        restore_levels(&GFS_COLUMN, &known, (&stand.geometry, 2), &stand.store()).unwrap()
+    };
+    let [low, high] = restored();
+    assert_eq!((low.temperature.count, low.speed.count), (0, 0));
+    assert_eq!(low.no_wind[&NotRestored::NoLevel], 1);
+    assert_eq!((high.temperature.count, high.vector.count), (1, 1));
+    assert!(high.temperature.largest < 1e-4);
+    assert!((high.vector.largest - 3.0).abs() < 1e-5);
+    assert!((high.speed.mean().unwrap() - 3.0).abs() < 1e-5);
+
+    // Another moment has only the levels, without the pressure at the ground.
+    let level = Level::PressureHpa(550);
+    let later = |record: &mut FieldRecord| {
+        record.key.timing = Timing::Instant(run().checked_add(2 * LEAD_S).unwrap());
+    };
+    stand.put_with("HGT", level, SourceUnit::Metre, Some(4840.0), later);
+    let [_, high] = restored();
+    assert_eq!(high.temperature.count, 1);
+    assert_eq!(high.no_temperature[&NotRestored::NoGround], 1);
 }

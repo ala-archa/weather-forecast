@@ -99,7 +99,6 @@ enum Wind {
 struct Levels {
     column: &'static ColumnFields,
     humidity: &'static str,
-    wind: [&'static str; 2],
 }
 
 /// Names that a source gives to the fields of the forecast.
@@ -138,7 +137,6 @@ pub static MODELS: [ModelFields; 4] = [
         levels: Some(Levels {
             column: &GFS_COLUMN,
             humidity: "SPFH",
-            wind: ["UGRD", "VGRD"],
         }),
     },
     ModelFields {
@@ -193,7 +191,6 @@ pub static MODELS: [ModelFields; 4] = [
         levels: Some(Levels {
             column: &IFS_COLUMN,
             humidity: "q",
-            wind: ["u", "v"],
         }),
     },
 ];
@@ -257,8 +254,8 @@ impl ModelFields {
                 (levels.column.height, Quantity::Height),
                 (levels.column.temperature, Quantity::Temperature),
                 (levels.humidity, Quantity::SpecificHumidity),
-                (levels.wind[0], Quantity::Speed),
-                (levels.wind[1], Quantity::Speed),
+                (levels.column.wind[0], Quantity::Speed),
+                (levels.column.wind[1], Quantity::Speed),
             ] {
                 all.push(Wanted {
                     variable,
@@ -834,7 +831,7 @@ impl Reader {
                     height: series(levels.column.height),
                     temperature: series(levels.column.temperature),
                     vapour: Series::new(at_levels, vapour),
-                    wind: levels.wind.map(series),
+                    wind: levels.column.wind.map(series),
                 })
             })
         });

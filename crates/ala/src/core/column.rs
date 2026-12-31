@@ -366,7 +366,7 @@ fn around<T: Copy>(points: &[(f64, T)], height: f64) -> Option<(T, T, f64)> {
     (gap <= MAX_GAP_M).then(|| (below, above, (height - bottom) / gap))
 }
 
-fn between(below: f64, above: f64, share: f64) -> f64 {
+pub(super) fn between(below: f64, above: f64, share: f64) -> f64 {
     below + (above - below) * share
 }
 
