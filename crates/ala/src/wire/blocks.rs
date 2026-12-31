@@ -69,6 +69,11 @@ impl Missing {
         }
     }
 
+    /// Number of missing blocks.
+    pub fn count(&self) -> usize {
+        self.missing.iter().map(|object| object.blocks.len()).sum()
+    }
+
     pub fn nothing(seq: Seq, manifest_sha256: Sha256Digest) -> Self {
         Self {
             seq,

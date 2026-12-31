@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use super::*;
 use crate::domain::{Flags, Mode};
 use crate::geo::Grid;
-use crate::wire::BLOCK_BYTES;
+use crate::wire::{BLOCK_BYTES, MissingBlocks};
 use crate::wire::{Draft, Hour, HourField, Packed, SourceRun, Static, StaticField};
 
 const HOURS: u32 = 72;
@@ -897,4 +898,146 @@ fn bad_object_is_dropped_whole() {
     let error = put(&mut store, 2, first_hour(0), &bytes).unwrap_err();
     assert!(error.to_string().contains("follow the frame"), "{error}");
     assert_eq!(missing_parts(&store), [0]);
+}
+
+#[test]
+fn restart_keeps_only_whole_blocks() {
+    let root = Root::new("restart");
+    let mut store = root.open();
+    let (manifest, hour) = large(1);
+    store.register(&manifest, now(), PLENTY).unwrap();
+    for block in 0..4 {
+        put(&mut store, 1, first_hour(block), part(&hour, block)).unwrap();
+    }
+    drop(store);
+    let mut store = root.open();
+    assert!(missing_parts(&store).is_empty());
+    drop(store);
+
+    let file = |name: &str| root.0.join("pending/1").join(name);
+    let mut changed = part(&hour, 0).to_vec();
+    changed[9] ^= 1;
+    fs::write(file("h000.0"), changed).unwrap();
+    fs::write(file("h000.1"), &part(&hour, 1)[1..]).unwrap();
+    fs::remove_file(file("h000.3")).unwrap();
+    // Written, but the process has stopped before the database knew it.
+    fs::write(file("h001.0"), &Sample::new(1).hour.bytes).unwrap();
+    fs::write(file(".tmp-h002.0"), b"part").unwrap();
+    store = root.open();
+    assert_eq!(missing_parts(&store), [0, 1, 3]);
+    let seq = manifest.release().seq;
+    assert_eq!(store.missing(seq).unwrap().count(), 3 + HOURS as usize);
+    let left: Vec<_> = fs::read_dir(root.0.join("pending/1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["h000.2"]);
+    for block in [3, 0, 1] {
+        put(&mut store, 1, first_hour(block), part(&hour, block)).unwrap();
+    }
+    assert!(missing_parts(&store).is_empty());
+}
+
+#[test]
+fn unreadable_announcement_does_not_stop_the_node() {
+    let root = Root::new("unreadable");
+    Sample::new(1).install(&mut root.open()).unwrap();
+    for change in [
+        "UPDATE pending SET manifest = x'7b7d'",
+        "UPDATE blocks SET block = 7",
+        "UPDATE blocks SET object = 'other'",
+    ] {
+        let mut store = root.open();
+        let seq = u32::try_from(store.state().unwrap().high_water).unwrap() + 1;
+        let (manifest, hour) = large(seq);
+        store.register(&manifest, now(), PLENTY).unwrap();
+        put(&mut store, seq, first_hour(0), part(&hour, 0)).unwrap();
+        store.database.execute(change, []).unwrap();
+        drop(store);
+        let store = root.open();
+        // The number stays taken.
+        assert_eq!(numbers_of(&store), (1, 0, u64::from(seq)), "{change}");
+        assert!(!root.0.join(format!("pending/{seq}")).exists());
+        assert!(store.received(manifest.release().seq).unwrap().is_empty());
+    }
+}
+
+fn all_blocks(manifest: &Manifest) -> Vec<BlockId> {
+    manifest
+        .objects()
+        .iter()
+        .flat_map(ObjectEntry::blocks)
+        .collect()
+}
+
+/// Receives blocks and tells about each of them until it is killed.
+#[test]
+fn child_that_receives() {
+    let Some(root) = std::env::var_os("ALA_RECEIVE_ROOT") else {
+        return;
+    };
+    let mut store = ReleaseStore::open(Path::new(&root), expected(), 120, KEEP).unwrap();
+    let (manifest, hour) = large(1);
+    let sample = Sample::new(1);
+    let seq = manifest.release().seq;
+    let missing = store.register(&manifest, now(), PLENTY).unwrap();
+    for MissingBlocks { id: object, blocks } in missing.missing {
+        for block in blocks {
+            let id = BlockId { object, block };
+            let bytes = match object {
+                ObjectId::Static => &sample.terrain.bytes[..],
+                _ if object == first_hour(0).object => part(&hour, block),
+                ObjectId::Hour(_) => &sample.hour.bytes,
+            };
+            let digest = Sha256Digest::of(bytes);
+            store
+                .put_block(seq, id, digest, bytes, now(), PLENTY)
+                .unwrap();
+            println!("confirmed {id}");
+        }
+    }
+    println!("finished");
+}
+
+#[test]
+fn killed_process_loses_no_confirmed_block() {
+    let root = Root::new("kill-receive");
+    let (manifest, _) = large(1);
+    let mut confirmed = BTreeSet::new();
+    for count in [2, 5, 20, 1000] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::releases::tests::child_that_receives"])
+            .arg("--nocapture")
+            .env("ALA_RECEIVE_ROOT", &root.0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut seen = 0;
+        let mut is_finished = false;
+        for line in lines.map_while(Result::ok) {
+            is_finished |= line.contains("finished");
+            if let Some((_, name)) = line.split_once("confirmed ") {
+                // Nothing is asked for twice.
+                assert!(confirmed.insert(name.to_owned()), "{name}");
+                seen += 1;
+                if seen == count {
+                    // What was told before the end of the process is still read.
+                    child.kill().unwrap();
+                }
+            }
+        }
+        child.wait().unwrap();
+        // A busy machine may let it finish before it is killed.
+        assert!(is_finished || count < 1000);
+
+        let store = root.open();
+        let received = store.received(manifest.release().seq).unwrap();
+        let received: BTreeSet<_> = received.keys().map(BlockId::to_string).collect();
+        assert!(confirmed.is_subset(&received), "{confirmed:?} {received:?}");
+        // The last one could be confirmed without being told about.
+        assert!(received.len() <= confirmed.len() + 1);
+        confirmed = received;
+    }
+    assert_eq!(confirmed.len(), all_blocks(&manifest).len());
 }

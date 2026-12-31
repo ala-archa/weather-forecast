@@ -174,10 +174,7 @@ impl ReleaseStore {
             database,
         };
         store.remove_unknown()?;
-        store.remove_old_blocks()?;
-        if let Some(seq) = store.state()?.pending {
-            store.create_pending(seq)?;
-        }
+        store.restore_pending()?;
         Ok(store)
     }
 

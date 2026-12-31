@@ -4,7 +4,7 @@
 //! The last block of an object is accepted only when the whole object is good, so a
 //! release without missing blocks has only good objects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -180,6 +180,61 @@ impl ReleaseStore {
 
     fn pending_dir(&self, seq: Seq) -> PathBuf {
         self.pending.join(seq.to_string())
+    }
+
+    /// Brings files and the database to agreement after a stop of any kind.
+    ///
+    /// Only blocks that are whole on the disk stay received.
+    pub(super) fn restore_pending(&self) -> Result<(), ReleaseError> {
+        self.remove_old_blocks()?;
+        let Some(seq) = self.state()?.pending else {
+            return Ok(());
+        };
+        match self.check_blocks(seq) {
+            // Nobody can finish it, and it would not let a newer one in.
+            Err(ReleaseError::DatabaseValue(_)) => {
+                self.database
+                    .execute_batch(&format!("DELETE FROM pending; {DELETE_OLD_BLOCKS}"))?;
+                self.remove_old_blocks()
+            }
+            result => result,
+        }
+    }
+
+    fn check_blocks(&self, seq: Seq) -> Result<(), ReleaseError> {
+        self.create_pending(seq)?;
+        let dir = self.pending_dir(seq);
+        let manifest = self.awaited(seq)?;
+        let mut whole = HashSet::new();
+        for (id, sha256) in self.received(seq)? {
+            let (_, bytes) = find(&manifest, id)
+                .map_err(|error| ReleaseError::DatabaseValue(error.to_string()))?;
+            let name = id.to_string();
+            // A block that cannot be read is as good as lost.
+            let is_whole = read_bounded(&dir.join(&name), u64::from(bytes))
+                .is_ok_and(|stored| Sha256Digest::of(&stored) == sha256);
+            if is_whole {
+                whole.insert(name);
+            } else {
+                self.database.execute(
+                    "DELETE FROM blocks WHERE seq = ?1 AND object = ?2 AND block = ?3",
+                    params![to_sql(seq)?, id.object.to_string(), id.block],
+                )?;
+            }
+        }
+        // Written, but not confirmed before the stop.
+        for entry in fs::read_dir(&dir).map_err(at(&dir))? {
+            let entry = entry.map_err(at(&dir))?;
+            let is_known = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| whole.contains(name));
+            if !is_known {
+                let path = entry.path();
+                fs::remove_file(&path).map_err(at(&path))?;
+            }
+        }
+        Ok(())
     }
 
     /// Makes a durable place for blocks before the release is announced.

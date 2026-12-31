@@ -84,6 +84,13 @@ pub fn start(
     config: &Loaded<EdgeSettings>,
     store: ReleaseStore,
 ) -> Result<Runtime, Box<dyn Error>> {
+    if let Some(seq) = store.state()?.pending {
+        let left = store.missing(seq)?.count();
+        log(
+            "sync",
+            format_args!("release {seq} is continued, {left} blocks are missing"),
+        );
+    }
     let clock = SharedClock::open(config)?;
     let (identity, tls) = Identity::load(&config.node.sync, Arc::clone(&clock))?;
     let sync = Arc::new(Sync {

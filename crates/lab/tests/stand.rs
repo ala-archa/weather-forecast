@@ -926,3 +926,56 @@ fn blocks_reach_the_node_one_by_one() {
     // Only a whole release may become visible.
     assert_eq!(stand.status().0, "empty");
 }
+
+#[test]
+fn release_is_continued_after_a_restart_of_both_nodes() {
+    let stand = Stand::prepared("continued");
+    stand.up();
+    let release = format!("{SPEC}/fixtures/complete");
+    let manifest = fs::read(format!("{release}/manifest.json")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let path = format!("/sync/v1/releases/{}", parsed["seq"]);
+    let (code, answer) = private_call(&stand, &format!("PUT {path}"), &manifest);
+    assert_eq!(code, 200);
+    let mut expected = answer;
+    let send = |name: &str| {
+        let bytes = fs::read(format!("{release}/{name}.zst")).unwrap();
+        let digest = ala::domain::Sha256Digest::of(&bytes);
+        let request = format!(
+            "PUT {path}/objects/{name}/blocks/0 HTTP/1.1\r\nX-Block-SHA256: {digest}\r\nX-Rest:"
+        );
+        assert_eq!(private_call(&stand, &request, &bytes).0, 204, "{name}");
+    };
+    for name in ["static", "h000", "h007", "h083"] {
+        send(name);
+    }
+    stand.down();
+    // One of the files does not survive.
+    let damaged = stand.state(&format!("edge/pending/{}/h007.0", parsed["seq"]));
+    let mut bytes = fs::read(&damaged).unwrap();
+    bytes[50] ^= 1;
+    fs::write(&damaged, bytes).unwrap();
+    stand.up();
+
+    let objects = expected["missing"].as_array_mut().unwrap();
+    objects.retain(|entry| !["static", "h000", "h083"].contains(&entry["id"].as_str().unwrap()));
+    assert_eq!(objects.len(), 82);
+    let get = || private_call(&stand, &format!("GET {path}"), b"");
+    assert_eq!(get(), (200, expected.clone()));
+    assert!(
+        stand
+            .log("edge")
+            .contains("is continued, 82 blocks are missing")
+    );
+    send("h007");
+    expected["missing"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["id"] != "h007");
+    assert_eq!(get(), (200, expected.clone()));
+    // The announcement gives the same answer as the question.
+    assert_eq!(
+        private_call(&stand, &format!("PUT {path}"), &manifest),
+        (200, expected)
+    );
+}
