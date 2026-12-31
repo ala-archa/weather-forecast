@@ -64,6 +64,7 @@ cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edg
 # Загрузить один запуск GFS в каталог, сервер должен быть остановлен. Идёт в сеть, около 2 ГБ, повтор докачивает недостающее
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gfs025 2026-12-31T00:00:00Z
 # Другие источники: ifs025 (IFS 0,25°, около 0,5 ГБ), icon13 (ICON, около 2,5 ГБ), ifs_o1280 (IFS 9 км через Open-Meteo, около 75 кБ)
+# Ансамбли, только запуски 00 и 12 UTC: gefs025 (около 3,4 ГБ, полчаса), ifs_ens025 (около 4,7 ГБ, больше получаса, сначала загрузить ifs025 того же запуска). Для сравнения aifs025 (AIFS Single)
 # Опросить станции ISOC и догрузить пропущенное, сервер должен быть остановлен. С двумя временами UTC загружается это окно
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc [<from> <to>]
 # Загрузить снимки снега Sentinel-2, снятые с указанного момента. Сервер должен быть остановлен, около 0,1 МБ на снимок
