@@ -22,9 +22,7 @@ ROOT = Path("target/checks").resolve()
 
 
 def shell(command, copy, timeout_s=TIMEOUT_S):
-    # Nobody debugs these copies, and the disk is what limits the build.
-    env = os.environ | {"CARGO_TARGET_DIR": str(ROOT / f"t-{copy.name}"),
-                        "CARGO_PROFILE_DEV_DEBUG": "0"}
+    env = os.environ | {"CARGO_TARGET_DIR": str(ROOT / f"t-{copy.name}")}
     # Its own session, otherwise the tests would outlive their shell and disturb the others.
     with subprocess.Popen(command, shell=True, cwd=copy, env=env, start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

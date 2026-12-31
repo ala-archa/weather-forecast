@@ -47,6 +47,11 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
+[profile.dev]
+# Lines of a panic are enough. Everything for a debugger makes the build directory several
+# times larger, and the disk is what limits the checks.
+debug = "line-tables-only"
+
 # Tests decode whole releases. Overflow checks and debug assertions stay on.
 [profile.dev.package.ala]
 opt-level = 1
