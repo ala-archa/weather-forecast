@@ -7,7 +7,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ala::clock::LabClock;
 use serde_json::Value;
@@ -24,7 +25,8 @@ pub struct Map {
 /// while the process of the map restarts.
 fn free_address() -> SocketAddr {
     static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start = 20_000 + u16::try_from(std::process::id() % 1000).unwrap() * 10;
+    // Tests of several copies of the tree may run at once.
+    let start = 20_000 + u16::try_from(std::process::id() % 400).unwrap() * 25;
     loop {
         let port = start + NEXT.fetch_add(1, Ordering::Relaxed);
         let address = SocketAddr::from(([127, 0, 0, 1], port));
@@ -146,6 +148,20 @@ impl Map {
                 .collect(),
             body: String::from_utf8_lossy(&bytes).into_owned(),
             bytes,
+        }
+    }
+
+    /// Waits until the state tells about this release, it is prepared first.
+    pub fn wait_for_shown(&self, seq: u64, limit: Duration) -> Duration {
+        let start = Instant::now();
+        loop {
+            let status = self.request("GET", "/map/v1/status").body;
+            let status: Value = serde_json::from_str(&status).unwrap();
+            if status["seq"] == seq {
+                return start.elapsed();
+            }
+            assert!(start.elapsed() < limit, "{seq}: {status} {}", self.log());
+            thread::sleep(Duration::from_millis(20));
         }
     }
 

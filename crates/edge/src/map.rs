@@ -6,7 +6,7 @@ use std::error::Error;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::rejection::{PathRejection, QueryRejection};
@@ -41,6 +41,15 @@ const NETWORK_THREADS: usize = 1;
 /// Threads that read the disk.
 const DISK_THREADS: usize = 4;
 
+/// How often a new release is looked for, so that it is prepared before anybody asks.
+const LOOK: Duration = Duration::from_secs(1);
+/// Longest time that a new release is kept back for its preparation. The Raspberry Pi 4 of the
+/// hut needs 9 s for 84 hours, measured with one client, and this is about three times as much.
+const PREPARATION: Duration = Duration::from_secs(30);
+
+/// Name of the thread that prepares a release.
+const PREPARING: &str = "series";
+
 /// Damages that are remembered to log each of them once.
 const MAX_NOTICED: usize = 1000;
 
@@ -60,6 +69,14 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
         .max_blocking_threads(DISK_THREADS)
         .enable_all()
         .build()?;
+    let watching = Arc::clone(&map);
+    thread::Builder::new().spawn(move || {
+        loop {
+            // A problem is logged there, and the next request meets it as well.
+            let _ = watching.release();
+            thread::sleep(LOOK);
+        }
+    })?;
     let address = config.node.map.listen;
     runtime.block_on(async {
         let socket = TcpListener::bind(address)
@@ -183,6 +200,15 @@ struct Map {
     /// Damaged parts of releases that are already in the log.
     noticed: Mutex<BTreeSet<String>>,
     cache: Mutex<Cache>,
+    shown: Mutex<Shown>,
+}
+
+/// The release that the state tells about. It follows the active one.
+#[derive(Debug, Default)]
+struct Shown {
+    release: Option<StoredRelease>,
+    /// Since when there is a newer one.
+    outdated: Option<Instant>,
 }
 
 impl Map {
@@ -201,10 +227,11 @@ impl Map {
             problem: Mutex::new(None),
             noticed: Mutex::new(BTreeSet::new()),
             cache: Mutex::new(Cache::new((config.node.map.cache_mib as usize) << 20)),
+            shown: Mutex::default(),
         })
     }
 
-    fn status(&self) -> Result<PublicStatus, Refusal> {
+    fn status(self: &Arc<Self>) -> Result<PublicStatus, Refusal> {
         let release = self.release()?;
         let manifest = release.as_ref().map(StoredRelease::manifest);
         let moment = self.moment()?;
@@ -214,8 +241,61 @@ impl Map {
         Ok(status)
     }
 
+    /// The release to show, if the active one belongs to this node. A new one is prepared for
+    /// fast answers first, and the previous one is shown for these moments.
+    fn release(self: &Arc<Self>) -> Result<Option<StoredRelease>, Refusal> {
+        // The lock is held while the active one is read, so nobody returns to an older one.
+        let mut guard = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = &mut *guard;
+        let Some(active) = self.active()? else {
+            *shown = Shown::default();
+            return Ok(None);
+        };
+        self.start_preparing(&active);
+        if let Some(previous) = &shown.release
+            && previous.manifest().sha256() != active.manifest().sha256()
+        {
+            let since = *shown.outdated.get_or_insert_with(Instant::now);
+            if since.elapsed() < PREPARATION && self.is_worth_waiting(previous, &active)? {
+                return Ok(Some(previous.clone()));
+            }
+        }
+        *shown = Shown {
+            release: Some(active.clone()),
+            outdated: None,
+        };
+        Ok(Some(active))
+    }
+
+    /// Whether the previous release can stand in for the active one that is not ready yet.
+    fn is_worth_waiting(
+        &self,
+        previous: &StoredRelease,
+        active: &StoredRelease,
+    ) -> Result<bool, Refusal> {
+        let (old, new) = (previous.manifest(), active.manifest());
+        let (_, window) = self.freshness.judge(Some(old), self.moment()?);
+        // It may be removed, or the node itself has gone back to an earlier one.
+        let is_there = matches!(self.releases.release(old.release().seq), Ok(Some(_)));
+        let cache = self.cache();
+        // Without fast answers of its own the previous one is no better, it may be damaged.
+        Ok(cache.is_expected(new.sha256())
+            && cache.get(old.sha256()).is_some()
+            && window.count > 0
+            && is_there)
+    }
+
+    /// A damaged release does not stand in for a newer one.
+    fn stop_keeping(&self, release: &StoredRelease) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let digest = release.manifest().sha256();
+        if (shown.release.as_ref()).is_some_and(|shown| shown.manifest().sha256() == digest) {
+            shown.release = None;
+        }
+    }
+
     /// The active release, if it belongs to this node.
-    fn release(&self) -> Result<Option<StoredRelease>, Refusal> {
+    fn active(&self) -> Result<Option<StoredRelease>, Refusal> {
         let release = self.releases.active().map_err(|error| {
             self.report(Some(format!("active release is unusable: {error}")));
             DAMAGED
@@ -344,23 +424,27 @@ impl Map {
         Ok(point)
     }
 
-    /// Rearranged release. The first request for it starts the work and is answered
-    /// from the files like all others until the end of it.
+    /// Rearranged release. Requests are answered from the files until the end of the work.
     fn prepared(self: &Arc<Self>, release: &StoredRelease) -> Option<Arc<Series>> {
+        self.start_preparing(release);
+        self.cache().get(release.manifest().sha256())
+    }
+
+    /// Rearranges a release in a thread of its own, unless it is done already or another one
+    /// is being rearranged.
+    fn start_preparing(self: &Arc<Self>, release: &StoredRelease) {
         let digest = release.manifest().sha256();
         let mut cache = self.cache();
-        if let Some(series) = cache.get(digest) {
-            return Some(series);
-        }
         if cache.begin(digest) {
             let (map, release) = (Arc::clone(self), release.clone());
-            let started = thread::Builder::new().spawn(move || map.prepare(&release));
+            let started = thread::Builder::new()
+                .name(PREPARING.to_owned())
+                .spawn(move || map.prepare(&release));
             if let Err(error) = started {
                 log("map", format_args!("cannot prepare a release: {error}"));
                 cache.end(digest, None);
             }
         }
-        None
     }
 
     fn prepare(&self, release: &StoredRelease) {
@@ -401,10 +485,13 @@ impl Map {
     }
 
     fn object(&self, release: &StoredRelease, id: ObjectId) -> Result<Object, Refusal> {
-        release
-            .object(id)
-            .map_err(|error| self.refuse(&error))?
-            .ok_or(DAMAGED)
+        let object = release.object(id).map_err(|error| {
+            if !matches!(error, ReleaseError::Gone(_)) {
+                self.stop_keeping(release);
+            }
+            self.refuse(&error)
+        })?;
+        object.ok_or(DAMAGED)
     }
 
     /// Answer to a request for a release that cannot be read.

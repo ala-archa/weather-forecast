@@ -159,11 +159,15 @@ impl Cache {
             .cloned()
     }
 
+    /// Whether a series of this release is still to be expected.
+    pub fn is_expected(&self, release: Sha256Digest) -> bool {
+        self.get(release).is_none() && !self.refused.contains(&release)
+    }
+
     /// Whether the caller has to prepare this release now. Only one is prepared at a
     /// time, and the end has to be reported.
     pub fn begin(&mut self, release: Sha256Digest) -> bool {
-        let wanted =
-            !self.building && !self.refused.contains(&release) && self.get(release).is_none();
+        let wanted = !self.building && self.is_expected(release);
         self.building |= wanted;
         wanted
     }
@@ -254,7 +258,9 @@ mod tests {
         let mut cache = Cache::new(0);
         assert!(cache.begin(first));
         assert!(!cache.begin(first) && !cache.begin(second));
+        assert!(cache.is_expected(first));
         assert!(!cache.end(first, None));
+        assert!(!cache.is_expected(first));
         assert!(!cache.begin(first));
         assert!(cache.begin(second));
     }

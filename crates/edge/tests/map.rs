@@ -7,6 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ala::domain::UtcSecond;
 use serde_json::Value;
@@ -210,6 +211,6 @@ fn map_answers_while_a_release_is_installed() {
             last = shown;
         }
         assert!(import.wait().unwrap().success());
-        assert_eq!(status_of(&map)["seq"], seq);
+        map.wait_for_shown(seq, Duration::from_secs(10));
     }
 }

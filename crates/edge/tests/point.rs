@@ -7,9 +7,16 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ala::domain::Mode;
+use ala::geo::Grid;
+use ala::store::ReleaseStore;
+use ala::wire::Expected;
 use serde_json::Value;
 
 use common::map::{Map, schema};
@@ -349,5 +356,218 @@ fn every_release_has_its_own_fast_answers() {
                 assert_eq!(hour["t2"].as_f64(), Some(seq as f64));
             }
         }
+    }
+}
+
+/// Installs the next release whose preparation stops at its last hour until something is
+/// written into the returned file. Reading of a pipe without a writer waits.
+fn install_held(map: &Map, release: &Path) -> PathBuf {
+    map.signal("STOP");
+    assert!(map.edge.import(release).status.success());
+    let seq = map.edge.active().unwrap();
+    let last = map.edge.root().join(format!("releases/{seq}/h071.zst"));
+    fs::remove_file(&last).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&last)
+            .status()
+            .unwrap()
+            .success()
+    );
+    map.signal("CONT");
+    last
+}
+
+/// A map that shows the first release and prepares the second one for as long as it takes.
+fn with_held_second(test: &str) -> (Map, PathBuf) {
+    let map = installed(test);
+    wait_for(&map, "release 1 is ready for fast answers");
+    let release = map.edge.dir.join("release-2");
+    renumbered(&release, 2);
+    let last = install_held(&map, &release);
+    (map, last)
+}
+
+fn status(map: &Map) -> Value {
+    let answer = map.request("GET", "/map/v1/status");
+    assert_eq!(answer.code, 200, "{}", answer.body);
+    serde_json::from_str(&answer.body).unwrap()
+}
+
+#[test]
+fn release_is_prepared_without_any_request() {
+    let map = installed("shown-quiet");
+    wait_for(&map, "release 1 is ready for fast answers");
+    install(&map, 2);
+    wait_for(&map, "release 2 is ready for fast answers");
+    // It is announced only after that, and the first point is a fast one.
+    assert_eq!(status(&map)["seq"], 2);
+}
+
+#[test]
+fn previous_release_is_shown_whole_during_the_preparation() {
+    let (map, last) = with_held_second("shown-previous");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        let asked = Instant::now();
+        assert_eq!(status(&map)["seq"], 1);
+        assert_eq!(point(&map, &hours(1, 0..72))["seq"], 1);
+        for part in ["", "/static", "/layers/71/t2"] {
+            let path = format!("/map/v1/releases/1{part}");
+            assert_eq!(map.request("GET", &path).code, 200, "{path}");
+        }
+        // Nobody waits for the work, and one thread does it for all of them.
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert!(map.threads("series") <= 1);
+    }
+    assert_eq!(map.threads("series"), 1);
+    assert!(!map.log().contains("release 2"));
+
+    // A preparation that fails keeps nothing back, the points are read from the files.
+    let held = fs::File::options().write(true).open(&last).unwrap();
+    fs::remove_file(&last).unwrap();
+    fs::write(&last, "damaged").unwrap();
+    drop(held);
+    map.wait_for_shown(2, Duration::from_secs(2));
+    assert!(
+        map.log()
+            .contains("release 2 is answered from its files only")
+    );
+    assert_eq!(point(&map, &hours(2, 0..5))["seq"], 2);
+    let damaged = (503, "release_damaged".to_owned());
+    assert_eq!(map.refusal("GET", &hours(2, 0..72)), damaged);
+}
+
+#[test]
+fn preparation_that_never_ends_keeps_nothing_back() {
+    let (map, _last) = with_held_second("shown-limit");
+    let waited = map.wait_for_shown(2, Duration::from_secs(40));
+    assert!(waited > Duration::from_secs(25), "{waited:?}");
+    assert_eq!(point(&map, &hours(2, 0..5))["seq"], 2);
+    assert_eq!(map.threads("series"), 1);
+}
+
+#[test]
+fn damaged_previous_release_is_not_kept() {
+    let (map, _last) = with_held_second("shown-damaged");
+    assert_eq!(status(&map)["seq"], 1);
+    let file = map.edge.root().join("releases/1/h071.zst");
+    fs::write(&file, "damaged").unwrap();
+    let damaged = (503, "release_damaged".to_owned());
+    assert_eq!(
+        map.refusal("GET", "/map/v1/releases/1/layers/71/t2"),
+        damaged
+    );
+    assert_eq!(status(&map)["seq"], 2);
+}
+
+#[test]
+fn previous_release_without_fast_answers_is_not_kept() {
+    let map = Map::start("shown-unprepared");
+    map.signal("STOP");
+    install(&map, 1);
+    fs::write(map.edge.root().join("releases/1/h071.zst"), "damaged").unwrap();
+    map.signal("CONT");
+    wait_for(&map, "release 1 is answered from its files only");
+    assert_eq!(status(&map)["seq"], 1);
+    let release = map.edge.dir.join("release-2");
+    renumbered(&release, 2);
+    let _last = install_held(&map, &release);
+    assert_eq!(status(&map)["seq"], 2);
+}
+
+#[test]
+fn damaged_active_release_gives_way_to_the_earlier_one() {
+    let map = installed("shown-back");
+    install(&map, 2);
+    map.wait_for_shown(2, Duration::from_secs(10));
+    fs::write(map.edge.root().join("releases/2/h071.zst"), "damaged").unwrap();
+    let expected = Expected {
+        mode: Mode::Synthetic,
+        stream: "demo-compact-v1".parse().unwrap(),
+        grid: Grid::new(460_551, 4_709_805),
+    };
+    // The start of the node does the same.
+    let mut store = ReleaseStore::open(&map.edge.root(), expected, 120, 2).unwrap();
+    assert!(store.check_active().unwrap().damage.is_some());
+    assert_eq!(status(&map)["seq"], 1);
+}
+
+#[test]
+fn first_release_is_shown_at_once() {
+    let mut map = Map::start("shown-first");
+    assert_eq!(status(&map)["state"], "empty");
+    let release = map.edge.dir.join("release-1");
+    renumbered(&release, 1);
+    let _last = install_held(&map, &release);
+    assert_eq!(status(&map)["seq"], 1);
+    assert_eq!(point(&map, &hours(1, 0..5))["seq"], 1);
+    // The same after a restart, whatever was shown before.
+    map.restart();
+    assert_eq!(status(&map)["seq"], 1);
+}
+
+#[test]
+fn old_release_keeps_its_age_and_gives_way_when_it_expires() {
+    // The next release comes some hours later, only the last answer differs.
+    for (age_h, seq, state) in [(4, 1, "aging"), (100, 2, "fresh")] {
+        let map = installed(&format!("shown-age-{age_h}"));
+        wait_for(&map, "release 1 is ready for fast answers");
+        assert_eq!(status(&map)["seq"], 1);
+        map.advance(age_h * 3600);
+        let release = map.edge.dir.join("release-2");
+        renumbered(&release, 2);
+        let file = release.join("manifest.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let hour = format!("2026-01-{:02}T{:02}:00:00Z", 1 + age_h / 24, age_h % 24);
+        for name in ["anchor", "cutoff", "generated"] {
+            manifest[name] = hour.clone().into();
+        }
+        fs::write(&file, manifest.to_string()).unwrap();
+        install_held(&map, &release);
+        let shown = status(&map);
+        assert_eq!(
+            (&shown["seq"], &shown["state"]),
+            (&seq.into(), &state.into())
+        );
+        let first = if seq == 1 { age_h } else { 0 };
+        assert_eq!(shown["first_offset"], first);
+    }
+}
+
+#[test]
+fn releases_in_a_row_never_go_back() {
+    let (map, last) = with_held_second("shown-row");
+    let is_over = AtomicBool::new(false);
+    let seen = thread::scope(|scope| {
+        let clients = [0; 4].map(|_| {
+            scope.spawn(|| {
+                let mut seen = Vec::new();
+                let start = Instant::now();
+                // The limit is for a test that has failed meanwhile.
+                while !is_over.load(Ordering::Relaxed) && start.elapsed().as_secs() < 60 {
+                    seen.push(status(&map)["seq"].as_u64().unwrap());
+                }
+                seen.dedup();
+                seen
+            })
+        });
+        assert_eq!(status(&map)["seq"], 1);
+        // The work goes on until this file is closed.
+        let held = fs::File::options().write(true).open(&last).unwrap();
+        // The node keeps two releases, the first one is gone and cannot be shown any more.
+        install(&map, 3);
+        assert_ne!(status(&map)["seq"], 1);
+        drop(held);
+        wait_for(&map, "release 3 is ready for fast answers");
+        map.wait_for_shown(3, Duration::from_secs(5));
+        install(&map, 4);
+        map.wait_for_shown(4, Duration::from_secs(10));
+        is_over.store(true, Ordering::Relaxed);
+        clients.map(|client| client.join().unwrap())
+    });
+    for seen in seen {
+        assert!(seen.is_sorted(), "{seen:?}");
+        assert_eq!((seen.first(), seen.last()), (Some(&1), Some(&4)));
     }
 }

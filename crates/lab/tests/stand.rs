@@ -1336,7 +1336,9 @@ fn published_release_replaces_the_shown_one_at_once() {
             let digest = send(seq);
             assert_eq!(stand.status().1, Some(seq - 1));
             assert_eq!(commit(seq, &digest), done);
-            assert_eq!(stand.status().1, Some(seq));
+            wait_until("the release is prepared and shown", || {
+                stand.status().1 == Some(seq)
+            });
         }
         thread::sleep(Duration::from_millis(200));
         done_all.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1405,6 +1407,8 @@ fn wait_for_active(stand: &Stand, seq: u64) {
 /// Runs until the node has some of the release, but no more than the given share of
 /// it is missing, and breaks the link.
 fn receive_a_part(stand: &Stand, seq: u64, objects_left: usize) -> usize {
+    // The map prepares it first.
+    wait_until("the release is shown", || stand.status().1 == Some(seq));
     stand.link("up");
     stand.up();
     let deadline = Instant::now() + Duration::from_secs(60);

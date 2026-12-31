@@ -7,6 +7,7 @@ mod common;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use common::map::Map;
 use common::{fixtures, renumbered};
@@ -183,6 +184,7 @@ fn in_chrome(script: &str) {
                 let release = map.edge.dir.join("second");
                 renumbered(&release, 2);
                 assert!(map.edge.import(&release).status.success());
+                map.wait_for_shown(2, Duration::from_secs(10));
             }
             "clock back" => map.set_clock_back(7200),
             "clock forward" => map.set_clock_back(-7200),
