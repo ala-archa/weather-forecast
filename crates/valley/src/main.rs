@@ -16,6 +16,7 @@ mod release;
 mod replay;
 mod satellite;
 mod stations;
+mod train;
 mod wis2;
 
 use std::convert::Infallible;
@@ -130,6 +131,17 @@ fn main() -> ExitCode {
             };
             replay::replay(config, kind, [from, to, as_of], Path::new(dir))
         }
+        [command, project, node, variant, from, until] if command == "train" => train::train(
+            load_valley(Path::new(project), Path::new(node)),
+            variant,
+            [from, until],
+        ),
+        [command, project, node, action @ ..] if command == "model" => {
+            let Some(action) = train::Action::parse(action) else {
+                return usage();
+            };
+            train::change(load_valley(Path::new(project), Path::new(node)), action)
+        }
         [command, ..] if command == "run" || command == "import" => {
             eprintln!(
                 "valley: only the test stand is supported yet, use {} --lab",
@@ -164,6 +176,11 @@ fn usage() -> ExitCode {
         "       valley replay [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          operational|simulated <first cutoff> <last cutoff> <as of> <new directory>"
     );
+    eprintln!(
+        "       valley train <project.yaml> <valley.yaml> <composition> <first cutoff> \
+         <end of the training>"
+    );
+    eprintln!("       valley model <project.yaml> <valley.yaml> show|back|choose <sha256>");
     eprintln!("       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>");
     ExitCode::from(USAGE_ERROR)
 }

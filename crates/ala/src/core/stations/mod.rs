@@ -9,6 +9,7 @@ mod neighbours;
 mod outage;
 mod regional;
 mod relation;
+mod ridge;
 mod site;
 mod trial;
 
@@ -18,6 +19,7 @@ pub use self::neighbours::{Factors, Own, Question, Ways, learn, own, ways};
 pub use self::outage::{OUTAGES_H, Outages};
 pub use self::regional::{Place, Regional, Withheld, regional};
 pub use self::relation::{Hourly, Relation, daily_change, relation, without_cycle};
+pub use self::ridge::{FACTS, FitError, Incompatible, Line, Row, Trained, Wanted, facts, fit};
 pub use self::site::{Fresh, Kind, Measured, Site, Told, Version};
 pub use self::trial::{Decision, Duel, Judged, judge};
 

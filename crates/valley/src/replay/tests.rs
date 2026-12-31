@@ -14,7 +14,7 @@ use super::*;
 use crate::candidates::Worker;
 use crate::hut::tests::{Root, config, icon};
 
-fn hour(number: i64) -> UtcHour {
+pub fn hour(number: i64) -> UtcHour {
     let first: UtcHour = "2026-12-29T00:00:00Z".parse().unwrap();
     first.checked_add(number).unwrap()
 }
@@ -26,8 +26,8 @@ fn minute(number: i64, minutes: i64) -> UtcInstant {
 }
 
 /// State of a valley that has worked for some hours.
-struct Valley {
-    config: Loaded<ValleySettings>,
+pub struct Valley {
+    pub config: Loaded<ValleySettings>,
     store: SnapshotStore,
     catalog: Catalog,
     archive: Archive,
@@ -1332,7 +1332,7 @@ fn corrections_of_a_series_are_compared_with_each_other() {
     assert!(report.rows("corrections.csv", &cells, &columns).is_empty());
 }
 
-const MIX: &str = "trio/nearest/k65";
+pub const MIX: &str = "trio/nearest/k65";
 /// Hours of the hut that nobody has ever measured, and those that came only later.
 const SILENT: std::ops::RangeInclusive<i64> = -50..=-45;
 const LATE: std::ops::RangeInclusive<i64> = -40..=-31;
@@ -1345,6 +1345,11 @@ fn noise(number: i64, salt: i64) -> f64 {
 
 /// Forecasts of 0 degrees for all stations. What Adygene has now the hut has 4 hours later.
 fn with_stations(name: &str) -> Valley {
+    with_forecasts(name, |_| 0.0)
+}
+
+/// The same with other forecasts, by the number of the hour that they are for.
+pub fn with_forecasts(name: &str, told: fn(i64) -> f64) -> Valley {
     let mut valley = Valley::new(name);
     let hut = ControlPoint::hut(valley.config.project.station.location(), 3370.0);
     let points = ala::ingest::control_points(hut);
@@ -1369,7 +1374,7 @@ fn with_stations(name: &str) -> Valley {
             let details = serde_json::json!({"sources": [run(0), run(1), run(2)]}).to_string();
             let frozen = |lead: i64| FrozenHour {
                 start: hour(number + lead).start(),
-                temperature: Ok(0.0),
+                temperature: Ok(told(number + lead)),
                 details: r#"{"parts":[{"run":0},{"run":0},{"run":0}]}"#.to_owned(),
             };
             let hours = [1, 3, 6, 12, 24].map(frozen);

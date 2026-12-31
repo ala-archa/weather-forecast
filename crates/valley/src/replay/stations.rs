@@ -69,7 +69,7 @@ pub fn tables(
     config: &Loaded<ValleySettings>,
     span: Span,
 ) -> Result<Tables, Box<dyn Error>> {
-    let stations = stations(config, span)?;
+    let stations = stations(config, span, false)?;
     let log = ForecastLog::open(&config.node.root)?;
     let cutoffs = span.cutoffs()?;
     let taught = i64::try_from(cutoffs.len() * TAUGHT_PER_CENT / 100)?;
@@ -113,8 +113,31 @@ pub fn tables(
     ])
 }
 
+/// Forecasts of one composition for the hut and what was measured there, everything as it
+/// was known at `until`.
+pub fn hut(
+    config: &Loaded<ValleySettings>,
+    variant: &str,
+    (from, until): (UtcHour, UtcHour),
+) -> Result<Site, Box<dyn Error>> {
+    let span = Span {
+        from,
+        to: until,
+        as_of: until,
+    };
+    let stations = stations(config, span, true)?;
+    let hut = stations.first().ok_or("there is no hut")?;
+    Ok(hut
+        .column(&ForecastLog::open(&config.node.root)?, span, variant)?
+        .site)
+}
+
 /// The hut first.
-fn stations(config: &Loaded<ValleySettings>, span: Span) -> Result<Vec<Station>, Box<dyn Error>> {
+fn stations(
+    config: &Loaded<ValleySettings>,
+    span: Span,
+    is_only_hut: bool,
+) -> Result<Vec<Station>, Box<dyn Error>> {
     let root = &config.node.root;
     let hut = &config.project.station;
     let points = control_points(ControlPoint::hut(hut.location(), hut.elevation_m));
@@ -128,7 +151,7 @@ fn stations(config: &Loaded<ValleySettings>, span: Span) -> Result<Vec<Station>,
         let site = NEIGHBOURS
             .iter()
             .find(|site| point.id == format!("{ISOC}/{}", site.name));
-        if site.is_none() && !found.is_empty() {
+        if !found.is_empty() && (is_only_hut || site.is_none()) {
             continue;
         }
         let (mut truths, mut between) = (Site::default(), Hourly::new());

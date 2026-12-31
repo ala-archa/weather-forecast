@@ -8,6 +8,7 @@ mod forecasts;
 mod journal;
 mod ledger;
 mod lock;
+mod models;
 mod owner;
 mod releases;
 mod scenes;
@@ -28,6 +29,7 @@ pub use self::journal::{
 };
 pub use self::ledger::{Admission, Arrival, Ledger, LedgerError};
 pub use self::lock::{FileLock, LockError};
+pub use self::models::{ModelError, Models};
 pub use self::owner::{Owner, OwnerError};
 pub use self::releases::{
     CheckedActive, Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,

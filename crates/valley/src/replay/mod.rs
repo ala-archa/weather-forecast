@@ -11,7 +11,7 @@ mod corrections;
 mod output;
 mod stations;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod vertical;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,8 @@ use ala::store::{
 };
 
 use crate::hut::{self, Calculated};
+
+pub use self::stations::hut as hut_series;
 
 /// Minutes from the start of a run until all of it is loaded and read: the time of the
 /// first request of `sources.yaml` and an hour for the loading. It is an assumption.
