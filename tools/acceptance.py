@@ -1,4 +1,5 @@
-"""Report on the scenarios A01-A16 of the specification, docs/04-test-release.md.
+"""Report on the scenarios A01-A16 of the specification, docs/04-test-release.md, and T01-T16
+of its addendum on temperature, ACCEPTANCE.md. T17 and T18 belong to later steps.
 
 Reads the logs of finished checks and runs nothing itself:
     python3 -B tools/acceptance.py target/checks/offline.log target/checks/page.log
@@ -143,6 +144,108 @@ SCENARIOS = {
         "refuses": ["lab:probe_finds_a_broken_isolation", "edge:page_refers_to_nothing_outside",
                     "ala:lab_profile_replaces_every_address_and_secret"],
     }),
+    "T01": ("temperature evaluation off, in shadow and with a wrong file", {
+        "works": ["ala:temperature_evaluation_is_off_by_default",
+                  "lab:published_release_does_not_depend_on_the_candidates"],
+        "refuses": ["ala:evaluation_can_not_publish",
+                    "lab:experiments_do_not_depend_on_each_other"],
+    }),
+    "T02": ("ready at the cutoff, a moment later, withdrawn", {
+        "works": ["ala:t02_only_what_was_ready_at_the_cutoff_is_used",
+                  "valley:t02_late_calculation_sees_only_its_cutoff_and_keeps_its_own_time"],
+        "refuses": ["ala:t02_error_of_the_future_is_not_used",
+                    "ala:t02_late_forecast_is_not_ahead_of_its_hour",
+                    "ala:t15_withdrawn_measurement_does_not_return",
+                    "valley:t02_late_candidate_and_withdrawn_measurement_are_not_compared"],
+    }),
+    "T03": ("numbers of the archive", {
+        "works": ["ala:t03_first_day_is_the_published_one",
+                  "ala:t03_second_day_is_the_published_one",
+                  "ala:t03_third_day_is_the_published_one"],
+    }),
+    "T04": ("clock, restarts, repeated pages, two days without a link", {
+        "works": ["ala:repeated_page_changes_nothing",
+                  "ala:trust_returns_with_the_clock_or_after_a_restart",
+                  "ala:return_to_an_earlier_state_changes_the_epoch", "lab:outage_of_two_days"],
+        "refuses": ["ala:hour_uses_only_what_was_known_at_the_cutoff",
+                    "ala:wrong_pages_and_an_unknown_time_are_refused",
+                    "ala:cursor_of_another_journal_is_refused"],
+    }),
+    "T05": ("collision, plateau and the window of the label", {
+        "works": ["ala:collision_marks_both_samples",
+                  "ala:plateau_is_found_when_it_lasts_an_hour",
+                  "ala:only_jumps_make_a_measurement_suspicious"],
+        "refuses": ["ala:collision_leaves_the_hour_without_a_usable_label",
+                    "ala:farther_than_a_quarter_of_an_hour_there_is_no_label"],
+    }),
+    "T06": ("another surface or product, another run", {
+        "works": ["ala:another_surface_or_product_starts_a_new_series",
+                  "valley:new_ground_starts_a_new_series_of_the_same_family"],
+        "refuses": ["ala:series_are_never_joined",
+                    "valley:learned_correction_needs_the_past_of_its_own_series"],
+    }),
+    "T07": ("hours between the supports and after the end", {
+        "works": ["ala:t07_learned_model_stays_between_its_own_supports"],
+        "refuses": ["ala:t07_stays_between_neighbours_of_one_run",
+                    "ala:t07_finer_grid_of_ifs_is_not_prolonged"],
+    }),
+    "T08": ("way to the height with constant gradients", {
+        "works": ["ala:t08_constant_gradients_go_up_and_down"],
+        "refuses": ["ala:t08_nothing_is_carried_farther_than_1200_m",
+                    "ala:t08_level_that_is_absent_is_not_replaced",
+                    "ala:t08_every_absence_has_its_reason", "ala:broken_column_is_not_repaired"],
+    }),
+    "T09": ("way to the height with a profile", {
+        "works": ["ala:t09_profile_follows_an_inversion_and_free_limits_it"],
+        "refuses": ["ala:t09_only_pairs_from_150_to_1800_m_give_a_gradient"],
+    }),
+    "T10": ("composition of the mixes", {
+        "works": ["ala:t10_mix_needs_all_of_its_members", "ala:t10_two_grids_of_ifs_are_one_voice",
+                  "ala:t10_half_of_the_native_weight_is_enough",
+                  "ala:t10_half_of_the_weight_is_enough"],
+        "refuses": ["ala:t10_learned_model_does_not_touch_the_forecast",
+                    "valley:t10_mix_without_one_member_disappears_alone"],
+    }),
+    "T11": ("the same release with and without the shadow", {
+        "works": ["lab:published_release_does_not_depend_on_the_candidates"],
+    }),
+    "T12": ("leads, reserve and modes apart", {
+        "works": ["ala:leads_of_different_kinds_and_the_reserve_stay_apart",
+                  "valley:candidates_are_compared_with_the_forecast",
+                  "ala:window_equals_the_reference_at_every_age"],
+        "refuses": ["valley:simulated_archive_stays_apart",
+                    "valley:later_inputs_do_not_change_an_earlier_report"],
+    }),
+    "T13": ("bounds of the learned corrections", {
+        "works": ["ala:t13_median_may_be_of_any_sign_or_zero",
+                  "ala:t13_medians_do_not_depend_on_each_other",
+                  "ala:t13_short_correction_fades_and_ends"],
+        "refuses": ["ala:t13_month_needs_240_hours_of_its_window",
+                    "ala:t13_hour_of_the_day_needs_10_dates_of_its_own",
+                    "ala:t13_two_errors_of_an_hour_are_one_or_a_conflict"],
+    }),
+    "T14": ("hours and spells of cold", {
+        "works": ["ala:t14_missed_and_made_up_cold",
+                  "ala:t14_missed_and_made_up_hours_are_the_published_ones",
+                  "ala:t14_spells_of_the_archive_are_the_published_ones"],
+        "refuses": ["ala:t14_lost_measurement_is_not_a_warm_hour"],
+    }),
+    "T15": ("other stations and a hidden hut", {
+        "works": ["ala:t15_errors_of_the_stations_are_related",
+                  "valley:t15_stations_are_compared_out_of_the_journal"],
+        "refuses": ["ala:t15_nothing_new_is_known_until_the_queue_is_over",
+                    "ala:t15_outage_does_not_reach_the_month",
+                    "ala:t15_withheld_station_teaches_nothing",
+                    "ala:t15_withheld_place_teaches_nothing"],
+    }),
+    "T16": ("decision about a candidate", {
+        "works": ["ala:clear_gain_passes_only_after_30_days",
+                  "ala:t16_later_hours_do_not_choose_the_control"],
+        "refuses": ["ala:missed_cold_is_not_paid_for_by_the_mean",
+                    "ala:dates_and_cold_spells_are_both_needed",
+                    "ala:small_unsure_or_uneven_gain_is_refused",
+                    "ala:t16_control_without_errors_stays"],
+    }),
 }
 PASSED, FAILED, SKIPPED, ABSENT = "passed", "failed", "not run", "no such test"
 RESULTS = {"ok": PASSED, "FAILED": FAILED, "ignored": SKIPPED}
@@ -216,8 +319,8 @@ def main():
         sys.exit(f"no tests in {logs[0]}")
     facts = build(places[0])
 
-    root = ET.Element("testsuites", name="A01-A16")
-    lines = ["# A01-A16", "", *(f"- {name}: `{value}`" for name, value in facts.items()), "",
+    root = ET.Element("testsuites", name="A01-A16, T01-T16")
+    lines = ["# A01-A16, T01-T16", "", *(f"- {name}: `{value}`" for name, value in facts.items()), "",
              "| Scenario | Kind | Test | Result |", "|---|---|---|---|"]
     bad = []
     for scenario, (title, kinds) in SCENARIOS.items():

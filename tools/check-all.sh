@@ -2,7 +2,7 @@
 # All checks at the same time, meant for the build host:
 #   rb sh tools/check-all.sh
 #   rb sh tools/check-all.sh "$(cat breakages.txt)"    see tools/breakages.py
-# The logs and the report on A01-A16 (acceptance.xml, acceptance.md) stay in target/checks.
+# The logs and the report on A01-A16 and T01-T16 (acceptance.xml, acceptance.md) stay in target/checks.
 # Prints one line for every check.
 set -u
 

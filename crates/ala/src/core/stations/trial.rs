@@ -301,6 +301,13 @@ mod tests {
     }
 
     #[test]
+    fn t16_control_without_errors_stays() {
+        let found = trial(40, |_| (0.0, 0.0));
+        assert_eq!((found.mae, found.spells), (Some((0.0, 0.0)), 40));
+        assert_eq!(found.decision, Decision::Refused);
+    }
+
+    #[test]
     fn sure_loss_is_told_even_after_a_short_trial() {
         assert_eq!(trial(10, |_| (1.1, 1.0)).decision, Decision::Worse);
         assert_eq!(trial(9, |_| (1.1, 1.0)).decision, Decision::Insufficient);

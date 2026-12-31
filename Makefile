@@ -71,7 +71,7 @@ lab-prepare:
 lab-test:
 	$(LAB) fixtures config
 
-# Scenarios A01-A16 without any network, needs CHROME like check-page. The report is
+# Scenarios A01-A16 and T01-T16 without any network, needs CHROME like check-page. The report is
 # written after a failure too: target/checks/acceptance.xml for JUnit and acceptance.md.
 lab-chaos:
 	mkdir -p target/checks
