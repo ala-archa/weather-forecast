@@ -7,6 +7,7 @@ mod gfs;
 mod grib;
 mod index;
 mod load;
+pub mod open_meteo;
 
 pub use self::gfs::{HOST, LAST_LEAD_H, SOURCE};
 #[cfg(test)]

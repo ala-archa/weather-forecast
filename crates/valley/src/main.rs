@@ -88,7 +88,9 @@ fn usage() -> ExitCode {
     eprintln!("Usage: valley --version");
     eprintln!("       valley check-config <project.yaml> <valley.yaml>");
     eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
-    eprintln!("       valley fetch <project.yaml> <valley.yaml> gfs025 <start of the run>");
+    eprintln!(
+        "       valley fetch <project.yaml> <valley.yaml> gfs025|ifs_o1280 <start of the run>"
+    );
     eprintln!(
         "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"

@@ -63,6 +63,7 @@ cargo run -p valley -- import --lab config/lab.yaml config/project.yaml config/v
 cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
 # Загрузить один запуск GFS в каталог, сервер должен быть остановлен. Идёт в сеть, около 0,9 ГБ, повтор докачивает недостающее
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gfs025 2026-12-31T00:00:00Z
+# То же для ifs_o1280 вместо gfs025: IFS 9 км через Open-Meteo, около 75 кБ
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # Проверка файлов рельефа, геоида и ледников

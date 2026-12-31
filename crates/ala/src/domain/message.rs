@@ -54,7 +54,7 @@ pub enum Level {
 #[error("{0:?} is not a supported unit")]
 pub struct SourceUnitError(String);
 
-/// Unit in the notation of `ecCodes`.
+/// Unit in the notation of `ecCodes`, or of the source when that does not know it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceUnit {
     Kelvin,
@@ -66,6 +66,11 @@ pub enum SourceUnit {
     JoulePerKilogram,
     WattPerSquareMetre,
     Percent,
+    Celsius,
+    Hectopascal,
+    /// Depth of water, the same number as `kg m**-2`.
+    Millimetre,
+    Degree,
 }
 
 impl SourceUnit {
@@ -80,6 +85,10 @@ impl SourceUnit {
             Self::JoulePerKilogram => "J kg**-1",
             Self::WattPerSquareMetre => "W m**-2",
             Self::Percent => "%",
+            Self::Celsius => "degC",
+            Self::Hectopascal => "hPa",
+            Self::Millimetre => "mm",
+            Self::Degree => "deg",
         }
     }
 }
@@ -104,6 +113,10 @@ impl FromStr for SourceUnit {
             Self::JoulePerKilogram,
             Self::WattPerSquareMetre,
             Self::Percent,
+            Self::Celsius,
+            Self::Hectopascal,
+            Self::Millimetre,
+            Self::Degree,
         ]
         .into_iter()
         .find(|unit| unit.code() == text)

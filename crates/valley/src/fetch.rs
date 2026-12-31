@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::ffi::OsStr;
+use std::fmt::Display;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use ala::store::{Catalog, Limits, SnapshotStore, Traffic};
 use ala::wire::Moment;
 
 use crate::download::Downloader;
-use crate::nwp::{HOST, LAST_LEAD_H, Loader, Now, Report, SOURCE};
+use crate::nwp::{HOST, LAST_LEAD_H, Loader, Now, Report, SOURCE, open_meteo};
 
 /// Kept for indexes and repeated requests, less when the whole budget is small.
 const SERVICE_BYTES: u64 = 2_500_000_000;
@@ -52,8 +53,10 @@ fn load(
     source: &OsStr,
     run: &OsStr,
 ) -> Result<Report, Box<dyn Error>> {
-    if source != SOURCE {
-        return Err(format!("only the source {SOURCE} is known yet").into());
+    let is_single_run = source == open_meteo::SOURCE;
+    if source != SOURCE && !is_single_run {
+        let known = [SOURCE, open_meteo::SOURCE].join(" and ");
+        return Err(format!("only the sources {known} are known yet").into());
     }
     let run: UtcSecond = run
         .to_str()
@@ -84,22 +87,41 @@ fn load(
         network.nwp_mbit_s.saturating_mul(BITS_PER_MBIT),
         move || shared(),
     )?;
+    let store = SnapshotStore::open(root, mode)?;
+    let catalog = Catalog::open(root, mode)?;
+    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
+    if is_single_run {
+        let loader = open_meteo::Loader::new(
+            downloader,
+            Url::parse(open_meteo::URL)?,
+            open_meteo::SOURCE.parse()?,
+            store,
+            catalog,
+            now,
+        );
+        let report = runtime.block_on(loader.load(run));
+        tell_spent(loader.spent());
+        return Ok(report?);
+    }
     let loader = Arc::new(Loader::new(
         downloader,
         Url::parse(HOST)?,
         LAST_LEAD_H,
         SOURCE.parse()?,
-        SnapshotStore::open(root, mode)?,
-        Catalog::open(root, mode)?,
+        store,
+        catalog,
         now,
     ));
-    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
     let report = runtime.block_on(loader.load(run))?;
-    match loader.spent() {
+    tell_spent(loader.spent());
+    Ok(report)
+}
+
+fn tell_spent(spent: Result<u64, impl Display>) {
+    match spent {
         Ok(spent) => println!("{spent} bytes of the models in the last 24 hours"),
         Err(error) => eprintln!("valley: traffic is not known: {error}"),
     }
-    Ok(report)
 }
 
 fn tell(report: &Report) {
