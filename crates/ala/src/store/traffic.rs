@@ -13,12 +13,12 @@ use thiserror::Error;
 
 use super::files::sync_dir;
 use super::lock::{FileLock, LockError};
+use super::schema;
 use crate::domain::UtcInstant;
 
 const DIRECTORY: &str = "traffic";
 const DATABASE: &str = "traffic.db";
 const LOCK: &str = "traffic.lock";
-const DATABASE_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const WINDOW_S: i64 = 24 * 3600;
 /// Older charges only explain the past.
@@ -159,14 +159,8 @@ impl Traffic {
         database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         database.pragma_update(None, "synchronous", "FULL")?;
         let transaction = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            }
-            DATABASE_VERSION => {}
-            _ => return Err(TrafficError::DatabaseVersion(version)),
+        if let Some(other) = schema::update(&transaction, &[SCHEMA])? {
+            return Err(TrafficError::DatabaseVersion(other));
         }
         transaction.execute(
             "UPDATE charges SET spent = reserved, at_s = max(at_s, ?1), is_recovered = 1

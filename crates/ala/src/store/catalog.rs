@@ -14,6 +14,7 @@ use thiserror::Error;
 
 use super::files::sync_dir;
 use super::ledger::{Admission, Arrival, available_s, next_ready_at};
+use super::schema;
 use crate::domain::{
     FieldKey, FieldRecord, Geometry, Interval, Mode, Origin, Sha256Digest, SourceId, Statistic,
     TimeError, Timing, UtcHour, UtcInstant, UtcSecond, is_name,
@@ -21,7 +22,6 @@ use crate::domain::{
 
 const DIRECTORY: &str = "catalog";
 const DATABASE: &str = "catalog.db";
-const DATABASE_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const NAME_MAX_LEN: usize = 80;
 /// Fields without members. NULL would be different from itself in the key.
@@ -120,14 +120,8 @@ impl Catalog {
         database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         database.pragma_update(None, "synchronous", "FULL")?;
         let transaction = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            }
-            DATABASE_VERSION => {}
-            _ => return Err(CatalogError::DatabaseVersion(version)),
+        if let Some(other) = schema::update(&transaction, &[SCHEMA])? {
+            return Err(CatalogError::DatabaseVersion(other));
         }
         transaction.commit()?;
         sync_dir(&dir)?;

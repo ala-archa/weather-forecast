@@ -14,6 +14,7 @@ use thiserror::Error;
 
 pub use self::trust::Trust;
 use super::files::{free_bytes, sync_dir};
+use super::schema;
 use crate::domain::{Quality, Suspicion, UtcInstant, UtcSecond};
 use crate::wire::{Name, PAGE_SAMPLES, Page, Sample};
 
@@ -25,7 +26,6 @@ const DIRECTORY: &str = "journal";
 const DATABASE: &str = "journal.db";
 /// Marks a journal that has to be put aside, although it can be opened.
 const CONDEMNED: &str = "damaged";
-const DATABASE_VERSION: i64 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECONDS_PER_DAY: i64 = 24 * 3600;
 /// The last events are kept whatever the clock and the disk are like, less than a
@@ -125,6 +125,7 @@ const SCHEMA_FINDINGS: &str = "
         PRIMARY KEY (source, key, observed_at, reason)
     ) STRICT, WITHOUT ROWID;
 ";
+const SCHEMAS: [&str; 4] = [SCHEMA, SCHEMA_PERIODS, SCHEMA_WINDOWS, SCHEMA_FINDINGS];
 
 #[derive(Debug, Error)]
 pub enum JournalError {
@@ -675,26 +676,15 @@ fn open_database(path: &Path) -> Result<Connection, JournalError> {
     database.busy_timeout(BUSY_TIMEOUT)?;
     database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     database.pragma_update(None, "synchronous", "FULL")?;
-    let version: i64 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if !(0..=DATABASE_VERSION).contains(&version) {
-        return Err(JournalError::DatabaseVersion(version));
+    let transaction = database.transaction()?;
+    let is_new = schema::version(&transaction)? == 0;
+    if let Some(other) = schema::update(&transaction, &SCHEMAS)? {
+        return Err(JournalError::DatabaseVersion(other));
     }
-    if version < DATABASE_VERSION {
-        let transaction = database.transaction()?;
-        if version == 0 {
-            transaction.execute_batch(SCHEMA)?;
-            transaction.execute("INSERT INTO journal VALUES (1, ?1, 0, 0)", [new_epoch()?])?;
-        }
-        if version < 2 {
-            transaction.execute_batch(SCHEMA_PERIODS)?;
-        }
-        if version < 3 {
-            transaction.execute_batch(SCHEMA_WINDOWS)?;
-        }
-        transaction.execute_batch(SCHEMA_FINDINGS)?;
-        transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-        transaction.commit()?;
+    if is_new {
+        transaction.execute("INSERT INTO journal VALUES (1, ?1, 0, 0)", [new_epoch()?])?;
     }
+    transaction.commit()?;
     // Otherwise the damage is found when the valley server asks for a broken page.
     let found: String = database.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
     if found != "ok" {

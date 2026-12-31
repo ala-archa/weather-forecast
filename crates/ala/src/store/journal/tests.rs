@@ -429,7 +429,7 @@ fn free_space_of_the_disk_is_checked() {
 fn journal_of_another_version_is_refused() {
     let root = Root::new("version");
     let journal = root.open();
-    let version = DATABASE_VERSION + 1;
+    let version = crate::store::schema::COMPATIBLE;
     journal
         .database
         .pragma_update(None, "user_version", version)
@@ -1092,13 +1092,11 @@ fn trust_is_told_without_recording_the_reading() {
 
 #[test]
 fn journals_of_all_versions_are_continued() {
-    let schemas = [SCHEMA, SCHEMA_PERIODS, SCHEMA_WINDOWS, SCHEMA_FINDINGS];
-    assert_eq!(schemas.len() as i64, DATABASE_VERSION);
-    for version in 1..=schemas.len() {
+    for version in 1..=SCHEMAS.len() {
         let root = Root::new(&format!("upgrade-{version}"));
         fs::create_dir(root.0.join(DIRECTORY)).unwrap();
         let old = Connection::open(root.0.join(DIRECTORY).join(DATABASE)).unwrap();
-        for schema in &schemas[..version] {
+        for schema in &SCHEMAS[..version] {
             old.execute_batch(schema).unwrap();
         }
         old.execute("INSERT INTO journal VALUES (1, 'old', 0, 0)", [])

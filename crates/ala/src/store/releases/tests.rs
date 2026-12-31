@@ -9,6 +9,7 @@ use std::thread;
 use super::*;
 use crate::domain::{Flags, Mode};
 use crate::geo::Grid;
+use crate::store::schema::COMPATIBLE;
 use crate::wire::{BLOCK_BYTES, MissingBlocks};
 use crate::wire::{Draft, Hour, HourField, Packed, SourceRun, Static, StaticField};
 
@@ -560,15 +561,11 @@ fn foreign_or_lost_database_is_refused() {
             .pragma_update(None, "user_version", number)
             .unwrap();
     };
-    version(DATABASE_VERSION + 1);
-    assert!(
-        matches!(open(), Err(ReleaseError::DatabaseVersion(found)) if found == DATABASE_VERSION + 1)
-    );
+    version(COMPATIBLE);
+    assert!(matches!(open(), Err(ReleaseError::DatabaseVersion(found)) if found == COMPATIBLE));
     let result = ReleaseReader::new(&root.0).active();
-    assert!(
-        matches!(result, Err(ReleaseError::DatabaseVersion(found)) if found == DATABASE_VERSION + 1)
-    );
-    version(DATABASE_VERSION);
+    assert!(matches!(result, Err(ReleaseError::DatabaseVersion(found)) if found == COMPATIBLE));
+    version(3);
     assert_eq!(root.active(), Some(1));
 
     fs::remove_file(root.0.join(DATABASE)).unwrap();

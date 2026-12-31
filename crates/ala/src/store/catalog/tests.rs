@@ -429,11 +429,11 @@ fn a_damaged_or_newer_database_is_refused() {
     assert!(matches!(damaged, Err(CatalogError::DatabaseValue(_))));
     catalog
         .database
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", 100)
         .unwrap();
     drop(catalog);
     let newer = Catalog::open(&root.0, Mode::Shadow);
-    assert!(matches!(newer, Err(CatalogError::DatabaseVersion(2))));
+    assert!(matches!(newer, Err(CatalogError::DatabaseVersion(100))));
 }
 
 #[test]

@@ -16,11 +16,11 @@ use super::events::{Event, Registered};
 use super::files::sync_dir;
 use super::forecasts::is_in_time;
 use super::ledger::Admission;
+use super::schema;
 use crate::core::Target;
 use crate::domain::{Seq, Sha256Digest, StreamId, UtcHour, UtcInstant, UtcSecond};
 
 const DATABASE: &str = "outings.db";
-const DATABASE_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
 const SCHEMA: &str = "
@@ -314,14 +314,8 @@ impl OutingLog {
         database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         database.pragma_update(None, "synchronous", "FULL")?;
         let transaction = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            }
-            DATABASE_VERSION => {}
-            _ => return Err(OutingLogError::DatabaseVersion(version)),
+        if let Some(other) = schema::update(&transaction, &[SCHEMA])? {
+            return Err(OutingLogError::DatabaseVersion(other));
         }
         transaction.commit()?;
         sync_dir(dir)?;

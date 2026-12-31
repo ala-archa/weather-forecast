@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, join_blocks, received_bytes, space_for};
 use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
+use super::schema;
 use crate::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use crate::wire::{
     AdmissionError, BlockId, Expected, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing,
@@ -27,7 +28,6 @@ const DATABASE: &str = "state.db";
 const RELEASES: &str = "releases";
 const PENDING: &str = "pending";
 const MANIFEST: &str = "manifest.json";
-const DATABASE_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Attempts to read a manifest while new releases replace each other.
 const READ_ATTEMPTS: u32 = 5;
@@ -662,11 +662,11 @@ impl ReleaseReader {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let database = Connection::open_with_flags(&path, flags)?;
         database.busy_timeout(BUSY_TIMEOUT)?;
-        match database_version(&database)? {
+        match schema::version(&database)? {
             // The writer has not finished creating it.
             0 => return Ok(None),
             // Installed releases are described in the same way since the first version.
-            1..=DATABASE_VERSION => {}
+            found if schema::is_known(found) => {}
             other => return Err(ReleaseError::DatabaseVersion(other)),
         }
         let mut last = None;
@@ -756,11 +756,7 @@ fn open_database(path: &Path, releases: &Path) -> Result<Connection, ReleaseErro
     database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     database.pragma_update(None, "synchronous", "FULL")?;
     database.pragma_update(None, "foreign_keys", "ON")?;
-    let version = database_version(&database)?;
-    if !(0..=DATABASE_VERSION).contains(&version) {
-        return Err(ReleaseError::DatabaseVersion(version));
-    }
-    if version == 0 {
+    if schema::version(&database)? == 0 {
         // Releases without a database would be taken for unfinished writes.
         let holds_releases = stored_names(releases)?
             .iter()
@@ -769,21 +765,13 @@ fn open_database(path: &Path, releases: &Path) -> Result<Connection, ReleaseErro
             return Err(ReleaseError::DatabaseLost(releases.to_owned()));
         }
     }
-    if version < DATABASE_VERSION {
-        let transaction = database.transaction()?;
-        for (since, schema) in (0..).zip([SCHEMA, SCHEMA_PENDING, SCHEMA_BLOCKS]) {
-            if version <= since {
-                transaction.execute_batch(schema)?;
-            }
-        }
-        transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-        transaction.commit()?;
+    let transaction = database.transaction()?;
+    let steps = [SCHEMA, SCHEMA_PENDING, SCHEMA_BLOCKS];
+    if let Some(other) = schema::update(&transaction, &steps)? {
+        return Err(ReleaseError::DatabaseVersion(other));
     }
+    transaction.commit()?;
     Ok(database)
-}
-
-fn database_version(database: &Connection) -> Result<i64, ReleaseError> {
-    Ok(database.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
 fn pending_manifest(database: &Connection) -> Result<Option<Manifest>, ReleaseError> {

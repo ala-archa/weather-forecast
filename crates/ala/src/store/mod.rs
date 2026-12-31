@@ -14,6 +14,7 @@ mod outings;
 mod owner;
 mod releases;
 mod scenes;
+mod schema;
 mod snapshots;
 mod stations;
 mod traffic;

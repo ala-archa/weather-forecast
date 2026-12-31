@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use super::files::sync_dir;
 use super::ledger::{Arrival, available_s, next_ready_at};
+use super::schema;
 use crate::domain::{
     Mode, Origin, Quality, Sha256Digest, SourceId, StationSample, StationSeries, TimeError,
     UtcHour, UtcInstant, UtcSecond,
@@ -22,7 +23,8 @@ use crate::domain::{
 
 const DIRECTORY: &str = "stations";
 const DATABASE: &str = "stations.db";
-const DATABASE_VERSION: i64 = 2;
+/// The first version had other columns and is refused, its tables are in the way.
+const SCHEMAS: [&str; 2] = ["", SCHEMA];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SCHEMA: &str = "
@@ -176,14 +178,8 @@ impl Stations {
         database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         database.pragma_update(None, "synchronous", "FULL")?;
         let transaction = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            }
-            DATABASE_VERSION => {}
-            _ => return Err(StationsError::DatabaseVersion(version)),
+        if let Some(other) = schema::update(&transaction, &SCHEMAS)? {
+            return Err(StationsError::DatabaseVersion(other));
         }
         transaction.commit()?;
         sync_dir(&dir)?;
