@@ -88,6 +88,13 @@ cargo run --release -p valley -- model config/project.yaml config/valley.yaml sh
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
+# Сервер долины без стенда. Нужны файлы terrain.geodata_dir, сертификаты и mode: shadow. Источники включаются в разделе sources, по умолчанию выключены все
+cargo run --release -p valley -- run config/project.yaml config/valley.yaml
+# Снова обращаться к хосту после 401/403, сервер остановлен
+cargo run --release -p valley -- allow config/project.yaml config/valley.yaml data.ecmwf.int
+# Узел хижины и карта без стенда, два отдельных процесса. Узлу нужны сертификаты, обоим — mode: shadow
+cargo run --release -p edge -- run config/project.yaml config/edge.yaml
+cargo run --release -p edge -- map config/project.yaml config/edge.yaml
 # Проверка файлов рельефа, геоида и ледников
 cargo run -p valley -- check-geodata config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data
 # Рельеф HMA над EGM2008 с маской качества, листы скачаны заранее, последний каталог не должен существовать
