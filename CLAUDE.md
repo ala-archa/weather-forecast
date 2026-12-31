@@ -54,6 +54,7 @@ make check-offline  # то же без доступа к сети
 make check-page CHROME=chromium  # страница карты в настоящем Chrome, без вкладки выходов и с ней, и на стенде с обрывом связи, нужен Node
 make page-stand CHROME=chromium  # только сценарий на стенде
 make spec-check     # целостность ТЗ и дополнений, эталонные расчёты, нужен Node
+make basemap OSM=<ответ Overpass>  # заново подготовить подложку карты, нужен Python с GDAL и numpy, см. crates/edge/web/terrain/README.md
 make geo-check      # эталонная подготовка растров, нужен Python с GDAL и numpy
 make plan-status    # какие задачи PLAN.md, STEPS.md и WINDOWS.md доступны
 make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки
