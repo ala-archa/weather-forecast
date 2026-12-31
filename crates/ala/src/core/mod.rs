@@ -5,6 +5,7 @@
 
 mod blend;
 mod chances;
+mod change;
 mod choice;
 mod cold;
 mod cold_rain;
@@ -38,6 +39,9 @@ mod withheld;
 pub use self::blend::{Absent, Blend, Voice};
 pub use self::chances::{Chances, Votes};
 pub(crate) use self::chances::{is_cold, is_wind};
+pub use self::change::{
+    Change, NoShare, PairKey, Planned, Target, Transition, Withdrawal, first_signal, transitions,
+};
 pub use self::choice::{
     Review, SimpleScores, choose_by_score, choose_date, is_refused, review, saved_outings,
 };
