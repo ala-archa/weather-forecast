@@ -163,6 +163,16 @@ impl Stand {
         )
     }
 
+    /// Moves only the wall clock, as someone who sets the time by hand.
+    fn set_clock_back(&self, seconds: i64) {
+        let clock = self.state("clock.json");
+        let mut time: serde_json::Value =
+            serde_json::from_slice(&fs::read(&clock).unwrap()).unwrap();
+        time["offset_s"] = (time["offset_s"].as_i64().unwrap() - seconds).into();
+        fs::write(clock.with_extension("new"), time.to_string()).unwrap();
+        fs::rename(clock.with_extension("new"), &clock).unwrap();
+    }
+
     fn snapshots(&self) -> Vec<(String, Vec<u8>)> {
         let mut files: Vec<_> = fs::read_dir(self.state("valley/snapshots"))
             .unwrap()
@@ -567,6 +577,33 @@ fn unsupported_arguments_are_rejected() {
 
 /// What the valley server gets from the private listener with the given certificate.
 fn private_request(stand: &Stand, identity: &str, more: &str, request: &str) -> String {
+    private_exchange(stand, identity, more, request, b"")
+}
+
+/// Code and JSON of an answer to the valley server.
+fn private_call(stand: &Stand, request: &str, body: &[u8]) -> (u16, serde_json::Value) {
+    let answer = private_exchange(stand, "valley", CHECKED, request, body);
+    let answer = answer.split_once("HTTP/1.1 ").expect(&answer).1;
+    let code = answer[..3].parse().unwrap();
+    let body = answer.split_once("\r\n\r\n").unwrap().1;
+    // The client writes its own messages after the body.
+    let mut values = serde_json::Deserializer::from_str(body).into_iter();
+    (code, values.next().unwrap().unwrap())
+}
+
+fn private_exchange(
+    stand: &Stand,
+    identity: &str,
+    more: &str,
+    request: &str,
+    body: &[u8],
+) -> String {
+    let message = stand.dir.join("request");
+    let head = format!(
+        "{request} HTTP/1.1\r\nHost: edge.test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    fs::write(&message, [head.as_bytes(), body].concat()).unwrap();
     let (supervisor, valley) = (
         stand.process("lab", "supervise"),
         stand.process("valley", "run"),
@@ -587,10 +624,10 @@ fn private_request(stand: &Stand, identity: &str, more: &str, request: &str) -> 
         + now["offset_s"].as_i64().unwrap()
         + now["advanced_s"].as_i64().unwrap();
     text(&sh(&format!(
-        "printf '{request} HTTP/1.1\\r\\nHost: edge.test\\r\\nConnection: close\\r\\n\\r\\n' | \
-         {} \"$(readlink -f \"$(command -v openssl)\")\" s_client -connect 10.77.0.2:9443 \
+        "cat '{}' | {} \"$(readlink -f \"$(command -v openssl)\")\" s_client -connect 10.77.0.2:9443 \
          -servername edge.test -verify_hostname edge.test -attime {now} \
-         -CAfile '{pki}/test-ca.pem' -ign_eof {identity} {more} 2>&1",
+         -CAfile '{pki}/test-ca.pem' -ign_eof -nocommands {identity} {more} 2>&1",
+        message.display(),
         entering(supervisor, valley)
     )))
 }
@@ -608,9 +645,8 @@ fn only_the_valley_server_reaches_the_private_listener() {
     assert!(answer.contains("TLSv1.3") && answer.contains("Verify return code: 0 (ok)"));
     // A resumed session would skip the check of the certificate.
     assert!(!answer.contains("New Session Ticket"), "{answer}");
-    let body = answer.lines().find(|line| line.starts_with('{')).unwrap();
-    let body = &body[..=body.find('}').unwrap()];
-    let status: serde_json::Value = serde_json::from_str(body).unwrap();
+    let (code, status) = private_call(&stand, PRIVATE_STATUS, b"");
+    assert_eq!(code, 200);
     assert!(status["free_bytes"].as_u64().unwrap() > 0);
     let mut fields = status.as_object().unwrap().clone();
     fields.remove("free_bytes");
@@ -661,20 +697,12 @@ fn certificates_follow_the_time_of_the_stand() {
     let stand = Stand::prepared("certificate-time");
     stand.up();
     // A wrong clock is told and does not open or close anything by itself.
-    let clock = stand.state("clock.json");
-    let set_back = |seconds: i64| {
-        let mut time: serde_json::Value =
-            serde_json::from_slice(&fs::read(&clock).unwrap()).unwrap();
-        time["offset_s"] = (time["offset_s"].as_i64().unwrap() - seconds).into();
-        fs::write(clock.with_extension("new"), time.to_string()).unwrap();
-        fs::rename(clock.with_extension("new"), &clock).unwrap();
-    };
-    set_back(1800);
+    stand.set_clock_back(1800);
     let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
     assert!(answer.contains("\"clock_ok\":false"), "{answer}");
     let answer = private_request(&stand, "stranger", "", PRIVATE_STATUS);
     assert!(!answer.contains("HTTP/1.1"), "{answer}");
-    set_back(-1800);
+    stand.set_clock_back(-1800);
     let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
     assert!(answer.contains("\"clock_ok\":true"), "{answer}");
 
@@ -691,4 +719,106 @@ fn certificates_follow_the_time_of_the_stand() {
     stand.up();
     let answer = private_request(&stand, "valley", "", PRIVATE_STATUS);
     assert!(answer.contains("HTTP/1.1 200 OK"), "{answer}");
+}
+
+#[test]
+fn announced_release_keeps_its_number() {
+    let stand = Stand::prepared("announced");
+    stand.up();
+    let source = fs::read(format!("{SPEC}/fixtures/complete/manifest.json")).unwrap();
+    let source: serde_json::Value = serde_json::from_slice(&source).unwrap();
+    let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut manifest = source.clone();
+        edit(&mut manifest);
+        serde_json::to_vec(&manifest).unwrap()
+    };
+    let numbered = |seq: u64| edited(&|manifest| manifest["seq"] = seq.into());
+    let put =
+        |seq: u64, body: &[u8]| private_call(&stand, &format!("PUT /sync/v1/releases/{seq}"), body);
+    let get = |seq: u64| private_call(&stand, &format!("GET /sync/v1/releases/{seq}"), b"");
+    let refusal = |code: u16, error: &str| (code, serde_json::json!({ "error": error }));
+    let numbers = || {
+        let (_, status) = private_call(&stand, PRIVATE_STATUS, b"");
+        ["active", "pending", "high_water"].map(|name| status[name].as_u64().unwrap())
+    };
+
+    assert_eq!(get(5), refusal(404, "release_unknown"));
+    let five = numbered(5);
+    let (code, missing) = put(5, &five);
+    assert_eq!(code, 200, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 3);
+    assert_eq!(missing["seq"], 5);
+    let digest = ala::domain::Sha256Digest::of(&five).to_string();
+    assert_eq!(missing["manifest_sha256"], digest);
+    let objects = missing["missing"].as_array().unwrap();
+    assert_eq!(objects.len(), 85);
+    assert_eq!(
+        objects[0],
+        serde_json::json!({ "id": "static", "blocks": [0] })
+    );
+    assert_eq!(numbers(), [0, 5, 5]);
+
+    // Repeat, conflict and rollback are told apart, none of them changes anything.
+    assert_eq!(put(5, &five), (200, missing.clone()));
+    assert_eq!(get(5), (200, missing.clone()));
+    let other = edited(&|manifest| {
+        manifest["seq"] = 5.into();
+        manifest["algorithm"] = "other".into();
+    });
+    assert_eq!(put(5, &other), refusal(409, "digest_conflict"));
+    assert_eq!(put(4, &numbered(4)), refusal(409, "old_number"));
+    assert_eq!(get(4), refusal(410, "release_gone"));
+
+    // Errors that another attempt will not repair.
+    let many = edited(&|manifest| manifest["sources"][0]["id"] = "x".repeat(66_000).into());
+    let foreign = edited(&|manifest| manifest["stream"] = "other".into());
+    let shadow = edited(&|manifest| manifest["kind"] = "shadow".into());
+    let future = edited(&|manifest| manifest["generated"] = "2026-01-01T09:00:00Z".into());
+    let short = edited(&|manifest| {
+        manifest["objects"].as_array_mut().unwrap().pop();
+    });
+    let twice = [b"{\"seq\":1,", &source.to_string().as_bytes()[1..]].concat();
+    for (body, code, error) in [
+        (&b"{}"[..], 400, "manifest_malformed"),
+        (&twice, 400, "manifest_malformed"),
+        (&short, 422, "manifest_invalid"),
+        (&many, 413, "too_large"),
+    ] {
+        assert_eq!(put(1, body), refusal(code, error));
+    }
+    let renumber = |body: &[u8]| {
+        let mut manifest: serde_json::Value = serde_json::from_slice(body).unwrap();
+        manifest["seq"] = 9.into();
+        serde_json::to_vec(&manifest).unwrap()
+    };
+    assert_eq!(put(9, &five), refusal(422, "seq_mismatch"));
+    assert_eq!(put(9, &renumber(&foreign)), refusal(422, "release_foreign"));
+    assert_eq!(put(9, &renumber(&shadow)), refusal(422, "release_foreign"));
+    assert_eq!(
+        put(9, &renumber(&future)),
+        refusal(422, "release_from_future")
+    );
+    let wrong = private_call(&stand, "PUT /sync/v1/releases/0", &five);
+    assert_eq!(wrong, refusal(400, "bad_request"));
+    assert_eq!(numbers(), [0, 5, 5]);
+
+    // The number survives a restart, and a newer release takes its place.
+    stand.down();
+    stand.up();
+    assert_eq!(numbers(), [0, 5, 5]);
+    assert_eq!(get(5), (200, missing));
+    assert_eq!(put(6, &numbered(6)).0, 200);
+    assert_eq!(numbers(), [0, 6, 6]);
+    assert_eq!(get(5), refusal(410, "release_gone"));
+    assert_eq!(put(5, &five), refusal(409, "old_number"));
+    // The map knows nothing about it yet.
+    assert_eq!(stand.status().0, "empty");
+
+    // Nothing new is accepted while the time is not known, but the state can be read.
+    stand.set_clock_back(1800);
+    assert_eq!(put(7, &numbered(7)), refusal(503, "clock_unknown"));
+    assert_eq!(get(6).0, 200);
+    assert_eq!(numbers(), [0, 6, 6]);
+    stand.set_clock_back(-1800);
+    assert_eq!(put(7, &numbered(7)).0, 200);
 }

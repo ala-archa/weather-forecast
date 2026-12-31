@@ -1,5 +1,6 @@
 //! Format of a release, shared by both nodes.
 
+mod blocks;
 mod consistency;
 mod fields;
 mod manifest;
@@ -9,6 +10,7 @@ mod point;
 mod status;
 mod verify;
 
+pub use self::blocks::{BLOCK_BYTES, Missing, MissingBlocks};
 pub use self::consistency::InconsistentCell;
 pub use self::fields::{Allowed, FieldSpec, HourField, PlaneField, StaticField, TimeOfValue};
 pub use self::manifest::{

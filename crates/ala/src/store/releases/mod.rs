@@ -14,7 +14,7 @@ use thiserror::Error;
 use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
 use crate::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use crate::wire::{
-    AdmissionError, Expected, MANIFEST_MAX_BYTES, Manifest, Object, ObjectEntry, ObjectId,
+    AdmissionError, Expected, MANIFEST_MAX_BYTES, Manifest, Missing, Object, ObjectEntry, ObjectId,
     VerifiedRelease, VerifyError,
 };
 
@@ -24,7 +24,7 @@ mod tests;
 const DATABASE: &str = "state.db";
 const RELEASES: &str = "releases";
 const MANIFEST: &str = "manifest.json";
-const DATABASE_VERSION: i64 = 1;
+const DATABASE_VERSION: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Attempts to read a manifest while new releases replace each other.
 const READ_ATTEMPTS: u32 = 5;
@@ -41,6 +41,14 @@ const SCHEMA: &str = "
         high_water INTEGER NOT NULL
     ) STRICT;
     INSERT INTO state VALUES (1, NULL, 0);
+";
+/// Version 2: a release that is being received, there is at most one.
+const SCHEMA_PENDING: &str = "
+    CREATE TABLE pending (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        seq INTEGER NOT NULL,
+        manifest BLOB NOT NULL
+    ) STRICT;
 ";
 
 #[derive(Debug, Error)]
@@ -61,6 +69,10 @@ pub enum ReleaseError {
     Conflict(Seq),
     #[error("release {seq} is not newer than the last accepted number {high_water}")]
     OldNumber { seq: Seq, high_water: u64 },
+    #[error("release {seq} needs {needed} bytes, only {free} may be used")]
+    NoSpace { seq: Seq, needed: u64, free: u64 },
+    #[error("release {0} has not been announced")]
+    Unknown(Seq),
     #[error("release starts at {anchor}, earlier than the active one at {active}")]
     OldAnchor { anchor: UtcHour, active: UtcHour },
     #[error("release is not valid: {0}")]
@@ -76,6 +88,16 @@ pub enum Installed {
     New,
     /// The very same release was active already.
     Unchanged,
+}
+
+/// Numbers of releases, all of one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreState {
+    pub active: Option<Seq>,
+    /// The release that is being received.
+    pub pending: Option<Seq>,
+    /// The largest number ever accepted, 0 before the first one.
+    pub high_water: u64,
 }
 
 /// Points where a stopped process leaves different traces.
@@ -152,24 +174,10 @@ impl ReleaseStore {
         mut on_step: impl FnMut(Step),
     ) -> Result<Installed, ReleaseError> {
         let seq = manifest.release().seq;
-        if let Some(active) = active_row(&self.database)? {
-            if active.seq == seq {
-                return if active.manifest_sha256 == manifest.sha256() {
-                    Ok(Installed::Unchanged)
-                } else {
-                    Err(ReleaseError::Conflict(seq))
-                };
-            }
-            let anchor = manifest.release().anchor;
-            if anchor < active.anchor {
-                let active = active.anchor;
-                return Err(ReleaseError::OldAnchor { anchor, active });
-            }
+        if self.is_active(&manifest)? {
+            return Ok(Installed::Unchanged);
         }
-        let high_water = self.high_water()?;
-        if seq.get() <= high_water {
-            return Err(ReleaseError::OldNumber { seq, high_water });
-        }
+        self.require_newer(&manifest)?;
         manifest.admit(&self.expected, now, self.clock_error_s)?;
 
         let staging = self.staging_dir(seq);
@@ -196,6 +204,106 @@ impl ReleaseStore {
             let _ = self.remove(old, &mut on_step);
         }
         Ok(Installed::New)
+    }
+
+    /// Announces a release before its objects are sent and tells what is still needed.
+    ///
+    /// From then on the number is taken, although the active release stays. A newer
+    /// release replaces an unfinished one. The caller must trust its clock, `free` is
+    /// the space that releases may still take.
+    pub fn register(
+        &mut self,
+        manifest: &Manifest,
+        now: UtcInstant,
+        free: u64,
+    ) -> Result<Missing, ReleaseError> {
+        let release = manifest.release();
+        let seq = release.seq;
+        if self.is_active(manifest)? {
+            return Ok(Missing::nothing(seq, manifest.sha256()));
+        }
+        let pending = pending_manifest(&self.database)?;
+        let known = pending
+            .as_ref()
+            .filter(|pending| pending.release().seq == seq);
+        match known {
+            Some(pending) if pending.sha256() != manifest.sha256() => {
+                return Err(ReleaseError::Conflict(seq));
+            }
+            Some(_) => {}
+            None => self.require_newer(manifest)?,
+        }
+        // An unfinished release may have expired since it was announced.
+        manifest.admit(&self.expected, now, self.clock_error_s)?;
+        if known.is_none() {
+            let needed = manifest
+                .objects()
+                .iter()
+                .map(|entry| u64::from(entry.bytes))
+                .sum();
+            if needed > free {
+                return Err(ReleaseError::NoSpace { seq, needed, free });
+            }
+            let number = to_sql(seq)?;
+            let transaction = self
+                .database
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO pending (id, seq, manifest) VALUES (1, ?1, ?2)",
+                params![number, manifest.body()],
+            )?;
+            transaction.execute("UPDATE state SET high_water = ?1", [number])?;
+            transaction.commit()?;
+        }
+        Ok(Missing::everything(manifest))
+    }
+
+    /// What is still needed of a release that was announced or installed before.
+    pub fn missing(&self, seq: Seq) -> Result<Missing, ReleaseError> {
+        if let Some(pending) = pending_manifest(&self.database)?
+            && pending.release().seq == seq
+        {
+            return Ok(Missing::everything(&pending));
+        }
+        if let Some(row) = row_of(&self.database, seq)? {
+            return Ok(Missing::nothing(seq, row.manifest_sha256));
+        }
+        if seq.get() <= self.state()?.high_water {
+            return Err(ReleaseError::Gone(seq));
+        }
+        Err(ReleaseError::Unknown(seq))
+    }
+
+    /// Whether this very release is active. Its number with other contents is an error.
+    fn is_active(&self, manifest: &Manifest) -> Result<bool, ReleaseError> {
+        let seq = manifest.release().seq;
+        match active_row(&self.database)? {
+            Some(active) if active.seq == seq => {
+                if active.manifest_sha256 == manifest.sha256() {
+                    Ok(true)
+                } else {
+                    Err(ReleaseError::Conflict(seq))
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Neither the number nor the time may go back.
+    fn require_newer(&self, manifest: &Manifest) -> Result<(), ReleaseError> {
+        let release = manifest.release();
+        let (seq, anchor) = (release.seq, release.anchor);
+        let high_water = self.state()?.high_water;
+        if seq.get() <= high_water {
+            return Err(ReleaseError::OldNumber { seq, high_water });
+        }
+        match active_row(&self.database)? {
+            Some(active) if anchor < active.anchor => Err(ReleaseError::OldAnchor {
+                anchor,
+                active: active.anchor,
+            }),
+            _ => Ok(()),
+        }
     }
 
     /// Writes every file and then checks what has been written.
@@ -243,6 +351,8 @@ impl ReleaseStore {
             ],
         )?;
         transaction.execute("UPDATE state SET active = ?1, high_water = ?1", [seq])?;
+        // Older or the same, there is nothing more to receive.
+        transaction.execute("DELETE FROM pending WHERE seq <= ?1", [seq])?;
         let removed = {
             let mut query = transaction
                 .prepare("SELECT seq FROM releases ORDER BY seq DESC LIMIT -1 OFFSET ?1")?;
@@ -258,17 +368,18 @@ impl ReleaseStore {
         Ok(removed)
     }
 
-    /// Number of the active release, known even when its files are damaged.
-    pub fn active(&self) -> Result<Option<Seq>, ReleaseError> {
-        Ok(active_row(&self.database)?.map(|row| row.seq))
-    }
-
-    /// The largest number ever accepted, 0 before the first one.
-    pub fn high_water(&self) -> Result<u64, ReleaseError> {
-        let number: i64 = self
+    /// Known even when the files of the active release are damaged.
+    pub fn state(&self) -> Result<StoreState, ReleaseError> {
+        let query = "SELECT active, high_water, (SELECT seq FROM pending) FROM state";
+        let (active, high_water, pending): (Option<i64>, i64, Option<i64>) = self
             .database
-            .query_row("SELECT high_water FROM state", [], |row| row.get(0))?;
-        u64::try_from(number).map_err(|_| ReleaseError::DatabaseValue(number.to_string()))
+            .query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(StoreState {
+            active: active.map(from_sql).transpose()?,
+            pending: pending.map(from_sql).transpose()?,
+            high_water: u64::try_from(high_water)
+                .map_err(|_| ReleaseError::DatabaseValue(high_water.to_string()))?,
+        })
     }
 
     /// Takes a release out of sight at once, so that readers do not see a part of it.
@@ -355,7 +466,8 @@ impl ReleaseReader {
         match database_version(&database)? {
             // The writer has not finished creating it.
             0 => return Ok(None),
-            DATABASE_VERSION => {}
+            // Installed releases are described in the same way since the first version.
+            1..=DATABASE_VERSION => {}
             other => return Err(ReleaseError::DatabaseVersion(other)),
         }
         let mut last = None;
@@ -434,28 +546,44 @@ fn open_database(path: &Path, releases: &Path) -> Result<Connection, ReleaseErro
     database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     database.pragma_update(None, "synchronous", "FULL")?;
     database.pragma_update(None, "foreign_keys", "ON")?;
-    match database_version(&database)? {
-        0 => {
-            // Releases without a database would be taken for unfinished writes.
-            let holds_releases = stored_names(releases)?
-                .iter()
-                .any(|(_, name)| matches!(name, Name::Release(_)));
-            if holds_releases {
-                return Err(ReleaseError::DatabaseLost(releases.to_owned()));
-            }
-            let transaction = database.transaction()?;
-            transaction.execute_batch(SCHEMA)?;
-            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            transaction.commit()?;
+    let version = database_version(&database)?;
+    if !(0..=DATABASE_VERSION).contains(&version) {
+        return Err(ReleaseError::DatabaseVersion(version));
+    }
+    if version == 0 {
+        // Releases without a database would be taken for unfinished writes.
+        let holds_releases = stored_names(releases)?
+            .iter()
+            .any(|(_, name)| matches!(name, Name::Release(_)));
+        if holds_releases {
+            return Err(ReleaseError::DatabaseLost(releases.to_owned()));
         }
-        DATABASE_VERSION => {}
-        other => return Err(ReleaseError::DatabaseVersion(other)),
+    }
+    if version < DATABASE_VERSION {
+        let transaction = database.transaction()?;
+        for (since, schema) in (0..).zip([SCHEMA, SCHEMA_PENDING]) {
+            if version <= since {
+                transaction.execute_batch(schema)?;
+            }
+        }
+        transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
+        transaction.commit()?;
     }
     Ok(database)
 }
 
 fn database_version(database: &Connection) -> Result<i64, ReleaseError> {
     Ok(database.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+fn pending_manifest(database: &Connection) -> Result<Option<Manifest>, ReleaseError> {
+    let body: Option<Vec<u8>> = database
+        .query_row("SELECT manifest FROM pending", [], |row| row.get(0))
+        .optional()?;
+    body.map(|body| {
+        Manifest::parse(body).map_err(|error| ReleaseError::DatabaseValue(error.to_string()))
+    })
+    .transpose()
 }
 
 fn active_row(database: &Connection) -> Result<Option<Row>, ReleaseError> {

@@ -236,7 +236,7 @@ fn stop_at(step: Step, active: u64) {
     assert_eq!(root.active(), Some(active), "{step:?}");
     let mut store = root.open();
     assert_eq!(root.active(), Some(active), "{step:?}");
-    assert_eq!(store.high_water().unwrap(), active);
+    assert_eq!(store.state().unwrap().high_water, active);
     let kept = if active == 2 { ["1", "2"] } else { ["2", "3"] };
     assert_eq!(root.names(), names(&kept), "{step:?}");
 
@@ -370,7 +370,7 @@ fn refused_release_changes_nothing() {
         assert!(result.is_err(), "{what}");
         assert_eq!(root.active(), Some(1), "{what}");
         assert_eq!(root.names(), names(&["1"]), "{what}");
-        assert_eq!(store.high_water().unwrap(), 1, "{what}");
+        assert_eq!(store.state().unwrap().high_water, 1, "{what}");
         result.unwrap_err()
     };
 
@@ -500,14 +500,137 @@ fn foreign_or_lost_database_is_refused() {
             .pragma_update(None, "user_version", number)
             .unwrap();
     };
-    version(2);
-    assert!(matches!(open(), Err(ReleaseError::DatabaseVersion(2))));
+    version(DATABASE_VERSION + 1);
+    assert!(matches!(open(), Err(ReleaseError::DatabaseVersion(3))));
     let result = ReleaseReader::new(&root.0).active();
-    assert!(matches!(result, Err(ReleaseError::DatabaseVersion(2))));
-    version(1);
+    assert!(matches!(result, Err(ReleaseError::DatabaseVersion(3))));
+    version(DATABASE_VERSION);
     assert_eq!(root.active(), Some(1));
 
     fs::remove_file(root.0.join(DATABASE)).unwrap();
     assert!(matches!(open(), Err(ReleaseError::DatabaseLost(_))));
     assert_eq!(root.names(), names(&["1"]));
+}
+
+const PLENTY: u64 = 1 << 30;
+
+/// Active and announced numbers with the largest one.
+fn numbers_of(store: &ReleaseStore) -> (u64, u64, u64) {
+    let state = store.state().unwrap();
+    let get = |seq: Option<Seq>| seq.map_or(0, Seq::get);
+    (get(state.active), get(state.pending), state.high_water)
+}
+
+#[test]
+fn announced_release_takes_its_number_only() {
+    let root = Root::new("announced");
+    let mut store = root.open();
+    Sample::new(1).install(&mut store).unwrap();
+    let three = Sample::new(3).manifest;
+    let missing = store.register(&three, now(), PLENTY).unwrap();
+    assert_eq!(missing, Missing::everything(&three));
+    assert_eq!(missing.missing.len(), HOURS as usize + 1);
+    assert_eq!(numbers_of(&store), (1, 3, 3));
+    assert_eq!(root.active(), Some(1));
+
+    // The same again, also after a restart.
+    assert_eq!(store.register(&three, now(), PLENTY).unwrap(), missing);
+    drop(store);
+    let mut store = root.open();
+    assert_eq!(store.register(&three, now(), PLENTY).unwrap(), missing);
+    assert_eq!(store.missing(three.release().seq).unwrap(), missing);
+    // It is being received already, so the space is not asked for once more.
+    assert_eq!(store.register(&three, now(), 0).unwrap(), missing);
+
+    // Each kind of a wrong number has its own answer.
+    let other = Sample::with(3, |draft| draft.algorithm = "other".to_owned(), |_| {}).manifest;
+    let result = store.register(&other, now(), PLENTY);
+    assert!(matches!(result, Err(ReleaseError::Conflict(_))));
+    let result = store.register(&Sample::new(2).manifest, now(), PLENTY);
+    assert!(matches!(
+        result,
+        Err(ReleaseError::OldNumber { high_water: 3, .. })
+    ));
+    let other = Sample::with(1, |draft| draft.algorithm = "other".to_owned(), |_| {}).manifest;
+    let result = store.register(&other, now(), PLENTY);
+    assert!(matches!(result, Err(ReleaseError::Conflict(_))));
+    let active = store
+        .register(&Sample::new(1).manifest, now(), PLENTY)
+        .unwrap();
+    assert!(active.missing.is_empty());
+    assert_eq!(numbers_of(&store), (1, 3, 3));
+
+    // A newer one takes its place, the old number is not free again.
+    store
+        .register(&Sample::new(5).manifest, now(), PLENTY)
+        .unwrap();
+    assert_eq!(numbers_of(&store), (1, 5, 5));
+    let result = store.register(&three, now(), PLENTY);
+    assert!(matches!(
+        result,
+        Err(ReleaseError::OldNumber { high_water: 5, .. })
+    ));
+    let find = |number: u64| store.missing(Seq::try_from(number).unwrap());
+    assert!(find(1).unwrap().missing.is_empty());
+    assert!(matches!(find(3), Err(ReleaseError::Gone(_))));
+    assert!(matches!(find(6), Err(ReleaseError::Unknown(_))));
+
+    // What has become active or was overtaken is not awaited any longer.
+    Sample::new(6).install(&mut store).unwrap();
+    assert_eq!(numbers_of(&store), (6, 0, 6));
+}
+
+#[test]
+fn refused_announcement_changes_nothing() {
+    let root = Root::new("announcement");
+    let mut store = root.open();
+    Sample::new(1).install(&mut store).unwrap();
+    store
+        .register(&Sample::new(2).manifest, now(), PLENTY)
+        .unwrap();
+    let foreign = |draft: &mut Draft| draft.stream = "other".parse().unwrap();
+    let shadow = |draft: &mut Draft| draft.mode = Mode::Shadow;
+    let future = |draft: &mut Draft| draft.generated = "2026-01-01T12:02:01Z".parse().unwrap();
+    let earlier = |draft: &mut Draft| draft.anchor = "2026-01-01T09:00:00Z".parse().unwrap();
+    let edits: [&dyn Fn(&mut Draft); 4] = [&foreign, &shadow, &future, &earlier];
+    for edit in edits {
+        let sample = Sample::with(3, edit, |_| {});
+        store.register(&sample.manifest, now(), PLENTY).unwrap_err();
+        assert_eq!(numbers_of(&store), (1, 2, 2));
+    }
+    let three = Sample::new(3).manifest;
+    let needed: u64 = three
+        .objects()
+        .iter()
+        .map(|entry| u64::from(entry.bytes))
+        .sum();
+    let result = store.register(&three, now(), needed - 1);
+    assert!(matches!(result, Err(ReleaseError::NoSpace { .. })));
+    assert_eq!(numbers_of(&store), (1, 2, 2));
+
+    // An unfinished release is not continued after its last hour.
+    let late = "2026-01-04T10:00:00Z".parse().unwrap();
+    let result = store.register(&Sample::new(2).manifest, late, PLENTY);
+    assert!(matches!(result, Err(ReleaseError::NotAdmitted(_))));
+    store.register(&three, now(), needed).unwrap();
+}
+
+#[test]
+fn database_of_the_first_version_is_upgraded() {
+    let root = Root::new("upgrade");
+    Sample::new(4).install(&mut root.open()).unwrap();
+    let database = Connection::open(root.0.join(DATABASE)).unwrap();
+    database
+        .execute_batch("DROP TABLE pending; PRAGMA user_version = 1;")
+        .unwrap();
+    drop(database);
+    // The map may read it before the writer starts.
+    assert_eq!(root.active(), Some(4));
+    let mut store = root.open();
+    assert_eq!(numbers_of(&store), (4, 0, 4));
+    store
+        .register(&Sample::new(5).manifest, now(), PLENTY)
+        .unwrap();
+    assert_eq!(numbers_of(&store), (4, 5, 5));
+    assert_eq!(root.active(), Some(4));
 }

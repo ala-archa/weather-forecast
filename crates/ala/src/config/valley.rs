@@ -6,9 +6,7 @@ use url::Url;
 use super::Problem;
 use super::check::{Check, has_credentials};
 use crate::domain::{Mode, StreamId};
-
-/// Transfer block of the exchange protocol v1.
-const BLOCK_BYTES: u32 = 262_144;
+use crate::wire::BLOCK_BYTES;
 
 #[derive(Debug, Clone)]
 pub struct ValleySettings {
