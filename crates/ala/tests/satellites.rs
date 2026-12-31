@@ -299,6 +299,10 @@ fn product_is_known_after_it_was_decoded() {
     };
     assert_eq!(known("2026-12-31T04:00:00Z"), ["mask"]);
     assert_eq!(known("2026-12-31T05:00:00Z"), ["mask", "top"]);
+    // The end of the scan is its time.
+    let from = |time: &str| granules.loaded(at(time).second()).unwrap().len();
+    assert_eq!(from("2026-12-31T03:27:00Z"), 2);
+    assert_eq!(from("2026-12-31T03:28:00Z"), 0);
 }
 
 #[test]

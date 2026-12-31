@@ -19,7 +19,6 @@ const VERSION: &str = "v3r2";
 const LONGEST_S: i128 = 300;
 const KM_PER_DEGREE: f64 = 111.1;
 /// No missing value comes near it.
-const FILL_TOLERANCE: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ViirsError {
@@ -45,17 +44,20 @@ pub enum Product {
 pub struct Field {
     pub name: &'static str,
     pub unit: &'static str,
-    /// The mark of an absent value.
+    /// The mark of an absent value, always outside of the limits.
     pub fill: f64,
     /// Both ends belong to it.
     pub limits: (f64, f64),
 }
 
+const REAL_FILL: f64 = -999.0;
+
 const fn real(name: &'static str, unit: &'static str, limits: (f64, f64)) -> Field {
+    assert!(limits.0 > REAL_FILL);
     Field {
         name,
         unit,
-        fill: -999.0,
+        fill: REAL_FILL,
         limits,
     }
 }
@@ -336,8 +338,7 @@ impl Field {
     fn value(&self, raw: f32) -> Option<f64> {
         let raw = f64::from(raw);
         let (least, most) = self.limits;
-        let is_there = (raw - self.fill).abs() > FILL_TOLERANCE && (least..=most).contains(&raw);
-        is_there.then_some(raw)
+        (least..=most).contains(&raw).then_some(raw)
     }
 }
 

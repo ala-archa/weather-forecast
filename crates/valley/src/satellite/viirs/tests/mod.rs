@@ -300,9 +300,11 @@ async fn incomplete_or_changed_file_does_not_reach_the_reader() {
     assert!(stand.granules().loaded(since()).unwrap().is_empty());
 
     let stand = Stand::new("changed");
-    stand.site().etag = "\"two\"";
-    let (report, _) = stand.load().await;
-    assert_eq!((report.new, report.failures.len()), (0, 1));
+    for etag in ["\"two\"", ""] {
+        stand.site().etag = etag;
+        let (report, _) = stand.load().await;
+        assert_eq!((report.new, report.failures.len()), (0, 1), "{etag}");
+    }
 }
 
 #[tokio::test]
@@ -313,6 +315,13 @@ async fn foreign_file_has_no_numbers() {
     let (report, lines) = stand.load().await;
     assert_eq!((report.new, report.rejected), (2, 1));
     assert!(lines.iter().all(|line| line.contains("not used")));
+
+    // Kilometres would be taken for metres.
+    let stand = Stand::new("unit");
+    stand.add(Product::CloudBase, SCAN, example("CloudBase-km"));
+    let (report, lines) = stand.load().await;
+    assert_eq!((report.new, report.rejected), (6, 1));
+    assert!(lines.iter().any(|line| line.contains("the unit of CldBaseHght is not known")));
 
     // Another product has other fields.
     let stand = Stand::new("foreign");

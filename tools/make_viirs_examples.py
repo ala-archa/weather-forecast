@@ -39,7 +39,7 @@ PRODUCTS = {
 }
 
 
-def make(path, product, shift):
+def make(path, product, shift, other_unit=None):
     rows, cols = (1536, 6400) if product == "SnowCover" else (768, 3200)
     file = gdal.GetDriverByName("netCDF").CreateMultiDimensional(str(path))
     group = file.GetRootGroup()
@@ -56,7 +56,7 @@ def make(path, product, shift):
         kind = gdal.ExtendedDataType.Create(gdal.GDT_Int8 if is_code else gdal.GDT_Float32)
         sizes = dims + [layer] if name == "CloudPhaseFlag" else dims
         array = group.CreateMDArray(name, sizes, kind, ["COMPRESS=DEFLATE", "ZLEVEL=9"])
-        array.SetUnit(unit)
+        array.SetUnit(other_unit if other_unit and name == "CldBaseHght" else unit)
         array.SetNoDataValueDouble(fill)
         data = np.full((rows, cols), fill, np.int8 if is_code else np.float32)
         steps = np.arange(40) - 20
@@ -81,6 +81,7 @@ def main():
         make(target / f"{product}.nc", product, 0.0)
     # Near enough for the margin, but beside the area.
     make(target / "CloudPhase-beside.nc", "CloudPhase", 0.3)
+    make(target / "CloudBase-km.nc", "CloudBase", 0.0, "km")
 
 
 main()
