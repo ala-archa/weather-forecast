@@ -1,7 +1,18 @@
 //! Format of a release, shared by both nodes.
 
 mod fields;
+mod manifest;
+mod object;
 mod planes;
+mod verify;
 
 pub use self::fields::{Allowed, FieldSpec, HourField, PlaneField, StaticField, TimeOfValue};
+pub use self::manifest::{
+    AdmissionError, Draft, Expected, MANIFEST_MAX_BYTES, Manifest, ManifestError, SourceRun,
+};
+pub use self::object::{
+    HourOffset, MAX_HOURS, MIN_HOURS, OBJECT_MAX_BYTES, Object, ObjectEntry, ObjectError, ObjectId,
+    ObjectIdError, PackError, Packed,
+};
 pub use self::planes::{Hour, MISSING, PlaneError, Planes, Static, ValueError};
+pub use self::verify::{VerifiedRelease, VerifyError};

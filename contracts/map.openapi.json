@@ -474,7 +474,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "pattern": "^(static|h0[0-8][0-9])$"
+                  "pattern": "^(static|h0([0-7][0-9]|8[0-3]))$"
                 },
                 "bytes": {
                   "type": "integer",

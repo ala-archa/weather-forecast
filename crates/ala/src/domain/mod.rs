@@ -32,7 +32,8 @@ pub use self::message::{GridNode, Level, Message, SourceUnit, SourceUnitError, S
 pub use self::pressure::{Pressure, PressureError, PressureUnit};
 pub use self::reading::{Gap, Quality, QualityError, Reading};
 pub use self::record::{Origin, Record, RecordKey, RecordNameError, SourceId};
-pub use self::release::{Mode, StreamId, StreamIdError};
+pub use self::release::{Mode, Seq, SeqError, StreamId, StreamIdError};
 pub use self::snapshot::{Excluded, Exclusion, Input, SNAPSHOT_SCHEMA, Snapshot, SnapshotContext};
+pub(crate) use self::text::{is_name, serde_as_text};
 pub use self::time::{Interval, TimeError, UtcHour, UtcInstant, UtcSecond};
 pub use self::wind::{SpeedUnit, WindError, WindFrom, WindSpeed, WindVector};

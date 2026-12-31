@@ -16,10 +16,10 @@ macro_rules! serde_as_text {
     )+};
 }
 
-pub(super) use serde_as_text;
+pub(crate) use serde_as_text;
 
 /// Non-empty ASCII letters, digits and the given punctuation.
-pub(super) fn is_name(text: &str, max_len: usize, punctuation: &[u8]) -> bool {
+pub(crate) fn is_name(text: &str, max_len: usize, punctuation: &[u8]) -> bool {
     (1..=max_len).contains(&text.len())
         && text
             .bytes()

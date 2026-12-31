@@ -320,7 +320,7 @@
             "name": "object",
             "schema": {
               "type": "string",
-              "pattern": "^(static|h0[0-8][0-9])$"
+              "pattern": "^(static|h0([0-7][0-9]|8[0-3]))$"
             },
             "required": true,
             "in": "path"
@@ -595,7 +595,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "pattern": "^(static|h0[0-8][0-9])$"
+                  "pattern": "^(static|h0([0-7][0-9]|8[0-3]))$"
                 },
                 "bytes": {
                   "type": "integer",
@@ -650,7 +650,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "pattern": "^(static|h0[0-8][0-9])$"
+                  "pattern": "^(static|h0([0-7][0-9]|8[0-3]))$"
                 },
                 "blocks": {
                   "type": "array",
