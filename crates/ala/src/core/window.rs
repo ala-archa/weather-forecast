@@ -187,6 +187,30 @@ impl Outing {
         }
     }
 
+    /// A part of the window with its own events, so many blocks of it. The temperature
+    /// between two parts belongs to both. Nothing when the window does not have them.
+    ///
+    /// A quantity that the window does not have whole is absent in every part of it. Only
+    /// the samples can tell more.
+    pub fn part(&self, first: usize, count: usize) -> Option<Self> {
+        let blocks = self.window.blocks();
+        let blocks = blocks.get(first..first.checked_add(count)?)?;
+        let window = Interval::new(blocks.first()?.start(), blocks.last()?.end()).ok()?;
+        let cut = |members: &[Vec<f64>], count: usize| -> Vec<Vec<f64>> {
+            let row = |row: &Vec<f64>| row.iter().skip(first).take(count).copied().collect();
+            members.iter().map(row).collect()
+        };
+        let edges = self.temperature.as_deref().map_err(Clone::clone);
+        let gust = self.gust.as_deref().map_err(Clone::clone);
+        let water = self.water.as_deref().map_err(Clone::clone);
+        Some(Self {
+            window: Window(window),
+            temperature: edges.map(|members| cut(members, count + 1)),
+            gust: gust.map(|members| cut(members, count)),
+            water: water.map(|members| cut(members, count)),
+        })
+    }
+
     /// Enough for wind and cold.
     pub fn has_wind_and_cold(&self) -> bool {
         self.gust.is_ok() && self.temperature.is_ok()

@@ -57,10 +57,11 @@ impl Chances {
     pub fn of(outing: &Outing) -> Self {
         let gust = outing.gust.as_deref().ok();
         let temperature = outing.temperature.as_deref().ok();
-        let water = outing.water.as_deref().ok();
-        let wind = events(gust, |blocks| blocks.iter().any(|&one| is_wind(one)));
-        let cold = events(temperature, |edges| edges.iter().any(|&one| is_cold(one)));
-        let wet = events(water, |blocks| blocks.iter().sum::<f64>() >= WET_MM);
+        let (wind, cold, wet) = (
+            wind_members(outing),
+            cold_members(outing),
+            wet_members(outing),
+        );
         let in_a_block = gust.zip(temperature).map(|(gust, temperature)| {
             let members = gust.iter().zip(temperature);
             members.map(|(gust, edges)| meet(gust, edges)).collect()
@@ -89,6 +90,21 @@ impl Chances {
             three: at_least(3, &[&wind, &cold, &wet]),
         }
     }
+}
+
+pub(super) fn wind_members(outing: &Outing) -> Option<Vec<bool>> {
+    let gust = outing.gust.as_deref().ok();
+    events(gust, |blocks| blocks.iter().any(|&one| is_wind(one)))
+}
+
+pub(super) fn cold_members(outing: &Outing) -> Option<Vec<bool>> {
+    let temperature = outing.temperature.as_deref().ok();
+    events(temperature, |edges| edges.iter().any(|&one| is_cold(one)))
+}
+
+pub(super) fn wet_members(outing: &Outing) -> Option<Vec<bool>> {
+    let water = outing.water.as_deref().ok();
+    events(water, |blocks| blocks.iter().sum::<f64>() >= WET_MM)
 }
 
 /// Whether each member has the event. Nothing without the quantity.

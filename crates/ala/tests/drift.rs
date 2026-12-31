@@ -3,11 +3,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
-use std::fs;
-
 use ala::core::{
-    Chances, Drift, DriftWay, Loss, MEMBERS, Outing, PastError, Votes, Window, at_least, drifts,
+    Chances, Drift, DriftWay, Loss, MEMBERS, Outing, PastError, Votes, Window, drifts,
 };
 use ala::domain::{
     Access, FieldKey, FieldRecord, Level, PhysicalKey, Sha256Digest, SourceUnit, SurfaceNode,
@@ -18,6 +15,10 @@ use ala::ingest::{
     OutingQuantity, Refusal, Role, Row, Support, Truth, past_errors,
 };
 use ala::store::Available;
+
+mod archive;
+
+use archive::{Archive, Table, has, is_near, table};
 
 const DAY_S: i64 = 24 * 3600;
 
@@ -413,137 +414,19 @@ fn hour_that_is_not_over_does_not_count() {
     assert_eq!(errors.len(), 1);
 }
 
-type Table = Vec<BTreeMap<String, String>>;
-
-/// Read here only for counting, the numbers themselves stay out of messages.
-fn table(name: &str) -> Table {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../doc/ala-archa-spec-v1.3.1-weather-windows/reference/"
-    );
-    let text = fs::read_to_string(format!("{path}{name}")).unwrap();
-    let mut lines = text.lines().map(|line| line.split(',').map(str::to_owned));
-    let names: Vec<String> = lines.next().unwrap().collect();
-    lines
-        .map(|line| names.iter().cloned().zip(line).collect())
-        .collect()
-}
-
-fn numbers(row: &BTreeMap<String, String>, name: &str, count: usize) -> Vec<Option<f64>> {
-    (0..count)
-        .map(|place| row[&format!("{name}{place}")].parse().ok())
-        .collect()
-}
-
-fn known(row: &BTreeMap<String, String>, name: &str, count: usize) -> Vec<f64> {
-    let all: Option<Vec<_>> = numbers(row, name, count).into_iter().collect();
-    all.unwrap()
-}
-
-struct Day {
-    temperature: Vec<Option<f64>>,
-    /// Wind or cold at Adygene.
-    is_bad: Option<bool>,
-    is_full: bool,
-}
-
-struct Archive {
-    outings: BTreeMap<(String, u32), Outing>,
-    days: BTreeMap<String, Day>,
-}
-
-impl Archive {
-    /// A key that is there twice, or a member that is absent, is an error.
-    fn new(members: &Table, observations: &Table) -> Self {
-        let mut rows = BTreeMap::new();
-        for row in members {
-            let number = |name: &str| row[name].parse::<u32>().unwrap();
-            let key = (row["t"].clone(), number("d"), number("member"));
-            assert!(rows.insert(key, row).is_none());
-        }
-        let mut outings = BTreeMap::new();
-        for ((date, days, member), row) in rows {
-            let init: UtcSecond = format!("{}T00:00:00Z", &row["init"][..10]).parse().unwrap();
-            let cutoff = UtcHour::try_from(init.checked_add(12 * 3600).unwrap()).unwrap();
-            let empty = || Outing {
-                window: window(cutoff, days),
-                temperature: Ok(Vec::new()),
-                gust: Ok(Vec::new()),
-                water: Ok(Vec::new()),
-            };
-            let outing = outings.entry((date, days)).or_insert_with(empty);
-            let flow = known(row, "prate", 4);
-            let water = flow.iter().map(|one| one * 10_800.0).collect();
-            outing
-                .temperature
-                .as_mut()
-                .unwrap()
-                .push(known(row, "t", 5));
-            outing.gust.as_mut().unwrap().push(known(row, "w", 4));
-            outing.water.as_mut().unwrap().push(water);
-            assert_eq!(outing.gust.as_ref().unwrap().len(), member as usize + 1);
-        }
-        let day = |row: &BTreeMap<String, String>| {
-            let temperature = numbers(row, "c", 5);
-            let gust = numbers(row, "gust", 12);
-            let met = |values: &[Option<f64>], is_it: &dyn Fn(f64) -> bool| {
-                let answers: Vec<_> = values.iter().map(|one| one.map(is_it)).collect();
-                at_least(1, &answers)
-            };
-            let cold = met(&temperature, &|value| value <= -10.0);
-            let wind = met(&gust, &|value| value >= 15.0);
-            Day {
-                is_bad: at_least(1, &[wind, cold]),
-                is_full: temperature.iter().chain(&gust).all(Option::is_some),
-                temperature,
-            }
-        };
-        let days = observations.iter().map(|row| (row["t"].clone(), day(row)));
-        Self {
-            outings,
-            days: days.collect(),
-        }
+/// Hits, false alarms, misses and quiet days of the next day, and the Brier score.
+fn score(archive: &Archive, way: DriftWay, is_ours: impl Fn(&str) -> bool) -> ([usize; 4], f64) {
+    let drifts = archive.drifts();
+    let (mut counts, mut sum) = ([0; 4], 0.0);
+    let days = archive.days.iter();
+    for (date, day) in days.filter(|(date, day)| day.is_local_full() && is_ours(date)) {
+        let key = (date.clone(), 1);
+        let share = share(&archive.outings[&key], &drifts[&key], way);
+        let is_bad = day.local().unwrap();
+        counts[usize::from(!is_bad) + 2 * usize::from(!is_alert(share))] += 1;
+        sum += (share - f64::from(u8::from(is_bad))).powi(2);
     }
-
-    fn drifts(&self) -> BTreeMap<(String, u32), Vec<Drift>> {
-        let mut past = Vec::new();
-        for ((date, days), outing) in &self.outings {
-            let members = outing.temperature.as_ref().unwrap();
-            for (slot, time) in outing.window.moments().into_iter().enumerate() {
-                let Some(measured) = self.days[date].temperature[slot] else {
-                    continue;
-                };
-                let sum: f64 = members.iter().map(|member| member[slot]).sum();
-                past.push(PastError {
-                    days: *days,
-                    time,
-                    error: measured - sum / f64::from(MEMBERS),
-                });
-            }
-        }
-        let outings = self.outings.iter();
-        outings
-            .map(|(key, one)| (key.clone(), drifts(one.window, key.1, &past)))
-            .collect()
-    }
-
-    /// Hits, false alarms, misses and quiet days of the next day, and the Brier score.
-    fn score(&self, way: DriftWay, is_ours: impl Fn(&str) -> bool) -> ([usize; 4], f64) {
-        let drifts = self.drifts();
-        let (mut counts, mut sum) = ([0; 4], 0.0);
-        for (date, day) in self
-            .days
-            .iter()
-            .filter(|(date, day)| day.is_full && is_ours(date))
-        {
-            let key = (date.clone(), 1);
-            let share = share(&self.outings[&key], &drifts[&key], way);
-            let is_bad = day.is_bad.unwrap();
-            counts[usize::from(!is_bad) + 2 * usize::from(!is_alert(share))] += 1;
-            sum += (share - f64::from(u8::from(is_bad))).powi(2);
-        }
-        (counts, sum / counts.iter().sum::<usize>() as f64)
-    }
+    (counts, sum / counts.iter().sum::<usize>() as f64)
 }
 
 fn share(outing: &Outing, drifts: &[Drift], way: DriftWay) -> f64 {
@@ -553,10 +436,6 @@ fn share(outing: &Outing, drifts: &[Drift], way: DriftWay) -> f64 {
 
 fn is_alert(share: f64) -> bool {
     share >= 0.2 - 1e-12
-}
-
-fn is_near(one: f64, other: f64) -> bool {
-    (one - other).abs() < 1e-7
 }
 
 const RAW: ([usize; 4], f64) = ([43, 36, 2, 41], 0.213_886_84);
@@ -581,7 +460,7 @@ fn j10_archive_gives_the_same_local_scores() {
     let agreed = expected.iter().filter(|row| {
         let key = (row["t"].clone(), row["d"].parse().unwrap());
         let (outing, drifts) = (&archive.outings[&key], &drifts[&key]);
-        let near = |name: &str, value: f64| is_near(row[name].parse().unwrap(), value);
+        let near = |name: &str, value: f64| has(row, name, value);
         let cold = |way| {
             let outing = outing.with_drift(0.0, drifts, way).unwrap();
             Chances::of(&outing).cold.unwrap().share()
@@ -594,21 +473,21 @@ fn j10_archive_gives_the_same_local_scores() {
     assert_eq!((agreed.count(), expected.len()), (390, 390));
 
     let all = |_: &str| true;
-    assert!(is_same(archive.score(DriftWay::Raw, all), RAW));
-    assert!(is_same(archive.score(DriftWay::T21, all), T21));
-    assert!(is_same(archive.score(DriftWay::Half21, all), HALF21));
+    assert!(is_same(score(&archive, DriftWay::Raw, all), RAW));
+    assert!(is_same(score(&archive, DriftWay::T21, all), T21));
+    assert!(is_same(score(&archive, DriftWay::Half21, all), HALF21));
     let is_short = |date: &str| {
         let drifts = &drifts[&(date.to_owned(), 1)];
         drifts.iter().any(Drift::is_history_short)
     };
     assert_eq!(archive.days.keys().filter(|date| is_short(date)).count(), 9);
-    let warm = archive.score(DriftWay::T21, |date| !is_short(date));
+    let warm = score(&archive, DriftWay::T21, |date| !is_short(date));
     assert!(is_same(warm, T21_WITH_HISTORY));
 
     // The other order of the rows is the same archive.
     let reversed = |table: &Table| table.iter().rev().cloned().collect();
     let turned = Archive::new(&reversed(&members), &reversed(&observations));
-    assert!(is_same(turned.score(DriftWay::T21, all), T21));
+    assert!(is_same(score(&turned, DriftWay::T21, all), T21));
 }
 
 /// The days without the marks of the lower station are not lost here: an error of the
@@ -616,7 +495,7 @@ fn j10_archive_gives_the_same_local_scores() {
 #[test]
 fn j10_days_without_the_marks_of_rain_count() {
     let expected = table("probabilities.csv");
-    let without = |row: &&BTreeMap<String, String>| {
+    let without = |row: &&archive::Row| {
         row["d"] == "1" && row["local"] == "True" && row["regional"] != "True"
     };
     let (members, mut observations) = (table("members.csv"), table("obs.csv"));
@@ -628,7 +507,7 @@ fn j10_days_without_the_marks_of_rain_count() {
         .collect();
     let bad = days
         .iter()
-        .filter(|date| archive.days[**date].is_bad == Some(true));
+        .filter(|date| archive.days[**date].local() == Some(true));
     assert_eq!((days.len(), bad.count()), (21, 18));
 
     let is_it = |date: &str| date.starts_with("2026-12-07");
@@ -642,7 +521,7 @@ fn j10_days_without_the_marks_of_rain_count() {
     }
     let broken = Archive::new(&members, &observations);
     for (way, expected) in [(DriftWay::Raw, RAW), (DriftWay::T21, T21)] {
-        assert!(!is_same(broken.score(way, |_| true), expected));
+        assert!(!is_same(score(&broken, way, |_| true), expected));
     }
 }
 
@@ -658,7 +537,7 @@ fn j10_bounds_of_the_change_of_the_hits() {
             let signal =
                 |way| i32::from(is_alert(share(&archive.outings[&key], &drifts[&key], way)));
             let change = signal(way) - signal(DriftWay::Raw);
-            let (least, most) = match day.is_bad {
+            let (least, most) = match day.local() {
                 Some(true) => (change, change),
                 Some(false) => (0, 0),
                 None => (change.min(0), change.max(0)),

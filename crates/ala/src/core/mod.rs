@@ -16,8 +16,10 @@ mod ground;
 mod humidity;
 mod interval;
 mod learned;
+mod limits;
 mod moment;
 mod profile;
+mod rain;
 mod scenarios;
 mod score;
 mod shift;
@@ -49,8 +51,10 @@ pub use self::interval::{
     NoPart, Part, Total, amount_over, gust_of_hour, round_together, share, spread,
 };
 pub use self::learned::{Correction, Learned, Outcome, PastPair, learned};
+pub use self::limits::is_signal;
 pub use self::moment::{Interpolated, Moment, Series, value_at};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
+pub use self::rain::{RainFit, RegionChances, mark_weight};
 pub use self::scenarios::{
     EnsembleRun, EnsembleVoice, Ensembles, HourScenarios, Member, PointScenarios, Scenarios,
     Thresholds,
