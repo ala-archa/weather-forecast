@@ -6,6 +6,7 @@ mod prepare;
 mod probe;
 mod relay;
 mod stand;
+mod station;
 mod supervise;
 mod tools;
 
@@ -66,6 +67,10 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         ("supervise", [config]) => supervise::supervise(Path::new(config)),
         ("relay", [flag, lab, project, _]) if flag == "--lab" => {
             relay::relay(Path::new(lab), Path::new(project)).map(|never| match never {})
+        }
+        ("station", [flag, lab, project, edge]) if flag == "--lab" => {
+            station::station(Path::new(lab), Path::new(project), Path::new(edge))
+                .map(|never| match never {})
         }
         ("fetch", [address, path]) => fetch::fetch(address.to_str()?.parse().ok()?, path.to_str()?),
         ("probe", [peer, forbidden @ ..]) => {

@@ -43,6 +43,9 @@ pub struct EdgeMap {
 #[derive(Debug, Clone)]
 pub struct EdgeLocal {
     pub prometheus_url: LocalUrl,
+    /// Labels of the station, without them any station is taken as long as it is one.
+    pub prometheus_instance: Option<String>,
+    pub prometheus_job: Option<String>,
     pub poll_s: u32,
     pub journal_days: u32,
     pub frames_enabled: bool,
@@ -56,7 +59,7 @@ pub struct EdgeLocal {
 pub struct LocalUrl(Url);
 
 impl LocalUrl {
-    pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
+    pub fn parse(text: &str) -> Result<Self, &'static str> {
         match Url::parse(text) {
             Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(Self(url)),
             Ok(_) => Err("must use http or https"),
@@ -91,6 +94,10 @@ pub(super) struct Raw {
 #[serde(deny_unknown_fields)]
 struct RawLocal {
     prometheus_url: String,
+    #[serde(default)]
+    prometheus_instance: Option<String>,
+    #[serde(default)]
+    prometheus_job: Option<String>,
     poll_s: u32,
     journal_days: u32,
     frames_enabled: bool,
@@ -162,6 +169,26 @@ fn check_map(check: &mut Check<'_>, map: &EdgeMap) {
 
 fn check_local(check: &mut Check<'_>, raw: &RawLocal) -> Option<EdgeLocal> {
     let prometheus_url = check.parsed("local.prometheus_url", LocalUrl::parse(&raw.prometheus_url));
+    if let Some(LocalUrl(url)) = &prometheus_url {
+        check.ensure(
+            url.scheme() == "http" && url.username().is_empty() && url.password().is_none(),
+            "local.prometheus_url",
+            "must use http without a password, others are not supported yet",
+        );
+    }
+    for (field, label) in [
+        ("local.prometheus_instance", &raw.prometheus_instance),
+        ("local.prometheus_job", &raw.prometheus_job),
+    ] {
+        let is_label = |label: &String| {
+            (1..=200).contains(&label.len()) && !label.contains(|c: char| c.is_control())
+        };
+        check.ensure(
+            label.as_ref().is_none_or(is_label),
+            field,
+            "must be 1 to 200 characters",
+        );
+    }
     let mut optional = |field, url: &Option<String>| {
         url.as_deref()
             .and_then(|url| check.parsed(field, LocalUrl::parse(url)))
@@ -178,6 +205,8 @@ fn check_local(check: &mut Check<'_>, raw: &RawLocal) -> Option<EdgeLocal> {
     check.range("local.frame_ttl_h", raw.frame_ttl_h, 1..=6);
     Some(EdgeLocal {
         prometheus_url: prometheus_url?,
+        prometheus_instance: raw.prometheus_instance.clone(),
+        prometheus_job: raw.prometheus_job.clone(),
         poll_s: raw.poll_s,
         journal_days: raw.journal_days,
         frames_enabled: raw.frames_enabled,

@@ -1482,3 +1482,114 @@ fn journal_notes_restarts_and_changes_of_the_clock() {
     wait_for(5);
     assert_eq!(periods(&stand)[4].1, "behind");
 }
+
+/// Everything that the stopped node has in its journal.
+fn journal_of(stand: &Stand) -> (Vec<ala::wire::Sample>, ala::store::Journal) {
+    let (mut journal, damaged) = ala::store::Journal::open(&stand.state("edge"), 0).unwrap();
+    assert_eq!(damaged, None);
+    let (mut samples, mut after) = (Vec::new(), 0);
+    loop {
+        let page = journal.page(None, after).unwrap();
+        if page.samples.is_empty() {
+            return (samples, journal);
+        }
+        after = page.next_after;
+        samples.extend(page.samples);
+    }
+}
+
+#[test]
+fn station_is_recorded_once_and_its_history_is_asked_later() {
+    let stand = Stand::prepared("station");
+    stand.configure("edge", &[("poll_s: 120", "poll_s: 1")]);
+    let questions = |stand: &Stand| stand.log("station").matches("query=").count();
+    let wait_for_more = |count: usize| {
+        let count = questions(&stand) + count;
+        wait_until("the station is asked", || questions(&stand) >= count);
+    };
+    stand.up();
+    wait_for_more(3);
+    // The node waits for its next reading, two hours pass meanwhile.
+    assert!(stand.lab("advance", &["7200"]).status.success());
+    wait_for_more(14);
+    stand.down();
+
+    let (samples, journal) = journal_of(&stand);
+    assert_eq!(journal.skipped(900).unwrap(), None);
+    let of = |key: &str| {
+        let mut found: Vec<_> = samples
+            .iter()
+            .filter(|one| one.key.to_string() == key)
+            .collect();
+        found.sort_by_key(|one| one.observed_at);
+        found
+    };
+    // The first window and two hours without a hole, four samples in five minutes.
+    let temperatures = of("bsbmp_temp_celsius");
+    let times: Vec<_> = temperatures
+        .iter()
+        .map(|one| one.observed_at.second().unix())
+        .collect();
+    assert!((106..=112).contains(&times.len()), "{}", times.len());
+    let steps: std::collections::BTreeSet<_> =
+        times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(steps, [60, 120].into());
+    let invalid: Vec<_> = temperatures
+        .iter()
+        .filter(|one| one.value.is_none())
+        .collect();
+    assert!(!invalid.is_empty());
+    assert!(invalid.iter().all(|one| one.qc.to_string() == "invalid"));
+    // Millimetres are there only where pascals are not.
+    let times = |key: &str| {
+        of(key)
+            .iter()
+            .map(|one| one.observed_at)
+            .collect::<Vec<_>>()
+    };
+    let (mmhg, pascals) = (times("bsbmp_pressure_mmhg"), times("bsbmp_pressure_pascal"));
+    assert!(!mmhg.is_empty() && mmhg.iter().all(|time| !pascals.contains(time)));
+    assert!(of("webcam_weather_fog").is_empty());
+    // It has been 100 % all the time, also before the first window. Nobody knows the
+    // clock before the first reading.
+    let qc: std::collections::BTreeSet<_> = of("bsbmp_humidity_percent")
+        .iter()
+        .map(|one| one.qc.to_string())
+        .collect();
+    assert_eq!(
+        qc,
+        ["clock_unknown".to_owned(), "suspect".to_owned()].into()
+    );
+}
+
+#[test]
+fn refused_question_does_not_stop_the_others() {
+    let stand = Stand::prepared("station-refused");
+    stand.configure("edge", &[("poll_s: 120", "poll_s: 1")]);
+    stand.up();
+    let has = |text: &str| stand.log("edge").contains(text);
+    wait_until("the station is asked", || {
+        has("the first measurements are recorded")
+    });
+    // The stand has started two minutes after midnight.
+    let start: ala::domain::UtcSecond = "2026-01-01T00:00:00Z".parse().unwrap();
+    let refused = format!("{} {}", start.unix() + 3600, start.unix() + 4500);
+    fs::write(stand.state("station.refused"), refused).unwrap();
+    assert!(stand.lab("advance", &["7200"]).status.success());
+    wait_until("the window is given up", || {
+        has("station: nothing is known from 2026-01-01T00:")
+    });
+    let asked = stand.log("station").matches("query=").count();
+    wait_until("others are asked", || {
+        stand.log("station").matches("query=").count() > asked + 8
+    });
+    stand.down();
+    let (samples, journal) = journal_of(&stand);
+    assert_eq!(journal.skipped(900).unwrap(), None);
+    let minutes: std::collections::BTreeSet<_> = samples
+        .iter()
+        .map(|one| (one.observed_at.second().unix() - start.unix()).div_euclid(900))
+        .collect();
+    // Only one quarter of an hour is not whole, the one before it is.
+    assert!(minutes.len() >= 8, "{minutes:?}");
+}

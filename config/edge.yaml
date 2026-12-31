@@ -15,6 +15,8 @@ map:
   min_free_mib: 512
 local:
   prometheus_url: http://127.0.0.1:9090
+  prometheus_instance: null
+  prometheus_job: null
   poll_s: 120
   journal_days: 30
   frames_enabled: false

@@ -723,6 +723,27 @@ fn values_out_of_range() {
         ),
         (
             "edge",
+            "http://127.0.0.1:9090",
+            "https://127.0.0.1:9090",
+            "local.prometheus_url",
+            "http",
+        ),
+        (
+            "edge",
+            "http://127.0.0.1:9090",
+            "http://user:word@127.0.0.1:9090",
+            "local.prometheus_url",
+            "password",
+        ),
+        (
+            "edge",
+            "prometheus_instance: null",
+            "prometheus_instance: ''",
+            "local.prometheus_instance",
+            "characters",
+        ),
+        (
+            "edge",
             "camera_url: null",
             "camera_url: ftp://cam",
             "local.camera_url",

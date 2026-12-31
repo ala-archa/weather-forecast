@@ -16,7 +16,8 @@ use serde::de::DeserializeOwned;
 
 pub use self::edge::{EdgeLocal, EdgeMap, EdgeSettings, EdgeSync, LocalUrl};
 pub use self::lab::{
-    EDGE_ADDRESS, EDGE_HOST, Egress, LabLimits, LabLink, LabSettings, SYNC_PORT, VALLEY_ADDRESS,
+    EDGE_ADDRESS, EDGE_HOST, Egress, LabLimits, LabLink, LabSettings, STATION_INSTANCE, SYNC_PORT,
+    VALLEY_ADDRESS,
 };
 pub use self::project::{
     Algorithm, Area, Clock, Ensemble, Family, Forecast, Ice, ProjectSettings, ShadowModel, Station,

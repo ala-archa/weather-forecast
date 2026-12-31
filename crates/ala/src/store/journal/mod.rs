@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use self::trust::Trust;
 use super::files::{free_bytes, sync_dir};
-use crate::domain::{Quality, UtcInstant};
+use crate::domain::{Quality, UtcInstant, UtcSecond};
 use crate::wire::{Name, PAGE_SAMPLES, Page, Sample};
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ mod trust;
 
 const DIRECTORY: &str = "journal";
 const DATABASE: &str = "journal.db";
-const DATABASE_VERSION: i64 = 2;
+const DATABASE_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECONDS_PER_DAY: i64 = 24 * 3600;
 /// The last events are kept whatever the clock and the disk are like, less than a
@@ -34,6 +34,8 @@ const SPARE_PAGES: i64 = 64;
 /// The last observations without a number that are kept for diagnostics.
 const LOCAL_KEPT: i64 = 10_000;
 const PERIODS_KEPT: i64 = 10_000;
+/// A measurement may become visible so many seconds after its time.
+const LATE_S: i64 = 60;
 /// Older measurements are not read any more.
 const PERIODS_FOR_TRUST: i64 = 100;
 
@@ -96,6 +98,18 @@ const SCHEMA_PERIODS: &str = "
     ALTER TABLE local_only ADD COLUMN since_boot_ms INTEGER;
 ";
 
+/// Version 3: times that were asked of the sources, and those that still have to be.
+const SCHEMA_WINDOWS: &str = "
+    CREATE TABLE asked (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        until_s INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE skipped (
+        from_s INTEGER PRIMARY KEY,
+        to_s INTEGER NOT NULL CHECK (to_s > from_s)
+    ) STRICT;
+";
+
 #[derive(Debug, Error)]
 pub enum JournalError {
     #[error("{}: {source}", path.display())]
@@ -142,6 +156,20 @@ pub struct Measured {
 }
 
 impl Measured {
+    /// Something was measured, but it is not a number.
+    pub const INVALID: Self = Self {
+        value: None,
+        qc: Quality::Invalid,
+    };
+
+    pub fn value(&self) -> Option<f64> {
+        self.value
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.qc
+    }
+
     pub fn new(value: Option<f64>, qc: Quality) -> Result<Self, MeasuredError> {
         let is_valid = value.is_none_or(f64::is_finite)
             && match qc {
@@ -208,6 +236,23 @@ pub struct Period {
     pub shown: (Option<UtcInstant>, Option<UtcInstant>),
     /// Numbers of the first and the last event.
     pub events: Option<(u64, u64)>,
+}
+
+/// Times of measurements that one question to a source covers, `(from, to]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub from: UtcSecond,
+    pub to: UtcSecond,
+}
+
+/// Question to a source that has been answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// The window ends now. The time since the last such question is remembered as
+    /// skipped, but not more than the given number of seconds.
+    Present { window: Window, history_s: u32 },
+    /// The window is a part of the skipped time.
+    Past(Window),
 }
 
 /// Observation as it was read. The time is absent when it is not known.
@@ -298,22 +343,26 @@ impl Journal {
 
     /// Writes all the observations of one reading or none of them. A reading without
     /// observations is worth recording too, it shows that the node was working.
+    ///
+    /// What was asked of the source is remembered together with the answer.
     pub fn record(
         &mut self,
         observations: &[Observation],
         read_at: &ReadAt,
+        asked: Option<Asked>,
     ) -> Result<Vec<Recorded>, JournalError> {
         let free = free_bytes(&self.dir).map_err(|source| JournalError::Io {
             path: self.dir.clone(),
             source,
         })?;
-        self.record_with(observations, read_at, free < self.min_free_bytes)
+        self.record_with(observations, read_at, asked, free < self.min_free_bytes)
     }
 
     fn record_with(
         &mut self,
         observations: &[Observation],
         read_at: &ReadAt,
+        asked: Option<Asked>,
         is_disk_full: bool,
     ) -> Result<Vec<Recorded>, JournalError> {
         let transaction = self.database.transaction()?;
@@ -336,6 +385,9 @@ impl Journal {
             recorded.push(one);
         }
         transaction.execute("UPDATE journal SET last = ?1", [last])?;
+        if let Some(asked) = asked {
+            note_window(&transaction, asked)?;
+        }
         if last > before {
             transaction.execute(
                 "UPDATE periods SET first_event = ifnull(first_event, ?1), last_event = ?2
@@ -433,6 +485,26 @@ impl Journal {
         Ok(removed)
     }
 
+    /// The beginning of the latest skipped time, not longer than the given one.
+    pub fn skipped(&self, seconds: u32) -> Result<Option<Window>, JournalError> {
+        let found: Option<(i64, i64)> = self
+            .database
+            .query_row(
+                "SELECT from_s, to_s FROM skipped ORDER BY from_s DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        found
+            .map(|(from, to)| {
+                Ok(Window {
+                    from: second(from)?,
+                    to: second(to.min(from.saturating_add(seconds.into())))?,
+                })
+            })
+            .transpose()
+    }
+
     /// All periods in the order of time. An interruption lies between two of them.
     pub fn periods(&self) -> Result<Vec<Period>, JournalError> {
         select_periods(&self.database, -1)
@@ -503,7 +575,10 @@ fn open_database(path: &Path) -> Result<Connection, JournalError> {
             transaction.execute_batch(SCHEMA)?;
             transaction.execute("INSERT INTO journal VALUES (1, ?1, 0, 0)", [new_epoch()?])?;
         }
-        transaction.execute_batch(SCHEMA_PERIODS)?;
+        if version < 2 {
+            transaction.execute_batch(SCHEMA_PERIODS)?;
+        }
+        transaction.execute_batch(SCHEMA_WINDOWS)?;
         transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
         transaction.commit()?;
     }
@@ -542,6 +617,58 @@ fn oldest(transaction: &Transaction<'_>, last: i64) -> Result<i64, JournalError>
     let first: Option<i64> =
         transaction.query_row("SELECT min(id) FROM events", [], |row| row.get(0))?;
     Ok(first.unwrap_or(last + 1))
+}
+
+/// Notes that a window was asked, and for the present also what was not asked before it.
+fn note_window(transaction: &Transaction<'_>, asked: Asked) -> Result<(), JournalError> {
+    let (Asked::Present { window, .. } | Asked::Past(window)) = asked;
+    let (from, to) = (window.from.unix(), window.to.unix());
+    if let Asked::Present { history_s, .. } = asked {
+        let oldest = to - i64::from(history_s);
+        let until: Option<i64> = transaction
+            .query_row("SELECT until_s FROM asked", [], |row| row.get(0))
+            .optional()?;
+        let since = match until {
+            None => from,
+            // An earlier question came from a clock that was ahead. The holes known since
+            // may be wrong or lost, so everything is asked again.
+            Some(until) if until > to + (to - from) => {
+                transaction.execute("DELETE FROM skipped", [])?;
+                oldest
+            }
+            Some(until) => (until - LATE_S).max(oldest),
+        };
+        if since < from {
+            add_skipped(transaction, since, from)?;
+        }
+        transaction.execute("DELETE FROM skipped WHERE to_s <= ?1", [oldest])?;
+        transaction.execute("INSERT OR REPLACE INTO asked VALUES (1, ?1)", [to])?;
+    }
+    let rest: Option<i64> = transaction.query_row(
+        "SELECT max(to_s) FROM skipped WHERE from_s >= ?1 AND from_s < ?2",
+        [from, to],
+        |row| row.get(0),
+    )?;
+    transaction.execute(
+        "DELETE FROM skipped WHERE from_s >= ?1 AND from_s < ?2",
+        [from, to],
+    )?;
+    match rest {
+        Some(end) if end > to => add_skipped(transaction, to, end),
+        _ => Ok(()),
+    }
+}
+
+fn add_skipped(transaction: &Transaction<'_>, from: i64, to: i64) -> Result<(), JournalError> {
+    transaction.execute(
+        "INSERT INTO skipped VALUES (?1, ?2) ON CONFLICT DO UPDATE SET to_s = max(to_s, ?2)",
+        [from, to],
+    )?;
+    Ok(())
+}
+
+fn second(unix: i64) -> Result<UtcSecond, JournalError> {
+    UtcSecond::from_unix(unix).map_err(|_| JournalError::DatabaseValue(unix.to_string()))
 }
 
 /// The latest periods in the order of time, a negative number means all of them.

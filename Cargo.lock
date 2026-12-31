@@ -235,14 +235,17 @@ version = "0.1.0"
 dependencies = [
  "ala",
  "axum",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "rustls",
  "rustls-webpki",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tokio-rustls",
+ "url",
  "zstd",
 ]
 
@@ -577,6 +580,7 @@ dependencies = [
  "ala",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

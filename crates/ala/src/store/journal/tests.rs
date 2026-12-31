@@ -83,7 +83,7 @@ impl Journal {
     fn put_on(&mut self, observations: &[Observation], is_disk_full: bool) -> Vec<Recorded> {
         let last = observations.last().unwrap().observed_at.unwrap_or(at(0));
         let read_at = read_at(last.shifted(1).unwrap());
-        self.record_with(observations, &read_at, is_disk_full)
+        self.record_with(observations, &read_at, None, is_disk_full)
             .unwrap()
     }
 }
@@ -141,7 +141,7 @@ fn repeated_reading_adds_nothing() {
     let root = Root::new("repeat");
     let mut journal = root.open();
     // The clock is good since then.
-    journal.record(&[], &read_at(at(0))).unwrap();
+    journal.record(&[], &read_at(at(0)), None).unwrap();
     // The window of 15 minutes moves by one minute, as when a sensor is polled.
     for minute in 0..30 {
         let window = minutes(minute..minute + 15);
@@ -157,7 +157,7 @@ fn repeated_reading_adds_nothing() {
         ..read_at(at(7200))
     };
     let later = [temperature(at(60), 1.0)];
-    let recorded = journal.record(&later, &changed).unwrap();
+    let recorded = journal.record(&later, &changed, None).unwrap();
     assert_eq!(recorded, [Recorded::Repeated]);
 
     let samples = read_all(&mut journal);
@@ -204,9 +204,9 @@ fn observation_without_a_time_gets_no_number() {
         shown: None,
         ..read_at(at(0))
     };
-    let recorded = journal.record(&unknown, &unreadable).unwrap();
+    let recorded = journal.record(&unknown, &unreadable, None).unwrap();
     assert_eq!(recorded, [Recorded::LocalOnly]);
-    let recorded = journal.record(&unknown, &unreadable).unwrap();
+    let recorded = journal.record(&unknown, &unreadable, None).unwrap();
     assert_eq!(recorded, [Recorded::Repeated]);
     // Equal values without a time may be different measurements.
     unknown[0].observed_at = None;
@@ -421,7 +421,7 @@ fn free_space_of_the_disk_is_checked() {
     let root = Root::new("space");
     let (mut journal, _) = Journal::open(&root.0, u64::MAX).unwrap();
     let events = minutes(0..ALWAYS_KEPT + 1);
-    journal.record(&events, &read_at(at(0))).unwrap();
+    journal.record(&events, &read_at(at(0)), None).unwrap();
     assert_eq!(journal.losses().unwrap().len(), 1);
 }
 
@@ -579,7 +579,7 @@ fn failed_write_leaves_no_trace() {
         clock: ClockState::Changed,
         ..read_at(at(0))
     };
-    let refused = journal.record(&minutes(3..3000), &changed);
+    let refused = journal.record(&minutes(3..3000), &changed, None);
     assert_eq!(journal.period(), period);
     assert!(
         matches!(refused, Err(JournalError::Database(_))),
@@ -625,7 +625,9 @@ fn restart_of_the_machine_differs_from_a_new_journal() {
     use ClockState::{Changed, Trusted};
     let measured = |shown: i64| [temperature(at(shown), shown as f64)];
     let record = |journal: &mut Journal, count: usize, read_at: ReadAt, shown: i64| {
-        let recorded = journal.record(&measured(shown)[..count], &read_at).unwrap();
+        let recorded = journal
+            .record(&measured(shown)[..count], &read_at, None)
+            .unwrap();
         assert_eq!(recorded.len(), count);
     };
     record(&mut journal, 1, reading("a", Trusted, 100, 0), 0);
@@ -719,7 +721,7 @@ fn wrong_clock_does_not_hide_other_faults() {
         measured: Measured::new(value, qc).unwrap(),
         ..temperature(at(0), 0.0)
     });
-    journal.record(&observations, &changed).unwrap();
+    journal.record(&observations, &changed, None).unwrap();
     let written: Vec<_> = read_all(&mut journal).iter().map(|one| one.qc).collect();
     assert_eq!(written, faults.map(|(.., expected)| expected));
 }
@@ -763,7 +765,7 @@ fn measurement_is_judged_by_the_clock_of_its_own_time() {
             .iter()
             .map(|&time| temperature(at(time), since_boot as f64))
             .collect();
-        journal.record(&observations, &read_at).unwrap();
+        journal.record(&observations, &read_at, None).unwrap();
         let mut samples = read_all(&mut journal);
         let new = samples.split_off(samples.len() - measured.len());
         let is_good = |sample: &Sample| match sample.qc {
@@ -831,14 +833,14 @@ fn clock_is_followed_through_a_restart_of_the_program() {
             since_boot: Duration::from_secs(100),
             ..read_at(at(0))
         };
-        journal.record(&[], &first).unwrap();
+        journal.record(&[], &first, None).unwrap();
         drop(journal);
         let mut journal = root.open();
         let second = ReadAt {
             since_boot: Duration::from_secs(760),
             ..read_at(at(shown))
         };
-        journal.record(&minutes(5..6), &second).unwrap();
+        journal.record(&minutes(5..6), &second, None).unwrap();
         let qc = read_all(&mut journal)[0].qc;
         assert_eq!(qc == Quality::Ok, is_covered, "{shown}: {qc}");
     }
@@ -854,8 +856,10 @@ fn event_belongs_to_the_period_of_its_reading() {
         shown: None,
         ..read_at(at(0))
     };
-    journal.record(&minutes(0..1), &read_at(at(0))).unwrap();
-    journal.record(&minutes(1..2), &second).unwrap();
+    journal
+        .record(&minutes(0..1), &read_at(at(0)), None)
+        .unwrap();
+    journal.record(&minutes(1..2), &second, None).unwrap();
     for (table, expected) in [("events", (1, 60_000)), ("local_only", (2, 61_500))] {
         let query = format!("SELECT period, since_boot_ms FROM {table}");
         let found: (i64, i64) = journal
@@ -870,7 +874,7 @@ fn event_belongs_to_the_period_of_its_reading() {
 fn number_of_periods_is_limited() {
     let root = Root::new("many-periods");
     let mut journal = root.open();
-    journal.record(&[], &read_at(at(0))).unwrap();
+    journal.record(&[], &read_at(at(0)), None).unwrap();
     journal
         .database
         .execute("UPDATE periods SET id = ?1", [PERIODS_KEPT])
@@ -884,10 +888,92 @@ fn number_of_periods_is_limited() {
         .unwrap();
     drop(journal);
     let mut journal = root.open();
-    journal.record(&[], &read_at(at(0))).unwrap();
+    journal.record(&[], &read_at(at(0)), None).unwrap();
     let ids: i64 = journal
         .database
         .query_row("SELECT min(id) FROM periods", [], |row| row.get(0))
         .unwrap();
     assert_eq!((journal.periods().unwrap().len(), ids), (2, PERIODS_KEPT));
+}
+
+#[test]
+fn skipped_time_is_asked_from_the_latest_hole() {
+    const HISTORY: u32 = 10_000;
+    let root = Root::new("windows");
+    let mut journal = root.open();
+    let window = |from: i64, to: i64| Window {
+        from: at(from).second(),
+        to: at(to).second(),
+    };
+    let mut ask = |asked: Asked| {
+        journal.record(&[], &read_at(at(0)), Some(asked)).unwrap();
+        journal.skipped(900).unwrap()
+    };
+    let now = |time: i64| Asked::Present {
+        window: window(time - 900, time),
+        history_s: HISTORY,
+    };
+    let past = |from, to| Asked::Past(window(from, to));
+    assert_eq!(ask(now(900)), None);
+    assert_eq!(ask(now(1000)), None);
+    // A hole begins a minute earlier, the last samples may have been late.
+    assert_eq!(ask(now(3700)), Some(window(940, 1840)));
+    assert_eq!(ask(now(7300)), Some(window(3640, 4540)));
+    // Answers about the past.
+    assert_eq!(ask(past(3640, 4540)), Some(window(4540, 5440)));
+    assert_eq!(ask(past(4540, 5440)), Some(window(5440, 6340)));
+    assert_eq!(ask(past(5440, 6340)), Some(window(6340, 6400)));
+    assert_eq!(ask(past(6340, 6400)), Some(window(940, 1840)));
+    assert_eq!(ask(past(940, 1840)), Some(window(1840, 2740)));
+    // Too old times are given up.
+    assert_eq!(ask(now(12_800)), Some(window(7240, 8140)));
+    assert_eq!(ask(past(7240, 11_900)), None);
+    assert_eq!(ask(now(40_000)), Some(window(30_000, 30_900)));
+    // One answer may cover several holes.
+    assert_eq!(ask(now(42_000)), Some(window(39_940, 40_840)));
+    assert_eq!(ask(past(30_000, 40_000)), Some(window(40_000, 40_900)));
+    assert_eq!(ask(past(40_000, 41_100)), None);
+}
+
+#[test]
+fn clock_that_was_ahead_hides_no_hole() {
+    const HISTORY: u32 = 10_000;
+    let root = Root::new("windows-ahead");
+    let mut journal = root.open();
+    let mut ask = |time: i64| {
+        let window = Window {
+            from: at(time - 900).second(),
+            to: at(time).second(),
+        };
+        let asked = Asked::Present {
+            window,
+            history_s: HISTORY,
+        };
+        journal
+            .record(&[], &read_at(at(time)), Some(asked))
+            .unwrap();
+        let hole = journal.skipped(u32::MAX).unwrap()?;
+        let since = |time: UtcSecond| time.unix() - at(0).second().unix();
+        Some((since(hole.from), since(hole.to)))
+    };
+    assert_eq!(ask(900), None);
+    ask(1_000_000);
+    assert_eq!(ask(20_000), Some((10_000, 19_100)));
+    // A small correction is not a wrong clock.
+    let root = Root::new("windows-corrected");
+    let mut journal = root.open();
+    for time in [2000, 1900] {
+        let window = Window {
+            from: at(time - 900).second(),
+            to: at(time).second(),
+        };
+        let asked = Asked::Present {
+            window,
+            history_s: HISTORY,
+        };
+        journal
+            .record(&[], &read_at(at(time)), Some(asked))
+            .unwrap();
+        assert_eq!(journal.skipped(900).unwrap(), None);
+    }
 }

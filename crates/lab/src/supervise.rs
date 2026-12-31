@@ -23,9 +23,10 @@ const POLL: Duration = Duration::from_millis(100);
 const NODE_USER: &str = "1000";
 
 /// Processes of the stand: the name of the log, the place, the program and its command.
-const PROCESSES: [(&str, &str, &str, &str); 4] = [
+const PROCESSES: [(&str, &str, &str, &str); 5] = [
     ("relay", "valley", "lab", "relay"),
     ("valley", "valley", "valley", "run"),
+    ("station", "edge", "lab", "station"),
     ("edge", "edge", "edge", "run"),
     ("map", "edge", "edge", "map"),
 ];

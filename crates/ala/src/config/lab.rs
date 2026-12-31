@@ -18,6 +18,8 @@ pub const EDGE_HOST: &str = "edge.test";
 pub const SYNC_PORT: u16 = 9443;
 const SYNC_URL: &str = "https://edge.test:9443/sync/v1";
 const VALLEY_SAN: &str = "valley.test";
+/// Label of the station in the measurements of the stand.
+pub const STATION_INSTANCE: &str = "station.test:9100";
 const PROMETHEUS_URL: &str = "http://127.0.0.1:9090";
 
 /// Overrides of the isolated test stand.
@@ -108,6 +110,8 @@ impl LabSettings {
         // Only the address matters for isolation, the port stays as configured.
         edge.map.listen.set_ip(IpAddr::V4(Ipv4Addr::LOCALHOST));
         edge.local.prometheus_url = self.prometheus_url.clone();
+        edge.local.prometheus_instance = Some(STATION_INSTANCE.to_owned());
+        edge.local.prometheus_job = None;
         edge.local.frames_enabled = false;
         edge.local.camera_url = None;
         edge.local.analyzer_url = None;
