@@ -21,12 +21,12 @@ use ala::ingest::Excerpt;
 use ala::store::{Catalog, Channel, Purpose, SnapshotStore};
 
 use super::Statistic;
-use super::gfs::{AREA, RUN_PERIOD_H};
 use super::grib::{self, CellGrid, DWD, Level, Parameter, read_cells};
 use super::load::{
-    Failure, FieldError, INDEX_MAX_BYTES, LoadError, Loader, MESSAGE_MAX_BYTES, Now, Report, Taken,
-    USELESS_MAX, judged, lock,
+    self, Endpoint, Failure, FieldError, INDEX_MAX_BYTES, LoadError, MESSAGE_MAX_BYTES, Now,
+    Report, Taken, USELESS_MAX, judged, lock,
 };
+use super::product::{AREA, RUN_PERIOD_H};
 use crate::download::{Ask, DownloadError, Downloader, Provider};
 
 pub const SOURCE: &str = "icon13";
@@ -49,6 +49,7 @@ const EARTH_SHAPE: u8 = 6;
 const MEAN_SEA: Level = Level::Other(101);
 
 type Field = grib::Field<CellGrid>;
+type Loader = load::Loader<()>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -296,10 +297,13 @@ pub fn loader(
     catalog: Catalog,
     now: Now,
 ) -> Result<Loader, domain::RecordNameError> {
-    let source = SOURCE.parse()?;
-    let mut loader = Loader::new(downloader, host, LAST_LEAD_H, source, store, catalog, now);
-    loader.provider = Provider::new("dwd", Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND);
-    Ok(loader)
+    let endpoint = Endpoint {
+        provider: Provider::new("dwd", Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND),
+        host,
+        source: SOURCE.parse()?,
+        last_lead_h: LAST_LEAD_H,
+    };
+    Ok(Loader::of((), endpoint, downloader, store, catalog, now))
 }
 
 /// Loads what is not here yet. A repeated call continues after any failure.

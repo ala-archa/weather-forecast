@@ -1,0 +1,376 @@
+//! Products of the models: what is taken from a run and how the catalog describes it.
+
+mod gfs;
+mod ifs;
+
+use std::fmt;
+
+use thiserror::Error;
+
+use ala::domain::{self, Interval, SourceUnit, TimeError, Timing, UtcSecond};
+
+pub use self::gfs::GFS025;
+pub use self::ifs::IFS025;
+use super::Statistic;
+use super::grib::{Area, Field, Level, Parameter};
+use super::index::{EcmwfKey, NoaaKey, Period};
+
+/// Between the starts of two runs.
+pub const RUN_PERIOD_H: u8 = 6;
+/// The forecast is loaded up to this lead.
+pub const LAST_LEAD_H: u32 = 96;
+pub const AREA: Area = Area {
+    lat: (41, 44),
+    lon: (73, 76),
+};
+/// Sums and means of NOAA start anew after so many hours.
+const WINDOW_H: u32 = 6;
+/// Between the leads with the levels of pressure.
+const PROFILE_STEP_H: u32 = 3;
+const ROWS: u32 = 721;
+const COLS: u32 = 1440;
+/// A sphere with the radius of 6371229 m.
+const EARTH_SHAPE: u8 = 6;
+
+const TEMPERATURE: (u8, u8, u8) = (0, 0, 0);
+const DEW_POINT: (u8, u8, u8) = (0, 0, 6);
+const SPECIFIC_HUMIDITY: (u8, u8, u8) = (0, 1, 0);
+const EASTWARD: (u8, u8, u8) = (0, 2, 2);
+const NORTHWARD: (u8, u8, u8) = (0, 2, 3);
+const GUST: (u8, u8, u8) = (0, 2, 22);
+const PRESSURE: (u8, u8, u8) = (0, 3, 0);
+const HEIGHT: (u8, u8, u8) = (0, 3, 5);
+const CAPE: (u8, u8, u8) = (0, 7, 6);
+
+const TEMPERATURES_K: (f64, f64) = (170.0, 340.0);
+const DEW_POINTS_K: (f64, f64) = (100.0, 320.0);
+/// In very dry air numerical errors can make it a little negative.
+const HUMIDITIES: (f64, f64) = (-1e-4, 0.05);
+const WINDS: (f64, f64) = (-150.0, 150.0);
+const GUSTS: (f64, f64) = (0.0, 150.0);
+const PRESSURES_PA: (f64, f64) = (3e4, 1.1e5);
+/// Of the levels of pressure in metres.
+const HEIGHTS: (f64, f64) = (0.0, 1e4);
+const CAPES: (f64, f64) = (0.0, 2e4);
+
+const GROUND: domain::Level = domain::Level::Surface;
+const AT_2_M: domain::Level = domain::Level::AboveGroundM(2);
+const AT_10_M: domain::Level = domain::Level::AboveGroundM(10);
+const COLUMN: domain::Level = domain::Level::Atmosphere;
+
+/// Finds a product by the name of its source.
+pub fn product(source: &str) -> Option<&'static Product> {
+    all().into_iter().find(|one| one.source == source)
+}
+
+pub fn all() -> [&'static Product; 2] {
+    [&GFS025, &IFS025]
+}
+
+/// The message is not the one that the index has promised.
+#[derive(Debug, Error)]
+#[error("the message has another {0}")]
+pub struct Unlike(&'static str);
+
+/// Who has written the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Publisher {
+    Noaa,
+    Ecmwf,
+}
+
+/// Files of one deterministic model on the grid of a quarter of a degree.
+#[derive(Debug)]
+pub struct Product {
+    pub source: &'static str,
+    /// The grid has no name of its own.
+    pub grid: &'static str,
+    pub host: &'static str,
+    /// Limits are common to all products of a provider.
+    pub provider: &'static str,
+    pub publisher: Publisher,
+    /// Version of everything that makes the kept bytes from the received ones.
+    pub parser: &'static str,
+    centre: u16,
+    /// Between two files.
+    pub step_h: u32,
+    path: fn(UtcSecond, u32) -> String,
+    /// Height of the model surface, all other values belong to it.
+    pub surface: Variable,
+    /// The levels of pressure are the last.
+    pub variables: Vec<Variable>,
+}
+
+impl Product {
+    /// Paths of a file and of its index on the host.
+    pub fn paths(&self, run: UtcSecond, lead_h: u32) -> (String, String) {
+        let file = (self.path)(run, lead_h);
+        let index = match self.publisher {
+            Publisher::Noaa => format!("{file}.idx"),
+            Publisher::Ecmwf => format!("{}.index", file.trim_end_matches(".grib2")),
+        };
+        (file, index)
+    }
+
+    /// Compares a message with what was looked for in the index and tells which of the
+    /// periods it has.
+    pub fn check(
+        &self,
+        variable: &Variable,
+        field: &Field,
+        run: UtcSecond,
+        periods: &[Period],
+    ) -> Result<Period, Unlike> {
+        let time = |hours: u32| run.checked_add(i64::from(hours) * 3600).ok();
+        let (discipline, category, number) = variable.parameter;
+        let parameter = Parameter {
+            discipline,
+            category,
+            number,
+        };
+        let grid = &field.grid;
+        for (is_same, what) in [
+            (field.centre == self.centre, "centre"),
+            (field.run == run, "run"),
+            (field.member.is_none(), "member"),
+            (field.parameter == parameter, "parameter"),
+            (field.unit == variable.unit, "unit"),
+            ((field.level, field.level_to) == variable.place, "level"),
+            (
+                (grid.rows, grid.cols, grid.earth_shape) == (ROWS, COLS, EARTH_SHAPE),
+                "grid",
+            ),
+        ] {
+            if !is_same {
+                return Err(Unlike(what));
+            }
+        }
+        let mut left = periods.to_vec();
+        left.retain(|one| one.statistic == field.statistic);
+        if left.is_empty() {
+            return Err(Unlike("statistic"));
+        }
+        left.retain(|one| time(one.start_h) == Some(field.start));
+        if left.is_empty() {
+            return Err(Unlike("start"));
+        }
+        left.retain(|one| time(one.end_h) == Some(field.end));
+        left.first().copied().ok_or(Unlike("end"))
+    }
+}
+
+/// What the values say about time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Only at the start of the run.
+    Static,
+    Instant,
+    /// The mean replaces a momentary value that is absent, and stays marked as a mean.
+    InstantOrMean,
+    /// From the start of the window and from that of the run.
+    Sums,
+    /// From the start of the run.
+    Total,
+    /// Of the current window.
+    Mean,
+    /// Of the last hours. The index does not tell how many, only the message does.
+    Max(&'static [u32]),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Variable {
+    /// As in the index and in the catalog.
+    pub name: &'static str,
+    /// Another name of the same values in some indexes.
+    alias: Option<&'static str>,
+    level: domain::Level,
+    /// The same in the terms of GRIB, with the other side of a layer.
+    place: (Level, Option<Level>),
+    kind: Kind,
+    /// Between the leads that it is taken for.
+    step_h: u32,
+    parameter: (u8, u8, u8),
+    unit: SourceUnit,
+    /// Outside of it a value is damaged and not rare weather.
+    limits: (f64, f64),
+}
+
+/// For every file and with the usual place, whatever differs is set after that.
+fn variable(
+    name: &'static str,
+    level: domain::Level,
+    kind: Kind,
+    parameter: (u8, u8, u8),
+    unit: SourceUnit,
+    limits: (f64, f64),
+) -> Variable {
+    let place = match level {
+        domain::Level::Surface => Level::Surface,
+        domain::Level::AboveGroundM(height) => Level::AboveGround(height.into()),
+        domain::Level::PressureHpa(pressure) => Level::Pressure(f64::from(pressure) * 100.0),
+        domain::Level::Atmosphere => Level::Other(10),
+    };
+    Variable {
+        name,
+        alias: None,
+        level,
+        place: (place, None),
+        kind,
+        step_h: 1,
+        parameter,
+        unit,
+        limits,
+    }
+}
+
+/// Air at levels of pressure: height, temperature, humidity and wind.
+///
+/// Under the ground of the model it is invented, whoever uses the levels has to leave
+/// such ones out.
+fn profile(levels_hpa: &[u16], names: [&'static str; 5]) -> Vec<Variable> {
+    let speed = SourceUnit::MetrePerSecond;
+    let forms = [
+        (HEIGHT, SourceUnit::Metre, HEIGHTS),
+        (TEMPERATURE, SourceUnit::Kelvin, TEMPERATURES_K),
+        (
+            SPECIFIC_HUMIDITY,
+            SourceUnit::KilogramPerKilogram,
+            HUMIDITIES,
+        ),
+        (EASTWARD, speed, WINDS),
+        (NORTHWARD, speed, WINDS),
+    ];
+    let mut all = Vec::new();
+    for level in levels_hpa {
+        let level = domain::Level::PressureHpa(*level);
+        for (name, (parameter, unit, limits)) in names.into_iter().zip(forms) {
+            all.push(Variable {
+                step_h: PROFILE_STEP_H,
+                ..variable(name, level, Kind::Instant, parameter, unit, limits)
+            });
+        }
+    }
+    all
+}
+
+impl fmt::Display for Variable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.level {
+            domain::Level::PressureHpa(pressure) => write!(f, "{} at {pressure} hPa", self.name),
+            _ => f.write_str(self.name),
+        }
+    }
+}
+
+impl Variable {
+    /// Fields of one file, each with its periods from the best to the last resort.
+    pub fn wanted(&self, lead_h: u32) -> Vec<Vec<Period>> {
+        if !lead_h.is_multiple_of(self.step_h) {
+            return Vec::new();
+        }
+        let period = |statistic, start_h| Period {
+            statistic,
+            start_h,
+            end_h: lead_h,
+        };
+        let instant = period(Statistic::Instant, lead_h);
+        // Nothing has been collected at the start of the run.
+        let Some(window) = lead_h.checked_sub(1).map(|h| h / WINDOW_H * WINDOW_H) else {
+            return match self.kind {
+                Kind::Static | Kind::Instant | Kind::InstantOrMean => vec![vec![instant]],
+                Kind::Sums | Kind::Total | Kind::Mean | Kind::Max(_) => Vec::new(),
+            };
+        };
+        match self.kind {
+            Kind::Static => Vec::new(),
+            Kind::Instant => vec![vec![instant]],
+            Kind::InstantOrMean => vec![vec![instant, period(Statistic::Mean, window)]],
+            Kind::Mean => vec![vec![period(Statistic::Mean, window)]],
+            Kind::Sums if window > 0 => vec![
+                vec![period(Statistic::Sum, window)],
+                vec![period(Statistic::Sum, 0)],
+            ],
+            Kind::Sums | Kind::Total => vec![vec![period(Statistic::Sum, 0)]],
+            Kind::Max(lengths_h) => {
+                let starts = lengths_h.iter().filter_map(|one| lead_h.checked_sub(*one));
+                vec![starts.map(|start| period(Statistic::Max, start)).collect()]
+            }
+        }
+    }
+
+    pub fn noaa_key(&self, run: UtcSecond, period: Period) -> NoaaKey {
+        NoaaKey {
+            run,
+            parameter: self.name.to_owned(),
+            level: match self.level {
+                domain::Level::Surface => "surface".to_owned(),
+                domain::Level::AboveGroundM(height) => format!("{height} m above ground"),
+                domain::Level::PressureHpa(pressure) => format!("{pressure} mb"),
+                domain::Level::Atmosphere => "entire atmosphere".to_owned(),
+            },
+            period,
+            member: None,
+        }
+    }
+
+    /// Keys of the deterministic IFS, one for every name.
+    pub fn ecmwf_keys(&self, run: UtcSecond, step_h: u32) -> impl Iterator<Item = EcmwfKey> {
+        let (level_type, level) = match self.level {
+            domain::Level::PressureHpa(pressure) => ("pl", Some(pressure.into())),
+            _ => ("sfc", None),
+        };
+        let names = [Some(self.name), self.alias].into_iter().flatten();
+        names.map(move |name| EcmwfKey {
+            run,
+            step_h,
+            class: "od".to_owned(),
+            stream: "oper".to_owned(),
+            kind: "fc".to_owned(),
+            parameter: name.to_owned(),
+            level_type: level_type.to_owned(),
+            level,
+            member: None,
+        })
+    }
+
+    pub fn level(&self) -> domain::Level {
+        self.level
+    }
+
+    /// Why the values must not be used.
+    pub fn rejection(&self, values: &[Option<f32>], packing_error: f64) -> Option<String> {
+        let (low, high) = self.limits;
+        let limits = low - packing_error..=high + packing_error;
+        let mut present = values.iter().flatten().map(|value| f64::from(*value));
+        if let Some(wrong) = present.clone().find(|value| !limits.contains(value)) {
+            return Some(format!("{wrong} {} is not possible", self.unit));
+        }
+        present.next().is_none().then(|| "no values".to_owned())
+    }
+
+    pub fn unit(&self) -> SourceUnit {
+        self.unit
+    }
+}
+
+/// Time of a field in the catalog.
+pub fn timing(run: UtcSecond, period: Period) -> Result<Timing, TimeError> {
+    let time = |hours: u32| run.checked_add(i64::from(hours) * 3600);
+    let statistic = match period.statistic {
+        Statistic::Instant => return Ok(Timing::Instant(time(period.end_h)?)),
+        Statistic::Sum => domain::Statistic::Sum,
+        Statistic::Mean => domain::Statistic::Mean,
+        Statistic::Max => domain::Statistic::Max,
+        Statistic::Min => domain::Statistic::Min,
+    };
+    let interval = Interval::new(time(period.start_h)?, time(period.end_h)?)?;
+    Ok(Timing::Over(interval, statistic))
+}
+
+/// Date and hour of a run as the paths have them, `20261229` and `00`.
+fn date_and_hour(run: UtcSecond) -> (String, String) {
+    let run = run.to_string();
+    let (date, time) = run.split_once('T').unwrap_or_default();
+    let hour = time.split(':').next().unwrap_or_default();
+    (date.replace('-', ""), hour.to_owned())
+}

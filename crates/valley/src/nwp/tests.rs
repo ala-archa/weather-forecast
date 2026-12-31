@@ -126,7 +126,7 @@ fn find(one: &Expected) -> ByteRange {
             ..noaa_key("APCP", "surface", window)
         })
     } else {
-        let index = Index::ecmwf(&fixture(&format!("{name}.index")), FILE_BYTES).unwrap();
+        let index = Index::ecmwf(&fixture(&format!("{name}.index")), Some(FILE_BYTES)).unwrap();
         let mut key = ecmwf_key("t", Some(600), keys.end_step);
         if name.starts_with("aifs") {
             key.class = "ai".to_owned();
@@ -280,7 +280,7 @@ fn needed_fields_of_gfs_are_in_its_index() {
 
 #[test]
 fn needed_fields_of_ecmwf_are_in_its_indexes() {
-    let read = |name: &str| Index::ecmwf(&fixture(name), FILE_BYTES).unwrap();
+    let read = |name: &str| Index::ecmwf(&fixture(name), Some(FILE_BYTES)).unwrap();
     let ifs = read("ifs072.index");
     for parameter in [
         "2t", "2d", "sp", "10u", "10v", "10fg", "tp", "tcc", "lcc", "ssrd", "sf", "mucape",
@@ -432,7 +432,7 @@ fn area_has_one_row_of_neighbours() {
 const ECMWF_LINE: &str = r#"{"date": "20261229", "time": "0600", "class": "od", "type": "pf", "stream": "enfo", "step": "72", "levelist": "600", "levtype": "pl", "number": "42", "param": "t", "_offset": 5, "_length": 10}"#;
 
 fn read_ecmwf(line: &str) -> Result<Index<EcmwfKey>, IndexError> {
-    Index::ecmwf(format!("{line}\n").as_bytes(), 15)
+    Index::ecmwf(format!("{line}\n").as_bytes(), Some(15))
 }
 
 #[test]
@@ -481,8 +481,8 @@ fn damaged_ecmwf_indexes_are_refused() {
         assert_ne!(line, ECMWF_LINE);
         assert!(read_ecmwf(&line).is_err(), "{line}");
     }
-    assert!(Index::ecmwf(ECMWF_LINE.as_bytes(), 15).is_err());
-    assert!(Index::ecmwf(b"", 15).is_err());
+    assert!(Index::ecmwf(ECMWF_LINE.as_bytes(), Some(15)).is_err());
+    assert!(Index::ecmwf(b"", Some(15)).is_err());
 }
 
 /// A message with small sections 1 to 7 in it.

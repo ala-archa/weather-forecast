@@ -1,5 +1,5 @@
-//! Loads a run of GFS: from the indexes to the revisions of the catalog. The parts that
-//! do not depend on the format of the provider serve the other sources too.
+//! Loads a run of a model: from the indexes to the revisions of the catalog. The parts
+//! that do not depend on the format of the provider serve the other sources too.
 
 #[cfg(test)]
 mod tests;
@@ -12,9 +12,11 @@ use tokio::sync::Semaphore;
 use tokio::task::{JoinError, JoinSet, spawn_blocking};
 use url::Url;
 
+use ala::core::geopotential_height;
 use ala::domain::{
-    Access, FieldKey, FieldRecord, Geometry, GeometryError, HeightCorrection, Origin, Sha256Digest,
-    SourceId, SurfaceNode, TimeError, Timing, UtcInstant, UtcSecond,
+    Access, FieldKey, FieldRecord, Geometry, GeometryError, HeightCorrection, Origin,
+    RecordNameError, Sha256Digest, SourceId, SourceUnit, SurfaceNode, TimeError, Timing,
+    UtcInstant, UtcSecond,
 };
 use ala::geo::LonLat;
 use ala::ingest::{DecodeError, Excerpt};
@@ -22,20 +24,18 @@ use ala::store::{
     Admission, Catalog, CatalogError, Channel, Purpose, SnapshotStore, StoreError, TrafficError,
 };
 
-use super::gfs::{self, Unlike, Variable};
 use super::grib::{GribError, read_message};
-use super::index::{ByteRange, Index, IndexError, NoaaKey, Period};
+use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
+use super::product::{self, Product, Publisher, Unlike, Variable};
 use crate::download::{Answer, Ask, DownloadError, Downloader, Failed, Part, Provider};
 
-/// Version of everything that makes the kept bytes from the received ones.
-const PARSER: &str = "gfs-1";
 pub(super) const INDEX_MAX_BYTES: u64 = 1_000_000;
 pub(super) const MESSAGE_MAX_BYTES: u64 = 32_000_000;
-/// Limits of the provider.
+/// Limits of a provider, NOAA and ECMWF have the same ones.
 const IN_FLIGHT: usize = 4;
 const STARTS_PER_SECOND: u32 = 4;
 /// Every one holds a field of the whole Earth.
-pub(super) const DECODERS: usize = 3;
+const DECODERS: usize = 3;
 /// After so many files in a row without a single field the others are left alone.
 pub(super) const USELESS_MAX: u32 = 4;
 
@@ -44,6 +44,10 @@ pub type Now = Arc<dyn Fn() -> Option<UtcInstant> + Send + Sync>;
 /// Ends the whole load, another field would fail in the same way.
 #[derive(Debug, Error)]
 pub enum LoadError {
+    #[error("name of the source: {0}")]
+    Source(#[from] RecordNameError),
+    #[error("host of the source: {0}")]
+    Host(#[from] url::ParseError),
     #[error("the run has to start at 00, 06, 12 or 18 UTC")]
     Run,
     #[error("the time is not known")]
@@ -145,14 +149,22 @@ pub(super) struct Taken {
     pub(super) contents: Vec<u8>,
 }
 
+/// Index of one file.
+enum Listing {
+    Noaa(Index<NoaaKey>),
+    Ecmwf(Index<EcmwfKey>),
+}
+
 /// With the digest of its bytes and the time when it came.
-type ReadIndex = (Index<NoaaKey>, Sha256Digest, UtcInstant);
+type ReadIndex = (Listing, Sha256Digest, UtcInstant);
 
 /// Contents of a message that belong to our area.
 struct Cut {
     nodes: Vec<(u32, LonLat)>,
     excerpt: Excerpt,
     rejection: Option<String>,
+    /// Which one of the wanted it is.
+    period: Period,
 }
 
 /// The run and where its values lie.
@@ -181,7 +193,17 @@ struct Progress {
     report: Report,
 }
 
-pub struct Loader {
+/// Where the files of a source are and how far they are taken.
+pub(super) struct Endpoint {
+    pub(super) provider: Provider,
+    pub(super) host: Url,
+    pub(super) source: SourceId,
+    pub(super) last_lead_h: u32,
+}
+
+/// A source with files of another kind has no product here, but the rest is the same.
+pub struct Loader<P = &'static Product> {
+    product: P,
     pub(super) downloader: Downloader,
     pub(super) provider: Provider,
     pub(super) host: Url,
@@ -193,22 +215,22 @@ pub struct Loader {
     last: Mutex<Option<UtcInstant>>,
 }
 
-impl Loader {
-    pub fn new(
+impl<P: Send + Sync + 'static> Loader<P> {
+    pub(super) fn of(
+        product: P,
+        endpoint: Endpoint,
         downloader: Downloader,
-        host: Url,
-        last_lead_h: u32,
-        source: SourceId,
         store: SnapshotStore,
         catalog: Catalog,
         now: Now,
     ) -> Self {
         Self {
+            product,
             downloader,
-            provider: Provider::new("aws_noaa", Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND),
-            host,
-            last_lead_h,
-            source,
+            provider: endpoint.provider,
+            host: endpoint.host,
+            last_lead_h: endpoint.last_lead_h,
+            source: endpoint.source,
             keeper: Mutex::new(Keeper { store, catalog }),
             decoders: Semaphore::new(DECODERS),
             now,
@@ -216,9 +238,65 @@ impl Loader {
         }
     }
 
+    /// Bytes that all models have cost in the last 24 hours.
+    pub fn spent(&self) -> Result<u64, LoadError> {
+        Ok(self.downloader.traffic().usage(self.now()?)?.nwp.spent)
+    }
+
+    /// Keeps the bytes first, the catalog may refer only to what is there.
+    pub(super) async fn keep(
+        self: &Arc<Self>,
+        taken: Vec<Taken>,
+    ) -> Result<(usize, usize), LoadError> {
+        let loader = Arc::clone(self);
+        spawn_blocking(move || {
+            let mut keeper = lock(&loader.keeper);
+            for one in &taken {
+                keeper.store.put_object(&one.contents)?;
+            }
+            let records: Vec<FieldRecord> = taken.into_iter().map(|one| one.record).collect();
+            let now = || loader.now().ok();
+            let admissions = keeper.catalog.admit(Origin::Live, &records, now)?;
+            let is_new = |one: &&Admission| matches!(one, Admission::New(_));
+            let new = admissions.iter().filter(is_new).count();
+            let rejected = records.iter().filter(|one| one.rejection.is_some()).count();
+            Ok((new, rejected))
+        })
+        .await?
+    }
+
+    /// Never goes back, small corrections of the clock must not reorder the arrival.
+    pub(super) fn now(&self) -> Result<UtcInstant, LoadError> {
+        let now = (self.now)().ok_or(LoadError::Clock)?;
+        let mut last = lock(&self.last);
+        let now = last.map_or(now, |last| last.max(now));
+        *last = Some(now);
+        Ok(now)
+    }
+}
+
+impl Loader {
+    pub fn new(
+        downloader: Downloader,
+        product: &'static Product,
+        last_lead_h: u32,
+        store: SnapshotStore,
+        catalog: Catalog,
+        now: Now,
+    ) -> Result<Self, LoadError> {
+        let provider = product.provider;
+        let endpoint = Endpoint {
+            provider: Provider::new(provider, Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND),
+            host: product.host.parse()?,
+            source: product.source.parse()?,
+            last_lead_h,
+        };
+        Ok(Self::of(product, endpoint, downloader, store, catalog, now))
+    }
+
     /// Loads what is not here yet. A repeated call continues after any failure.
     pub async fn load(self: &Arc<Self>, start: UtcSecond) -> Result<Report, LoadError> {
-        if start.unix() % (i64::from(gfs::RUN_PERIOD_H) * 3600) != 0 {
+        if start.unix() % (i64::from(product::RUN_PERIOD_H) * 3600) != 0 {
             return Err(LoadError::Run);
         }
         let run = Arc::new(self.prepare(start).await?);
@@ -244,11 +322,6 @@ impl Loader {
         Ok(report)
     }
 
-    /// Bytes that all models have cost in the last 24 hours.
-    pub fn spent(&self) -> Result<u64, LoadError> {
-        Ok(self.downloader.traffic().usage(self.now()?)?.nwp.spent)
-    }
-
     async fn work(self: &Arc<Self>, run: &Arc<Run>, progress: &Mutex<Progress>) {
         loop {
             let lead_h = {
@@ -256,8 +329,9 @@ impl Loader {
                 if progress.next_h >= progress.end_h || progress.report.stopped.is_some() {
                     return;
                 }
-                progress.next_h += 1;
-                progress.next_h - 1
+                let lead_h = progress.next_h;
+                progress.next_h += self.product.step_h;
+                lead_h
             };
             let wishes = self.wishes(run, lead_h);
             let (known, wishes) = match wishes {
@@ -311,12 +385,12 @@ impl Loader {
             .map(|one| one.record)
             // A new version of the code has to read the messages again, and instead of
             // damaged values the provider may have others.
-            .filter(|record| record.parser == PARSER && record.rejection.is_none())
+            .filter(|record| record.parser == self.product.parser && record.rejection.is_none())
             .collect();
         let surface = known.iter().find(|record| {
-            // The levels of pressure have heights of the same name.
-            let (name, level) = (gfs::SURFACE.name, gfs::SURFACE.level());
-            record.key.variable == name && record.key.level == level
+            // The levels of pressure have fields of the same name.
+            let wanted = &self.product.surface;
+            record.key.variable == wanted.name && record.key.level == wanted.level()
         });
         let geometry = match surface {
             Some(record) => lock(&self.keeper).catalog.geometry(record.geometry)?,
@@ -332,26 +406,24 @@ impl Loader {
     }
 
     async fn surface(self: &Arc<Self>, start: UtcSecond) -> Result<Geometry, LoadError> {
-        let periods = gfs::SURFACE.wanted(0).concat();
-        let wish = Wish {
-            variable: &gfs::SURFACE,
-            periods,
-        };
+        let variable = &self.product.surface;
+        let periods = variable.wanted(0).concat();
+        let wish = Wish { variable, periods };
         let no_surface = |error: FieldError| match error {
             FieldError::Stop(error) => error,
             other => LoadError::NoSurface(other.to_string()),
         };
-        let url = self.url(start, 0);
+        let (url, index_url) = self.urls(start, 0);
         let (index, _, first_seen) = self
-            .index(&url)
+            .index(&index_url)
             .await
             .map_err(no_surface)?
             .ok_or_else(|| LoadError::NoSurface("the run is not published yet".to_owned()))?;
-        let (range, period) =
+        let (range, periods) =
             find(&index, &wish, start).map_err(|error| LoadError::NoSurface(error.to_string()))?;
         let (answer, received_at) = self.message(&url, range, None).await.map_err(no_surface)?;
         let cut = self
-            .cut(&answer, wish.variable, start, period)
+            .cut(&answer, wish.variable, start, periods)
             .await
             .map_err(no_surface)?;
         if let Some(reason) = cut.rejection {
@@ -362,11 +434,15 @@ impl Loader {
             .map(|((index, place), height)| {
                 let height = height
                     .ok_or_else(|| LoadError::NoSurface("a node has no height".to_owned()))?;
+                let height = f64::from(height);
                 Ok(SurfaceNode {
                     index: *index,
                     lat: place.lat,
                     lon: place.lon,
-                    surface_m: Some(height.into()),
+                    surface_m: Some(match variable.unit() {
+                        SourceUnit::SquareMetrePerSquareSecond => geopotential_height(height),
+                        _ => height,
+                    }),
                 })
             })
             .collect::<Result<Vec<_>, LoadError>>()?;
@@ -382,7 +458,7 @@ impl Loader {
         let taken = self
             .describe(
                 &run,
-                (wish.variable, period),
+                (wish.variable, cut.period),
                 (&url, range),
                 (first_seen, received_at),
                 &cut.excerpt,
@@ -397,11 +473,11 @@ impl Loader {
     fn wishes(&self, run: &Run, lead_h: u32) -> Result<(usize, Vec<Wish>), LoadError> {
         let mut known = 0;
         let mut wishes = Vec::new();
-        for variable in gfs::VARIABLES.iter() {
+        for variable in &self.product.variables {
             for periods in variable.wanted(lead_h) {
                 let times = periods
                     .iter()
-                    .map(|period| gfs::timing(run.start, *period))
+                    .map(|period| product::timing(run.start, *period))
                     .collect::<Result<Vec<Timing>, _>>()?;
                 let is_known = run.known.iter().any(|key| {
                     key.variable == variable.name
@@ -432,11 +508,11 @@ impl Loader {
             field: field.to_string(),
             reason: reason.to_string(),
         };
-        let url = self.url(run.start, lead_h);
+        let (url, index_url) = self.urls(run.start, lead_h);
         // A file may be replaced while it is read, then everything starts again.
         for is_last in [false, true] {
             report.failures.clear();
-            let (index, digest, first_seen) = match self.index(&url).await {
+            let (index, digest, first_seen) = match self.index(&index_url).await {
                 Ok(Some(index)) => index,
                 Ok(None) => {
                     report.unpublished_from = Some(lead_h);
@@ -454,16 +530,22 @@ impl Loader {
             let mut is_changed = false;
             let mut broken = 0;
             for wish in wishes {
-                let name = wish.variable;
-                let (range, period) = match find(&index, wish, run.start) {
+                let variable = wish.variable;
+                let (range, periods) = match find(&index, wish, run.start) {
                     Ok(found) => found,
                     Err(error) => {
-                        report.failures.push(failure(name, &error));
+                        report.failures.push(failure(variable, &error));
                         continue;
                     }
                 };
                 let field = self
-                    .field(run, wish, (&url, range, period), &mut version, first_seen)
+                    .field(
+                        run,
+                        variable,
+                        (&url, range, periods),
+                        &mut version,
+                        first_seen,
+                    )
                     .await;
                 let error = match field {
                     Ok(field) => {
@@ -472,7 +554,7 @@ impl Loader {
                     }
                     Err(error) => error,
                 };
-                report.failures.push(failure(name, &error));
+                report.failures.push(failure(variable, &error));
                 match error {
                     FieldError::Stop(error) => {
                         report.failures.pop();
@@ -481,7 +563,7 @@ impl Loader {
                     }
                     FieldError::Changed(_) => is_changed = true,
                     // Another index explains it, with the same one only this field is bad.
-                    FieldError::Unlike(_) => match self.index(&url).await {
+                    FieldError::Unlike(_) => match self.index(&index_url).await {
                         Ok(Some((_, now, _))) => is_changed = now != digest,
                         Err(FieldError::Stop(error)) => {
                             stopped = Some(error);
@@ -514,8 +596,8 @@ impl Loader {
     async fn field(
         self: &Arc<Self>,
         run: &Run,
-        wish: &Wish,
-        (url, range, period): (&Url, ByteRange, Period),
+        variable: &'static Variable,
+        (url, range, periods): (&Url, ByteRange, Vec<Period>),
         version: &mut Option<String>,
         first_seen: UtcInstant,
     ) -> Result<Taken, FieldError> {
@@ -523,7 +605,7 @@ impl Loader {
         if version.is_none() {
             version.clone_from(&answer.version);
         }
-        let cut = self.cut(&answer, wish.variable, run.start, period).await?;
+        let cut = self.cut(&answer, variable, run.start, periods).await?;
         let is_same_place = |((index, place), node): (&(u32, LonLat), &SurfaceNode)| {
             (*index, place.lat, place.lon) == (node.index, node.lat, node.lon)
         };
@@ -533,7 +615,7 @@ impl Loader {
         }
         self.describe(
             run,
-            (wish.variable, period),
+            (variable, cut.period),
             (url, range),
             (first_seen, received_at),
             &cut.excerpt,
@@ -552,12 +634,12 @@ impl Loader {
     ) -> Result<Taken, FieldError> {
         let contents = excerpt.encode()?;
         let last = range.offset + (range.length - 1);
-        let timing = gfs::timing(run.start, period).map_err(LoadError::from)?;
+        let timing = product::timing(run.start, period).map_err(LoadError::from)?;
         let record = FieldRecord {
             key: FieldKey {
                 source: self.source.clone(),
                 access: Access::NativeGrib,
-                grid: gfs::GRID.to_owned(),
+                grid: self.product.grid.to_owned(),
                 place: run.place,
                 run: run.start,
                 member: None,
@@ -568,7 +650,7 @@ impl Loader {
             geometry: run.id,
             unit: variable.unit(),
             model_version: None,
-            parser: PARSER.to_owned(),
+            parser: self.product.parser.to_owned(),
             uri: format!("{url}#bytes={}-{last}", range.offset),
             published_at: None,
             first_seen,
@@ -583,9 +665,6 @@ impl Loader {
 
     /// Nothing when there is no index, the file comes together with it.
     async fn index(&self, url: &Url) -> Result<Option<ReadIndex>, FieldError> {
-        let mut url = url.clone();
-        let path = format!("{}.idx", url.path());
-        url.set_path(&path);
         let ask = Ask {
             url: url.clone(),
             part: None,
@@ -596,12 +675,15 @@ impl Loader {
         match self.downloader.get(&self.provider, &ask).await {
             Ok(answer) => {
                 let seen = self.now()?;
-                let index = Index::noaa(&answer.body, None)
-                    .map_err(|error| FieldError::Damaged(error.to_string()))?;
+                let index = match self.product.publisher {
+                    Publisher::Noaa => Index::noaa(&answer.body, None).map(Listing::Noaa),
+                    Publisher::Ecmwf => Index::ecmwf(&answer.body, None).map(Listing::Ecmwf),
+                };
+                let index = index.map_err(|error| FieldError::Damaged(error.to_string()))?;
                 Ok(Some((index, Sha256Digest::of(&answer.body), seen)))
             }
             Err(failed) if matches!(failed.error, DownloadError::Missing) => Ok(None),
-            Err(failed) => Err(judged(&url, failed)),
+            Err(failed) => Err(judged(url, failed)),
         }
     }
 
@@ -632,65 +714,56 @@ impl Loader {
         answer: &Answer,
         variable: &'static Variable,
         run: UtcSecond,
-        period: Period,
+        periods: Vec<Period>,
     ) -> Result<Cut, FieldError> {
         // Nobody closes the semaphore.
         let _place = self.decoders.acquire().await;
         let body = answer.body.clone();
-        spawn_blocking(move || cut(&body, variable, run, period))
+        let product = self.product;
+        spawn_blocking(move || cut(&body, (product, variable), run, &periods))
             .await
             .map_err(LoadError::from)?
     }
 
-    /// Keeps the bytes first, the catalog may refer only to what is there.
-    pub(super) async fn keep(
-        self: &Arc<Self>,
-        taken: Vec<Taken>,
-    ) -> Result<(usize, usize), LoadError> {
-        let loader = Arc::clone(self);
-        spawn_blocking(move || {
-            let mut keeper = lock(&loader.keeper);
-            for one in &taken {
-                keeper.store.put_object(&one.contents)?;
-            }
-            let records: Vec<FieldRecord> = taken.into_iter().map(|one| one.record).collect();
-            let now = || loader.now().ok();
-            let admissions = keeper.catalog.admit(Origin::Live, &records, now)?;
-            let is_new = |one: &&Admission| matches!(one, Admission::New(_));
-            let new = admissions.iter().filter(is_new).count();
-            let rejected = records.iter().filter(|one| one.rejection.is_some()).count();
-            Ok((new, rejected))
-        })
-        .await?
-    }
-
-    fn url(&self, run: UtcSecond, lead_h: u32) -> Url {
-        let mut url = self.host.clone();
-        url.set_path(&gfs::path(run, lead_h));
-        url
-    }
-
-    /// Never goes back, small corrections of the clock must not reorder the arrival.
-    pub(super) fn now(&self) -> Result<UtcInstant, LoadError> {
-        let now = (self.now)().ok_or(LoadError::Clock)?;
-        let mut last = lock(&self.last);
-        let now = last.map_or(now, |last| last.max(now));
-        *last = Some(now);
-        Ok(now)
+    /// Of a file and of its index.
+    fn urls(&self, run: UtcSecond, lead_h: u32) -> (Url, Url) {
+        let (mut file, mut index) = (self.host.clone(), self.host.clone());
+        let paths = self.product.paths(run, lead_h);
+        file.set_path(&paths.0);
+        index.set_path(&paths.1);
+        (file, index)
     }
 }
 
-/// Finds the best period of a field that the file has.
+/// Finds a field and the periods that it may have. NOAA tells the period in the index,
+/// then it is the best one that the file has.
 fn find(
-    index: &Index<NoaaKey>,
+    index: &Listing,
     wish: &Wish,
     run: UtcSecond,
-) -> Result<(ByteRange, Period), IndexError> {
+) -> Result<(ByteRange, Vec<Period>), IndexError> {
     let mut first = None;
-    for period in &wish.periods {
-        match index.find(&wish.variable.key(run, *period)) {
-            Ok(range) => return Ok((range, *period)),
-            Err(error) => first = first.or(Some(error)),
+    match index {
+        Listing::Noaa(index) => {
+            for period in &wish.periods {
+                match index.find(&wish.variable.noaa_key(run, *period)) {
+                    Ok(range) => return Ok((range, vec![*period])),
+                    Err(error) => first = first.or(Some(error)),
+                }
+            }
+        }
+        Listing::Ecmwf(index) => {
+            // All periods of a wish have the same end.
+            let lead_h = wish.periods.first().map(|period| period.end_h);
+            for key in lead_h
+                .into_iter()
+                .flat_map(|h| wish.variable.ecmwf_keys(run, h))
+            {
+                match index.find(&key) {
+                    Ok(range) => return Ok((range, wish.periods.clone())),
+                    Err(error) => first = first.or(Some(error)),
+                }
+            }
         }
     }
     Err(first.unwrap_or_else(|| IndexError::Missing(wish.variable.name.to_owned())))
@@ -719,18 +792,18 @@ pub(super) fn judged(url: &Url, failed: Failed) -> FieldError {
 
 fn cut(
     body: &[u8],
-    variable: &Variable,
+    (product, variable): (&Product, &Variable),
     run: UtcSecond,
-    period: Period,
+    periods: &[Period],
 ) -> Result<Cut, FieldError> {
     let fields = read_message(body)?;
     let [field] = &fields[..] else {
         return Err(FieldError::Unlike(format!("{} fields", fields.len())));
     };
-    variable.check(field, run, period)?;
+    let period = product.check(variable, field, run, periods)?;
     let nodes = field
         .grid
-        .around(gfs::AREA)
+        .around(product::AREA)
         .ok_or_else(|| FieldError::Damaged("the grid does not cover the area".to_owned()))?;
     let values: Vec<Option<f32>> = nodes
         .iter()
@@ -745,6 +818,7 @@ fn cut(
         nodes,
         excerpt: Excerpt::new(field.packing_error, values)?,
         rejection,
+        period,
     })
 }
 

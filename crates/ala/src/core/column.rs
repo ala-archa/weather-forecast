@@ -285,6 +285,11 @@ impl Column {
     }
 }
 
+/// Height in metres of a geopotential in m²/s².
+pub fn geopotential_height(geopotential: f64) -> f64 {
+    geopotential / GRAVITY
+}
+
 fn hpa(value: f64) -> Option<Pressure> {
     Pressure::new(value, PressureUnit::HPa).ok()
 }

@@ -30,6 +30,7 @@ pub const NCEP: u16 = 7;
 pub const DWD: u16 = 78;
 /// Values of an unstructured grid belong to the centres of its cells.
 const CENTRES: u8 = 1;
+pub const ECMWF: u16 = 98;
 
 #[derive(Debug, Error)]
 pub enum GribError {
@@ -77,6 +78,8 @@ impl Parameter {
             // Wind to the east, to the north and gust.
             (0, 2, 2 | 3 | 22) => SourceUnit::MetrePerSecond,
             (0, 3, 0) => SourceUnit::Pascal,
+            // Geopotential, not a height yet.
+            (0, 3, 4) => SourceUnit::SquareMetrePerSquareSecond,
             // Geopotential height, height of the surface and visibility.
             (0, 3, 5 | 6) | (0, 19, 0) => SourceUnit::Metre,
             // Clouds.
@@ -87,6 +90,14 @@ impl Parameter {
             (0, 191, 1 | 2) => SourceUnit::Degree,
             // Its own number for the sunlight that comes down.
             (0, 4, 192) if centre == NCEP => SourceUnit::WattPerSquareMetre,
+            // Sunlight that comes down, its sum is in other units than the flux.
+            (0, 4, 7) => match statistic {
+                Statistic::Sum => SourceUnit::JoulePerSquareMetre,
+                _ => SourceUnit::WattPerSquareMetre,
+            },
+            // Its own numbers for precipitation, for snow, for all clouds and for low ones.
+            (0, 1, 193 | 198) if centre == ECMWF => SourceUnit::MetreOfWater,
+            (0, 6, 192 | 193) if centre == ECMWF => SourceUnit::Fraction,
             _ => return None,
         };
         Some(unit)

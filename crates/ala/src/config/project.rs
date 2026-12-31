@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use super::Problem;
 use super::check::Check;
+use crate::domain::SourceId;
 use crate::geo::{Cell, EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
 
 const PUBLISH_HOURS: u32 = 72;
@@ -161,6 +162,19 @@ pub enum Family {
     Gfs,
     Icon,
     Ifs,
+}
+
+impl Family {
+    /// Family of a deterministic source. All sources of one family are one voice of the
+    /// forecast, however many grids it has. A model that has no voice has no family.
+    pub fn of(source: &SourceId) -> Option<Self> {
+        match source.to_string().as_str() {
+            "gfs025" => Some(Self::Gfs),
+            "icon13" => Some(Self::Icon),
+            "ifs025" | "ifs_o1280" => Some(Self::Ifs),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]

@@ -14,7 +14,10 @@ use ala::domain::{FieldSeries, Interval, Level, Mode, SourceUnit, Statistic};
 use ala::ingest::{GFS_COLUMN, read_profile};
 use ala::store::{Available, Limits, Traffic};
 
+use super::super::product::{AREA, GFS025, LAST_LEAD_H, RUN_PERIOD_H};
 use super::*;
+
+mod ifs;
 
 const RUN: &str = "2026-12-29T00:00:00Z";
 const FIXTURES: &str = concat!(
@@ -24,7 +27,7 @@ const FIXTURES: &str = concat!(
 const NOW: i64 = 1_798_550_000;
 const NODES: usize = 15 * 15;
 
-/// A message of GFS with the same value everywhere, which takes no place.
+/// A message with the same value everywhere, which takes no place.
 #[derive(Clone)]
 struct Message {
     name: &'static str,
@@ -36,6 +39,8 @@ struct Message {
     hour: u8,
     parameter: [u8; 3],
     surface: (u8, u32),
+    /// Kind of the other side of a layer.
+    to: u8,
     member: bool,
     west: u32,
     value: f32,
@@ -67,6 +72,7 @@ impl Message {
             hour: 0,
             parameter,
             surface,
+            to: 255,
             member: false,
             west: 0,
             value,
@@ -91,6 +97,7 @@ impl Message {
             hour: 0,
             parameter,
             surface: (100, u32::from(level_hpa) * 100),
+            to: 255,
             member: false,
             west: 0,
             value,
@@ -165,7 +172,7 @@ impl Message {
         product.extend(whole(&[start]));
         product.extend([kind, 0]);
         product.extend(whole(&[height]));
-        product.extend([255, 0, 0, 0, 0, 0]);
+        product.extend([self.to, 0, 0, 0, 0, 0]);
         if self.member {
             product.extend([3, 5, 30]);
         }
@@ -306,6 +313,7 @@ fn file(hour: u8, messages: &[Message]) -> (Vec<u8>, Vec<u8>) {
 }
 
 struct Stand {
+    product: &'static Product,
     dir: PathBuf,
     site: Arc<Mutex<Site>>,
     host: Url,
@@ -328,13 +336,18 @@ fn read_request(socket: &mut TcpStream) -> String {
 impl Stand {
     /// The run has the first leads without the last one.
     fn new(name: &str, leads: u32) -> Self {
+        let stand = Self::empty(name, &GFS025);
+        for lead_h in 0..leads {
+            stand.site().publish(0, lead_h, &messages(lead_h));
+        }
+        stand
+    }
+
+    fn empty(name: &str, product: &'static Product) -> Self {
         let dir = std::env::temp_dir().join(format!("valley-load-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let site = Arc::new(Mutex::new(Site::default()));
-        for lead_h in 0..leads {
-            lock(&site).publish(0, lead_h, &messages(lead_h));
-        }
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let shared = Arc::clone(&site);
@@ -351,7 +364,12 @@ impl Stand {
             }
         });
         let host = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
-        Self { dir, site, host }
+        Self {
+            product,
+            dir,
+            site,
+            host,
+        }
     }
 
     fn site(&self) -> MutexGuard<'_, Site> {
@@ -371,13 +389,14 @@ impl Stand {
         let traffic = Traffic::open(&self.dir, limits, now().unwrap()).unwrap();
         let mut loader = Loader::new(
             Downloader::plain(traffic, 800_000_000, now),
-            self.host.clone(),
+            self.product,
             last_lead_h,
-            gfs::SOURCE.parse().unwrap(),
             SnapshotStore::open(&self.dir, Mode::Shadow).unwrap(),
             self.catalog(),
             clock,
-        );
+        )
+        .unwrap();
+        loader.host = self.host.clone();
         loader.provider = Provider::new("aws_noaa", Channel::Nwp, IN_FLIGHT, 100_000);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -396,7 +415,7 @@ impl Stand {
     }
 
     fn fields(&self, run: &str) -> Vec<Available> {
-        let source = gfs::SOURCE.parse().unwrap();
+        let source = self.product.source.parse().unwrap();
         self.catalog()
             .loaded(&source, run.parse().unwrap())
             .unwrap()
@@ -546,7 +565,7 @@ fn profile_is_taken_every_three_hours() {
             _ => SourceUnit::MetrePerSecond,
         };
         assert_eq!(record.unit, unit);
-        let mut names = gfs::VARIABLES.iter().map(|one| one.name);
+        let mut names = GFS025.variables.iter().map(|one| one.name);
         let name = names.find(|name| *name == record.key.variable);
         let sent = Message::aloft(name.unwrap(), level, 0).value;
         assert_eq!(stand.excerpt(record).values(), &[Some(sent); NODES]);
@@ -689,8 +708,8 @@ fn message_has_to_be_the_promised_one() {
             end_h: 1,
         };
         let good = Message::new("TMP", 1);
-        let variable = &gfs::VARIABLES[0];
-        cut(&good.bytes(), variable, run, period).unwrap();
+        let variable = &GFS025.variables[0];
+        cut(&good.bytes(), (&GFS025, variable), run, &[period]).unwrap();
         let mut wrong = good;
         change(&mut wrong);
         if what == "nodes" {
@@ -707,7 +726,7 @@ fn message_has_to_be_the_promised_one() {
             assert_eq!(asked, 2 + 1 + FIRST + 2 + USUAL);
             continue;
         }
-        let refused = cut(&wrong.bytes(), variable, run, period);
+        let refused = cut(&wrong.bytes(), (&GFS025, variable), run, &[period]);
         let Err(FieldError::Unlike(reason)) = refused else {
             panic!("{what}");
         };
@@ -722,9 +741,9 @@ fn message_has_to_be_the_promised_one() {
     };
     let longer = Message::over("APCP", 0, 2);
     for (message, position, lead_h, what) in [(next, 0, 6, "run"), (longer, 6, 1, "end")] {
-        let variable: &Variable = &gfs::VARIABLES[position];
+        let variable = &GFS025.variables[position];
         let period = variable.wanted(lead_h)[0][0];
-        let refused = cut(&message.bytes(), variable, run, period);
+        let refused = cut(&message.bytes(), (&GFS025, variable), run, &[period]);
         let reason = refused.err().unwrap().to_string();
         assert!(reason.ends_with(&format!("another {what}")), "{reason}");
     }
@@ -758,10 +777,10 @@ fn impossible_values_are_kept_as_rejected() {
     );
     assert!(record.rejection.is_none() && repaired.next().is_none());
 
-    let temperature = &gfs::VARIABLES[0];
+    let temperature = &GFS025.variables[0];
     assert!(temperature.rejection(&[None, Some(260.0)], 0.0).is_none());
     assert!(temperature.rejection(&[None, None], 0.0).is_some());
-    let rain = &gfs::VARIABLES[6];
+    let rain = &GFS025.variables[6];
     // A little less than nothing can come from the packing.
     assert!(rain.rejection(&[Some(-0.03)], 0.05).is_none());
     assert!(rain.rejection(&[Some(-0.06)], 0.05).is_some());
@@ -886,23 +905,23 @@ fn one_broken_object_does_not_stop_the_run() {
 #[test]
 fn real_message_is_cut_to_the_area() {
     let run: UtcSecond = RUN.parse().unwrap();
-    let rain = &gfs::VARIABLES[6];
+    let rain = &GFS025.variables[6];
     for (lead_h, value) in [(71, 0.9375), (72, 1.25)] {
         let name = format!("{FIXTURES}fixtures/gfs{lead_h:03}");
         let index = fs::read(format!("{name}.idx")).unwrap();
-        let index = Index::noaa(&index, None).unwrap();
+        let index = Listing::Noaa(Index::noaa(&index, None).unwrap());
         let wish = |variable| {
             let wanted = Variable::wanted(variable, lead_h).into_iter();
             wanted.map(move |periods| Wish { variable, periods })
         };
         // The real files have everything that is wanted, each in its best form.
-        for wish in gfs::VARIABLES.iter().flat_map(wish) {
-            let (_, period) = find(&index, &wish, run).unwrap();
-            assert_eq!(period, wish.periods[0], "{}", wish.variable.name);
+        for wish in GFS025.variables.iter().flat_map(wish) {
+            let (_, periods) = find(&index, &wish, run).unwrap();
+            assert_eq!(periods, wish.periods[..1], "{}", wish.variable.name);
         }
         let period = rain.wanted(lead_h)[0][0];
         let bytes = fs::read(format!("{name}.grib2")).unwrap();
-        let cut = cut(&bytes, rain, run, period).unwrap();
+        let cut = cut(&bytes, (&GFS025, rain), run, &[period]).unwrap();
         let node = cut.nodes.iter().position(|(index, _)| *index == 272_465);
         assert_eq!(cut.excerpt.values()[node.unwrap()], Some(value));
         assert!(cut.rejection.is_none());
@@ -927,10 +946,10 @@ struct Budget {
 fn list_of_fields_is_that_of_the_specification() {
     let text = fs::read_to_string(format!("{FIXTURES}sources.yaml")).unwrap();
     let all: Sources = serde_saphyr::from_str(&text).unwrap();
-    let ours = all.sources.iter().find(|one| one["id"] == gfs::SOURCE);
+    let ours = all.sources.iter().find(|one| one["id"] == GFS025.source);
     let ours = ours.unwrap();
     let label = |one: &Variable| {
-        let key = one.key(
+        let key = one.noaa_key(
             RUN.parse().unwrap(),
             one.wanted(0).concat().first().copied().unwrap_or(Period {
                 statistic: super::super::Statistic::Instant,
@@ -940,7 +959,7 @@ fn list_of_fields_is_that_of_the_specification() {
         );
         format!("{}:{}", key.parameter, key.level)
     };
-    let (near, aloft) = gfs::VARIABLES.split_at(11);
+    let (near, aloft) = GFS025.variables.split_at(11);
     let names: Vec<String> = near.iter().map(label).collect();
     assert_eq!(ours["surface"], serde_json::json!(names));
     assert_eq!(
@@ -961,20 +980,20 @@ fn list_of_fields_is_that_of_the_specification() {
     }
     assert_eq!(
         ours["pressure_leads"],
-        serde_json::json!([[0, gfs::LAST_LEAD_H, 3]])
+        serde_json::json!([[0, LAST_LEAD_H, 3]])
     );
-    assert_eq!(ours["static"], serde_json::json!([label(&gfs::SURFACE)]));
+    assert_eq!(ours["static"], serde_json::json!([label(&GFS025.surface)]));
     assert_eq!(
         ours["surface_leads"],
-        serde_json::json!([[0, gfs::LAST_LEAD_H, 1]])
+        serde_json::json!([[0, LAST_LEAD_H, 1]])
     );
-    let hours: Vec<u8> = (0..24).step_by(gfs::RUN_PERIOD_H.into()).collect();
+    let hours: Vec<u8> = (0..24).step_by(RUN_PERIOD_H.into()).collect();
     assert_eq!(ours["run_hours"], serde_json::json!(hours));
     let url = ours["url"].as_str().unwrap();
     let url = url.replace("{D}", "20261229").replace("{H}", "00");
-    let path = gfs::path(RUN.parse().unwrap(), 72);
-    assert_eq!(url.replace("{L3}", "072"), format!("{}{path}", gfs::HOST));
-    let (lat, lon) = (gfs::AREA.lat, gfs::AREA.lon);
+    let (path, _) = GFS025.paths(RUN.parse().unwrap(), 72);
+    assert_eq!(url.replace("{L3}", "072"), format!("{}{path}", GFS025.host));
+    let (lat, lon) = (AREA.lat, AREA.lon);
     for (side, ours) in [
         ("south", lat.0),
         ("north", lat.1),

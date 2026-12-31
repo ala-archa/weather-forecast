@@ -31,6 +31,14 @@ pub const GFS_COLUMN: ColumnFields = ColumnFields {
     surface_pressure: "PRES",
 };
 
+pub const IFS_COLUMN: ColumnFields = ColumnFields {
+    source: "ifs025",
+    levels_hpa: &[700, 600, 500, 400],
+    height: "gh",
+    temperature: "t",
+    surface_pressure: "sp",
+};
+
 #[derive(Debug, Error)]
 pub enum ReadProfileError {
     #[error("the geometry has no node {0}")]

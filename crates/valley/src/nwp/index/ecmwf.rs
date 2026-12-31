@@ -56,8 +56,10 @@ impl<'de> Deserialize<'de> for Text {
 }
 
 impl Index<EcmwfKey> {
-    /// Reads a whole `.index`.
-    pub fn ecmwf(bytes: &[u8], file_bytes: u64) -> Result<Self, IndexError> {
+    /// Reads a whole `.index`. Without the size of the file only impossible places in it
+    /// are refused.
+    pub fn ecmwf(bytes: &[u8], file_bytes: Option<u64>) -> Result<Self, IndexError> {
+        let file_bytes = file_bytes.unwrap_or(u64::MAX);
         let mut records = Vec::new();
         for (line, text) in lines(bytes)? {
             let record = ecmwf_record(text, file_bytes)

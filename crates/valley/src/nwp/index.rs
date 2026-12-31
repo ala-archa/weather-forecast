@@ -1,7 +1,5 @@
 //! Indexes that NOAA and ECMWF publish next to their files.
 
-// Only tests read them until there is a source of this kind.
-#[cfg_attr(not(test), expect(dead_code))]
 mod ecmwf;
 
 use std::fmt::Debug;
@@ -11,7 +9,6 @@ use thiserror::Error;
 
 use ala::domain::UtcSecond;
 
-#[cfg(test)]
 pub use self::ecmwf::EcmwfKey;
 use super::Statistic;
 

@@ -71,6 +71,12 @@ pub enum SourceUnit {
     /// Depth of water, the same number as `kg m**-2`.
     Millimetre,
     Degree,
+    SquareMetrePerSquareSecond,
+    /// Depth of water, that of snow as if it had melted.
+    MetreOfWater,
+    JoulePerSquareMetre,
+    /// From 0 to 1.
+    Fraction,
 }
 
 impl SourceUnit {
@@ -89,6 +95,10 @@ impl SourceUnit {
             Self::Hectopascal => "hPa",
             Self::Millimetre => "mm",
             Self::Degree => "degree",
+            Self::SquareMetrePerSquareSecond => "m**2 s**-2",
+            Self::MetreOfWater => "m of water equivalent",
+            Self::JoulePerSquareMetre => "J m**-2",
+            Self::Fraction => "(0 - 1)",
         }
     }
 }
@@ -117,6 +127,10 @@ impl FromStr for SourceUnit {
             Self::Hectopascal,
             Self::Millimetre,
             Self::Degree,
+            Self::SquareMetrePerSquareSecond,
+            Self::MetreOfWater,
+            Self::JoulePerSquareMetre,
+            Self::Fraction,
         ]
         .into_iter()
         .find(|unit| unit.code() == text)

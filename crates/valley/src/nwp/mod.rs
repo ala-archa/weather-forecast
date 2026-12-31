@@ -3,17 +3,17 @@
 //! Decoding works on bytes that are already here, the sizes of an index and of a message are limited by
 //! whoever receives them.
 
-mod gfs;
 mod grib;
 pub mod icon;
 mod index;
 mod load;
 pub mod open_meteo;
+mod product;
 
-pub use self::gfs::{HOST, LAST_LEAD_H, SOURCE};
 #[cfg(test)]
 pub use self::grib::read_message;
 pub use self::load::{Loader, Now, Report};
+pub use self::product::{LAST_LEAD_H, all as products, product};
 
 #[cfg(test)]
 mod tests;

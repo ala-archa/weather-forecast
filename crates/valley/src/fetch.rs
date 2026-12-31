@@ -15,7 +15,7 @@ use ala::store::{Catalog, Limits, SnapshotStore, Traffic};
 use ala::wire::Moment;
 
 use crate::download::Downloader;
-use crate::nwp::{self, Loader, Now, Report, icon, open_meteo};
+use crate::nwp::{LAST_LEAD_H, Loader, Now, Report, icon, open_meteo, product, products};
 
 /// Kept for indexes and repeated requests, less when the whole budget is small.
 const SERVICE_BYTES: u64 = 2_500_000_000;
@@ -52,12 +52,13 @@ fn load(
     source: &OsStr,
     run: &OsStr,
 ) -> Result<Report, Box<dyn Error>> {
-    const KNOWN: [&str; 3] = [nwp::SOURCE, open_meteo::SOURCE, icon::SOURCE];
-    let source = source.to_str().filter(|source| KNOWN.contains(source));
-    let Some(source) = source else {
-        let known = KNOWN.join(", ");
+    let source = source.to_str().unwrap_or_default();
+    let product = product(source);
+    if product.is_none() && ![icon::SOURCE, open_meteo::SOURCE].contains(&source) {
+        let known = products().map(|one| one.source).join(", ");
+        let known = format!("{known}, {} and {}", icon::SOURCE, open_meteo::SOURCE);
         return Err(format!("only the sources {known} are known yet").into());
-    };
+    }
     let run: UtcSecond = run
         .to_str()
         .ok_or("the start of the run is not a time")?
@@ -90,40 +91,25 @@ fn load(
     let store = SnapshotStore::open(root, mode)?;
     let catalog = Catalog::open(root, mode)?;
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
-    let (report, spent) = match source {
-        open_meteo::SOURCE => {
-            let loader = open_meteo::Loader::new(
-                downloader,
-                Url::parse(open_meteo::URL)?,
-                open_meteo::SOURCE.parse()?,
-                store,
-                catalog,
-                now,
-            );
-            let report = runtime.block_on(loader.load(run)).map_err(Into::into);
-            (report, loader.spent().map_err(|error| error.to_string()))
-        }
-        icon::SOURCE => {
-            let host = Url::parse(icon::HOST)?;
-            let loader = Arc::new(icon::loader(downloader, host, store, catalog, now)?);
-            let report = runtime.block_on(icon::load(&loader, run));
-            let spent = loader.spent().map_err(|error| error.to_string());
-            (report.map_err(Into::into), spent)
-        }
-        _ => {
-            let loader = Arc::new(Loader::new(
-                downloader,
-                Url::parse(nwp::HOST)?,
-                nwp::LAST_LEAD_H,
-                nwp::SOURCE.parse()?,
-                store,
-                catalog,
-                now,
-            ));
-            let report = runtime.block_on(loader.load(run));
-            let spent = loader.spent().map_err(|error| error.to_string());
-            (report.map_err(Into::into), spent)
-        }
+    let (report, spent) = if let Some(product) = product {
+        let loader = Loader::new(downloader, product, LAST_LEAD_H, store, catalog, now)?;
+        let loader = Arc::new(loader);
+        let report = runtime.block_on(loader.load(run));
+        let spent = loader.spent().map_err(|error| error.to_string());
+        (report.map_err(Into::into), spent)
+    } else if source == icon::SOURCE {
+        let host = Url::parse(icon::HOST)?;
+        let loader = Arc::new(icon::loader(downloader, host, store, catalog, now)?);
+        let report = runtime.block_on(icon::load(&loader, run));
+        let spent = loader.spent().map_err(|error| error.to_string());
+        (report.map_err(Into::into), spent)
+    } else {
+        let url = Url::parse(open_meteo::URL)?;
+        let source = source.parse()?;
+        let loader = open_meteo::Loader::new(downloader, url, source, store, catalog, now);
+        let report = runtime.block_on(loader.load(run));
+        let spent = loader.spent().map_err(|error| error.to_string());
+        (report.map_err(Into::into), spent)
     };
     match spent {
         Ok(spent) => println!("{spent} bytes of the models in the last 24 hours"),
