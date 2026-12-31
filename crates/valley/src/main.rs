@@ -211,7 +211,7 @@ fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn 
 
 /// Closes every hour with a snapshot of its inputs.
 fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> {
-    let mut node = Node::start("valley", config)?;
+    let node = Node::start("valley", config)?;
     let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;
     let mut ledger = Ledger::new(config.node.mode);
@@ -235,16 +235,17 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
     }
     let mut diary = Diary::open(&config.node.root);
     let mut last_cutoff = store.last_cutoff()?;
-    if let Some(cutoff) = last_cutoff {
-        // The server may have stopped between the snapshot and its event.
-        // An unreadable snapshot is of no use for the reports, but stops nothing else.
+    // The server may have stopped between the snapshot and its event.
+    let mut unsure = last_cutoff.and_then(|cutoff| {
         match store.load(cutoff).and_then(|last| store.save(&last)) {
-            Ok(snapshot) => {
-                diary.note(Event::Closed { cutoff, snapshot }, node.now()?);
+            Ok(snapshot) => Some(Event::Closed { cutoff, snapshot }),
+            // It is of no use for the reports, but stops nothing else.
+            Err(error) => {
+                log("events", format_args!("the last snapshot: {error}"));
+                None
             }
-            Err(error) => log("events", format_args!("the last snapshot: {error}")),
         }
-    }
+    });
     courier::start(
         config,
         config.node.root.join(OUTBOX),
@@ -256,6 +257,9 @@ fn serve(config: &Loaded<ValleySettings>) -> Result<Infallible, Box<dyn Error>> 
         .as_ref()
         .map(|lab| DemoInputs::new(&lab.inputs_dir));
     node.run(|now, clock| {
+        if let Some(event) = unsure.take() {
+            diary.note(event, now);
+        }
         if let Some(cutoff) = ledger.advance(now) {
             // Before the snapshot, so that nothing can come into a closed hour.
             archive.close(cutoff)?;

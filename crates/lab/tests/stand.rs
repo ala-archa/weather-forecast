@@ -83,7 +83,11 @@ impl Stand {
 
     fn up(&self) {
         let output = self.lab("up", &[]);
-        assert!(output.status.success(), "{}", text(&output));
+        if !output.status.success() {
+            // The directory with the logs goes away together with the stand.
+            let log = |name| fs::read_to_string(self.state(&format!("logs/{name}.log")));
+            panic!("{}\n{:?}\n{:?}", text(&output), log("valley"), log("edge"));
+        }
     }
 
     fn down(&self) {
