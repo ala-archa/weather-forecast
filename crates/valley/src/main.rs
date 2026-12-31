@@ -135,6 +135,18 @@ fn main() -> ExitCode {
                 Path::new(dir),
             )
         }
+        [command, options @ ..] if command == "outings" => {
+            let (lab, options) = of_stand(options);
+            let [project, node, settings, from, to, as_of, dir] = options else {
+                return usage();
+            };
+            outings::report(
+                load(lab, project, node),
+                load_window_eval(Path::new(settings)),
+                [from, to, as_of],
+                Path::new(dir),
+            )
+        }
         [command, project, node, variant, from, until] if command == "train" => train::train(
             load_valley(Path::new(project), Path::new(node)),
             variant,
@@ -197,6 +209,10 @@ fn usage() -> ExitCode {
     eprintln!(
         "       valley replay [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          operational|simulated <first cutoff> <last cutoff> <as of> <new directory>"
+    );
+    eprintln!(
+        "       valley outings [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
+         <window-eval.yaml> <first evening> <last evening> <as of> <new directory>"
     );
     eprintln!(
         "       valley train <project.yaml> <valley.yaml> <composition> <first cutoff> \

@@ -11,6 +11,7 @@ mod choice;
 mod cold;
 mod cold_rain;
 mod column;
+mod comparison;
 mod delay;
 mod drift;
 mod facts;
@@ -55,6 +56,11 @@ pub use self::cold_rain::ColdRain;
 pub(crate) use self::cold_rain::is_freezing;
 pub use self::column::{
     Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
+};
+pub use self::comparison::{
+    Bin, Brier, Conclusion, DayCase, DayCases, DayPair, Episode, EpisodeMisses, EpisodeScore,
+    HitChange, MAIN_CUT, Shortage, Signals, Trial, Verdict, Violation, bins, day_pairs, episodes,
+    found_at_quota, judge,
 };
 pub use self::delay::{Onset, either_independent, is_second_better};
 pub use self::drift::{Drift, DriftWay, PastError, drifts};

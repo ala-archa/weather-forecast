@@ -1,6 +1,6 @@
 //! How uncertain a number is when the hours of one weather are not independent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::day;
 use crate::domain::UtcHour;
@@ -27,16 +27,36 @@ impl Random {
     }
 }
 
-/// Puts the hours into blocks of so many days counted from the first one. A short block at the
-/// end joins the one before it.
-fn blocks<T>(days: i64, from: UtcHour, cases: &[(UtcHour, T)]) -> Vec<Vec<&T>> {
+/// Puts the hours into blocks of so many days counted from the first one. Blocks that share a
+/// spell, given by its first and last hour, are one. A short block at the end joins the
+/// one before it.
+fn blocks<'a, T>(
+    days: i64,
+    from: UtcHour,
+    cases: &'a [(UtcHour, T)],
+    spells: &[(UtcHour, UtcHour)],
+) -> Vec<Vec<&'a T>> {
     let number = |hour: UtcHour| (day(hour) - day(from)).div_euclid(days);
+    let continued: BTreeSet<i64> = spells
+        .iter()
+        .flat_map(|(first, last)| number(*first) + 1..=number(*last))
+        .collect();
+    let start = |hour| {
+        let mut block = number(hour);
+        while continued.contains(&block) {
+            block -= 1;
+        }
+        block
+    };
     let mut found = BTreeMap::<i64, Vec<&T>>::new();
     for (hour, case) in cases {
-        found.entry(number(*hour)).or_default().push(case);
+        found.entry(start(*hour)).or_default().push(case);
     }
-    let last = cases.iter().map(|(hour, _)| day(*hour) - day(from)).max();
-    let is_short = last.is_some_and(|last| last.rem_euclid(days) != days - 1);
+    let last = cases.iter().map(|(hour, _)| *hour).max();
+    let is_short = last.is_some_and(|last| {
+        let is_cut = (day(last) - day(from)).rem_euclid(days) != days - 1;
+        is_cut && start(last) == number(last)
+    });
     let mut found: Vec<_> = found.into_values().collect();
     if is_short
         && found.len() > 1
@@ -84,7 +104,27 @@ pub fn interval_by<T>(
     cases: &[(UtcHour, T)],
     value: impl Fn(&[&T]) -> Option<f64>,
 ) -> (usize, Option<(f64, f64)>) {
-    let blocks = blocks(drawing.days, from, cases);
+    draw(drawing, from, cases, &[], value)
+}
+
+/// The usual interval when no spell may be cut by the edge of a block.
+pub fn interval_of_spells<T>(
+    from: UtcHour,
+    cases: &[(UtcHour, T)],
+    spells: &[(UtcHour, UtcHour)],
+    value: impl Fn(&[&T]) -> Option<f64>,
+) -> (usize, Option<(f64, f64)>) {
+    draw(&Drawing::default(), from, cases, spells, value)
+}
+
+fn draw<T>(
+    drawing: &Drawing,
+    from: UtcHour,
+    cases: &[(UtcHour, T)],
+    spells: &[(UtcHour, UtcHour)],
+    value: impl Fn(&[&T]) -> Option<f64>,
+) -> (usize, Option<(f64, f64)>) {
+    let blocks = blocks(drawing.days, from, cases, spells);
     if blocks.len() < 2 {
         return (blocks.len(), None);
     }
@@ -119,10 +159,35 @@ mod tests {
 
     fn sizes(hours: impl IntoIterator<Item = i64>) -> Vec<usize> {
         let cases: Vec<_> = hours.into_iter().map(|one| (hour(one), one)).collect();
-        blocks(BLOCK_DAYS, hour(6), &cases)
+        blocks(BLOCK_DAYS, hour(6), &cases, &[])
             .iter()
             .map(Vec::len)
             .collect()
+    }
+
+    #[test]
+    fn spell_is_never_cut_by_the_edge_of_a_block() {
+        let cases: Vec<_> = (0..20).map(|day| (hour(day * 24), day)).collect();
+        let sizes = |spells: &[(i64, i64)]| {
+            let hours = |(first, last): &(i64, i64)| (hour(first * 24), hour(last * 24));
+            let spells: Vec<_> = spells.iter().map(hours).collect();
+            let found = blocks(BLOCK_DAYS, hour(0), &cases, &spells);
+            found.iter().map(Vec::len).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&[]), [5, 5, 5, 5]);
+        assert_eq!(sizes(&[(5, 9)]), [5, 5, 5, 5]);
+        assert_eq!(sizes(&[(4, 5)]), [10, 5, 5]);
+        assert_eq!(sizes(&[(3, 5), (9, 10)]), [15, 5]);
+        assert_eq!(sizes(&[(4, 16)]), [20]);
+        // The short end belongs to the spell already and takes no other block with it.
+        let short: Vec<_> = cases[..17].to_vec();
+        let found = blocks(
+            BLOCK_DAYS,
+            hour(0),
+            &short,
+            &[(hour(14 * 24), hour(15 * 24))],
+        );
+        assert_eq!(found.iter().map(Vec::len).collect::<Vec<_>>(), [5, 5, 7]);
     }
 
     #[test]

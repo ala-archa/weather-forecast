@@ -6,6 +6,7 @@
 //! calculation that never ends must hold back nothing else.
 
 mod evening;
+mod report;
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -28,6 +29,7 @@ use ala::store::{
 };
 
 use self::evening::{Plan, TRIAL};
+pub use self::report::report;
 
 /// Below the state directory.
 const DIRECTORY: &str = "outings";

@@ -14,7 +14,7 @@ mod ridge;
 mod site;
 mod trial;
 
-pub use self::blocks::{Drawing, interval, interval_by};
+pub use self::blocks::{Drawing, interval, interval_by, interval_of_spells};
 pub use self::carried::{Carried, PARTS, carried, conclude};
 pub use self::control::{Control, Simple, Tried};
 pub use self::neighbours::{Factors, Own, Question, Ways, learn, own, ways};

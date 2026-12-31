@@ -32,7 +32,7 @@ const WIND_OR_COLD: &str = "wind_or_cold";
 const HOUR_S: i64 = 3600;
 /// Outings with the rain of the lower station. They need a calibration that nobody has
 /// made for the server.
-const REGION: &str = "ifs_ens025/wcr21";
+pub const REGION: &str = "ifs_ens025/wcr21";
 const REGION_AREA: &str = "isoc/Adygene+wis2/0-417-0-38486";
 const REGION_EVENTS: [&str; 4] = ["mark", "any", "two", "three"];
 

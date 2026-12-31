@@ -25,6 +25,7 @@ fn unsupported_arguments_are_rejected() {
         &["check-config", "one"],
         &["run-lab"],
         &["replay", "a", "b", "operational", "c", "d", "e"],
+        &["outings", "a", "b", "window-eval.yaml", "c", "d", "e"],
         &["run"],
         &["run", "project.yaml"],
         &["run", "--lab", "a", "b"],
@@ -133,6 +134,25 @@ fn replay_refuses_unclear_questions() {
     ];
     assert_eq!(run(&of_lab).unwrap().status.code(), Some(1));
     assert_eq!(run(&of_lab[..9]).unwrap().status.code(), Some(2));
+}
+
+/// Before the state is opened, too.
+#[test]
+fn outings_need_whole_evenings_and_sound_settings() {
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    let [project, node, lab, window] =
+        ["project", "valley", "lab", "window-eval"].map(|name| format!("{config}/{name}.yaml"));
+    let evening = "2026-12-29T12:00:00Z";
+    let ask = |options: &[&str], window: &str, from: &str| {
+        let question = [&project, &node, window, from, evening, evening, "report"];
+        let out = run(&[&["outings"], options, &question].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let morning = "2026-12-29T06:00:00Z";
+    assert!(ask(&[], &window, morning).contains("the evenings are at 12:00 UTC"));
+    assert!(ask(&["--lab", &lab], &window, morning).contains("the evenings are at 12:00 UTC"));
+    assert!(ask(&[], &project, evening).contains("project.yaml"));
 }
 
 #[test]
