@@ -5,13 +5,16 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use super::ensembles::ENSEMBLE_FIELDS;
 use super::profile::{ColumnFields, GFS_COLUMN, IFS_COLUMN};
 use super::{DecodeError, Excerpt};
-use crate::core::{Humidity, Inputs, LevelSeries, ModelRun, Node, Series, Spot, Total};
+use crate::core::{
+    Ensembles, Humidity, Inputs, LevelSeries, ModelRun, Node, Series, Spot, Thresholds, Total,
+};
 use crate::domain::{
-    Access, Family, FieldSeries, Geometry, Interval, Level, Pressure, PressureUnit, Sha256Digest,
-    SourceUnit, SpeedUnit, Statistic, TimeError, Timing, UtcHour, UtcInstant, UtcSecond, WindFrom,
-    WindSpeed, WindVector,
+    Access, Ensemble, Family, FieldKey, FieldSeries, Geometry, Interval, Level, Pressure,
+    PressureUnit, Sha256Digest, SourceUnit, SpeedUnit, Statistic, TimeError, Timing, UtcHour,
+    UtcInstant, UtcSecond, WindFrom, WindSpeed, WindVector,
 };
 use crate::geo::{Layout, LonLat, Mesh};
 use crate::store::{Available, Catalog, CatalogError, SnapshotStore, StoreError};
@@ -19,11 +22,11 @@ use crate::store::{Available, Catalog, CatalogError, SnapshotStore, StoreError};
 const HOUR_S: i64 = 3600;
 /// Between the later leads of the sources, their periods are not longer.
 const LONG_STEP_H: u32 = 3;
-const QUARTER: Layout = Layout::Regular { step_deg: 0.25 };
+pub(super) const QUARTER: Layout = Layout::Regular { step_deg: 0.25 };
 
-const GROUND: Level = Level::Surface;
-const AT_2_M: Level = Level::AboveGroundM(2);
-const AT_10_M: Level = Level::AboveGroundM(10);
+pub(super) const GROUND: Level = Level::Surface;
+pub(super) const AT_2_M: Level = Level::AboveGroundM(2);
+pub(super) const AT_10_M: Level = Level::AboveGroundM(10);
 
 /// Leads that a source has: every hour up to the first one, then every third.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +263,16 @@ impl ModelFields {
         }
     }
 
+    fn needed(&self) -> Needed {
+        let mut moments = self.moments();
+        moments.push(self.gust());
+        Needed {
+            moments,
+            water: self.water(),
+            maximum: Some(self.gust()),
+        }
+    }
+
     /// The strongest gust of a period or that of a moment, the source has only one of them.
     pub fn gust(&self) -> Wanted {
         Wanted {
@@ -277,6 +290,8 @@ pub enum ReadModelsError {
     Catalog(#[from] CatalogError),
     #[error(transparent)]
     Time(#[from] TimeError),
+    #[error("a run has no fields")]
+    NoFields,
 }
 
 /// Where the values of one run have come from. The order is that of the inputs.
@@ -296,10 +311,22 @@ pub struct RunOrigin {
     pub unreadable: usize,
 }
 
+/// What takes part in the forecast.
+#[derive(Debug, Clone, Copy)]
+pub struct Choice<'a> {
+    pub families: &'a [Family],
+    pub ensembles: &'a [Ensemble],
+    pub thresholds: Thresholds,
+    /// At the cutoff.
+    pub max_age_h: u32,
+}
+
 #[derive(Debug)]
 pub struct Models {
     pub inputs: Inputs,
     pub origins: Vec<RunOrigin>,
+    pub ensembles: Ensembles,
+    pub ensemble_origins: Vec<RunOrigin>,
     /// Runs that must not be used at all, with the reasons.
     pub refused: Vec<String>,
 }
@@ -310,72 +337,43 @@ pub struct Models {
 pub fn read_models(
     catalog: &Catalog,
     store: &SnapshotStore,
-    families: &[Family],
-    max_age_h: u32,
+    choice: &Choice<'_>,
     (cutoff, hours): (UtcHour, u32),
     places: &[LonLat],
 ) -> Result<Models, ReadModelsError> {
-    let oldest = cutoff.checked_add(-i64::from(max_age_h))?.start();
+    let oldest = cutoff.checked_add(-i64::from(choice.max_age_h))?.start();
     let mut found = Vec::new();
     let mut refused = Vec::new();
-    let mut meshes: Vec<Mesh> = Vec::new();
-    let mut known_meshes: Vec<Arc<Geometry>> = Vec::new();
+    let mut meshes = Meshes::default();
     for model in &MODELS {
         let Ok(source) = model.source.parse() else {
             continue;
         };
-        let Some(family) = Family::of(&source).filter(|one| families.contains(one)) else {
+        let Some(family) = Family::of(&source).filter(|one| choice.families.contains(one)) else {
             continue;
         };
         let fields = catalog.known_at(cutoff, &source, (oldest, cutoff.start()))?;
-        for fields in by_run(fields) {
+        // Members belong to the scenarios, and values of a fixed age only to the evaluation.
+        let is_own = |key: &FieldKey| key.member.is_none() && key.access != Access::PreviousRunsApi;
+        for fields in by_run(fields, is_own) {
             let Some(first) = fields.first() else {
                 continue;
             };
             let (start, series) = (first.record.key.run, first.record.series());
-            let same = |one: &Arc<Geometry>| one.id() == series.geometry;
-            let mesh = if let Some(mesh) = known_meshes.iter().position(same) {
-                mesh
-            } else {
-                let geometry = catalog.geometry(series.geometry)?;
-                let nodes = geometry.nodes().iter().map(|node| LonLat {
-                    lon: node.lon,
-                    lat: node.lat,
-                });
-                // Moved values do not belong to the ground of the model any more.
-                let mesh = if geometry.allows_correction() {
-                    Mesh::new(model.layout, nodes.collect()).map_err(|error| error.to_string())
-                } else {
-                    Err("the source has moved the values to another height".to_owned())
-                };
-                match mesh {
-                    Ok(mesh) => meshes.push(mesh),
-                    Err(reason) => {
-                        refused.push(format!("{source} of {start}: {reason}"));
-                        continue;
-                    }
+            let mesh = match meshes.position(catalog, model.layout, series.geometry)? {
+                Ok(mesh) => mesh,
+                Err(reason) => {
+                    refused.push(format!("{source} of {start}: {reason}"));
+                    continue;
                 }
-                known_meshes.push(Arc::new(geometry));
-                known_meshes.len() - 1
             };
-            let origin = RunOrigin {
-                family,
-                start,
-                series,
-                geometry: Arc::clone(&known_meshes[mesh]),
-                revisions: digest(&fields),
-                fields: fields.len(),
-                ready_at: fields
-                    .iter()
-                    .fold(first.ready_at, |last, one| last.max(one.ready_at)),
-                unreadable: 0,
-            };
+            let origin = origin(family, &fields, &meshes.geometries[mesh])?;
             found.push((model, mesh, origin, fields));
         }
     }
 
     let nodes = needed_nodes(
-        &meshes,
+        &meshes.meshes,
         &found.iter().map(|one| one.1).collect::<Vec<_>>(),
         places,
         |run| found[run].0.levels.is_some(),
@@ -388,31 +386,112 @@ pub fn read_models(
     let mut origins = Vec::with_capacity(found.len());
     for ((model, mesh, mut origin, fields), needed) in found.into_iter().zip(nodes) {
         let mut reader = Reader::default();
-        let mut moments = model.moments();
-        moments.push(model.gust());
+        let needed_fields = model.needed();
         for one in &fields {
-            reader.read((&moments, model), one, from, store);
+            reader.read(&needed_fields, one, from, store);
         }
         origin.unreadable = reader.unreadable;
-        let count = meshes[mesh].nodes().len();
+        let count = meshes.meshes[mesh].nodes().len();
         runs.push(reader.run(model, &origin, (mesh, count), &needed)?);
         origins.push(origin);
     }
+    let end = cutoff.checked_add(hours.into())?.start();
+    let whole = Interval::new(cutoff.start(), end)?;
+    let mut ensembles = Vec::new();
+    let mut ensemble_origins = Vec::new();
+    for fields in &ENSEMBLE_FIELDS {
+        if !choice.ensembles.contains(&fields.ensemble) {
+            continue;
+        }
+        let found = fields.read(
+            (catalog, store),
+            (oldest, cutoff),
+            (whole, from),
+            places,
+            (&mut meshes, &mut refused),
+        )?;
+        for (run, origin) in found {
+            ensembles.push(run);
+            ensemble_origins.push(origin);
+        }
+    }
     Ok(Models {
-        inputs: Inputs::new(cutoff, hours, meshes, runs)?,
+        inputs: Inputs::new(cutoff, hours, meshes.meshes, runs)?,
         origins,
+        ensembles: Ensembles::new(ensembles, choice.thresholds),
+        ensemble_origins,
         refused,
+    })
+}
+
+/// Nodes of all sources, each set of them once.
+#[derive(Default)]
+pub(super) struct Meshes {
+    pub meshes: Vec<Mesh>,
+    pub geometries: Vec<Arc<Geometry>>,
+}
+
+impl Meshes {
+    /// The inner error is the reason why values at these nodes must not be used.
+    pub fn position(
+        &mut self,
+        catalog: &Catalog,
+        layout: Layout,
+        id: Sha256Digest,
+    ) -> Result<Result<usize, String>, CatalogError> {
+        if let Some(known) = self.geometries.iter().position(|one| one.id() == id) {
+            return Ok(Ok(known));
+        }
+        let geometry = catalog.geometry(id)?;
+        // Moved values do not belong to the ground of the model any more.
+        if !geometry.allows_correction() {
+            let reason = "the source has moved the values to another height";
+            return Ok(Err(reason.to_owned()));
+        }
+        let nodes = geometry.nodes().iter().map(|node| LonLat {
+            lon: node.lon,
+            lat: node.lat,
+        });
+        Ok(match Mesh::new(layout, nodes.collect()) {
+            Ok(mesh) => {
+                self.meshes.push(mesh);
+                self.geometries.push(Arc::new(geometry));
+                Ok(self.meshes.len() - 1)
+            }
+            Err(error) => Err(error.to_string()),
+        })
+    }
+}
+
+pub(super) fn origin(
+    family: Family,
+    fields: &[Available],
+    geometry: &Arc<Geometry>,
+) -> Result<RunOrigin, ReadModelsError> {
+    let first = fields.first().ok_or(ReadModelsError::NoFields)?;
+    let ready = fields.iter().map(|one| one.ready_at);
+    Ok(RunOrigin {
+        family,
+        start: first.record.key.run,
+        series: first.record.series(),
+        geometry: Arc::clone(geometry),
+        revisions: digest(fields),
+        fields: fields.len(),
+        ready_at: ready.fold(first.ready_at, Ord::max),
+        unreadable: 0,
     })
 }
 
 /// Splits the fields of a source into its runs, the latest first. After a change of the
 /// model surface one run may have two, then the one that came last goes first.
-fn by_run(fields: Vec<Available>) -> Vec<Vec<Available>> {
+pub(super) fn by_run(
+    fields: Vec<Available>,
+    is_wanted: impl Fn(&FieldKey) -> bool,
+) -> Vec<Vec<Available>> {
     let mut runs: Vec<(FieldSeries, Vec<Available>)> = Vec::new();
     for one in fields {
         let key = &one.record.key;
-        // Members belong to the scenarios, and values of a fixed age only to the evaluation.
-        if key.member.is_some() || key.access == Access::PreviousRunsApi {
+        if !is_wanted(key) {
             continue;
         }
         let series = one.record.series();
@@ -465,6 +544,9 @@ fn digest(fields: &[Available]) -> Sha256Digest {
             "good"
         };
         let (revision, sha256) = (one.revision, one.record.sha256);
+        if let Some(member) = key.member {
+            text += &format!("{member} ");
+        }
         text += &format!(
             "{} {level} {time} {revision} {sha256} {state}\n",
             key.variable
@@ -505,23 +587,39 @@ fn needed_nodes(
     all
 }
 
-/// Good fields of one run.
-#[derive(Default)]
-struct Reader {
-    moments: HashMap<(&'static str, Level, UtcSecond), Values>,
-    water: Vec<(Interval, Values)>,
-    maxima: Vec<(Interval, Values)>,
-    unreadable: usize,
+/// Fields that are looked for, by the time that they belong to.
+pub(super) struct Needed {
+    pub moments: Vec<Wanted>,
+    /// Sums.
+    pub water: Wanted,
+    pub maximum: Option<Wanted>,
 }
 
-struct Values {
+type Moment = (&'static str, Level, UtcSecond);
+
+/// Times of the values of a run.
+pub(super) fn schedule(start: UtcSecond, leads: Leads) -> Result<Arc<[UtcSecond]>, TimeError> {
+    let time = |lead| start.checked_add(i64::from(lead) * HOUR_S);
+    leads.all().map(time).collect()
+}
+
+/// Good fields of one run, or of one member of it.
+#[derive(Default)]
+pub(super) struct Reader {
+    moments: HashMap<Moment, Values>,
+    water: Vec<(Interval, Values)>,
+    pub maxima: Vec<(Interval, Values)>,
+    pub unreadable: usize,
+}
+
+pub(super) struct Values {
     excerpt: Excerpt,
     quantity: Quantity,
     unit: SourceUnit,
 }
 
 impl Values {
-    fn at(&self, node: usize) -> Option<f64> {
+    pub fn at(&self, node: usize) -> Option<f64> {
         let value = self.excerpt.values().get(node).copied().flatten()?;
         self.quantity.convert(value.into(), self.unit)
     }
@@ -540,9 +638,9 @@ enum FieldError {
 impl Reader {
     /// Takes the last revision of a field. A rejected one is absent, an earlier one is not
     /// looked for.
-    fn read(
+    pub fn read(
         &mut self,
-        (moments, model): (&[Wanted], &ModelFields),
+        needed: &Needed,
         one: &Available,
         from: UtcSecond,
         store: &SnapshotStore,
@@ -557,9 +655,9 @@ impl Reader {
         }
         let is_it = |one: &Wanted| one.variable == key.variable && one.level == key.level;
         let wanted = match key.timing {
-            Timing::Instant(_) => moments.iter().copied().find(is_it),
-            Timing::Over(_, Statistic::Sum) => Some(model.water()).filter(is_it),
-            Timing::Over(_, Statistic::Max) => Some(model.gust()).filter(is_it),
+            Timing::Instant(_) => needed.moments.iter().copied().find(is_it),
+            Timing::Over(_, Statistic::Sum) => Some(needed.water).filter(is_it),
+            Timing::Over(_, Statistic::Max) => needed.maximum.filter(is_it),
             Timing::Over(..) => None,
         };
         let Some(wanted) = wanted else {
@@ -589,6 +687,22 @@ impl Reader {
         }
     }
 
+    pub fn moment(&self, moment: Moment, node: usize) -> Option<f64> {
+        self.moments.get(&moment)?.at(node)
+    }
+
+    pub fn totals(&self, node: usize) -> impl Iterator<Item = Total<()>> {
+        self.water.iter().filter_map(move |(interval, values)| {
+            let error = values.excerpt.packing_error();
+            Some(Total {
+                origin: (),
+                interval: *interval,
+                amount: values.at(node)?,
+                error: values.quantity.convert(error, values.unit)?,
+            })
+        })
+    }
+
     fn run(
         &self,
         model: &ModelFields,
@@ -596,11 +710,8 @@ impl Reader {
         (mesh, count): (usize, usize),
         needed: &BTreeSet<usize>,
     ) -> Result<ModelRun, TimeError> {
-        let schedule = |leads: Leads| -> Result<Arc<[UtcSecond]>, TimeError> {
-            let time = |lead| origin.start.checked_add(i64::from(lead) * HOUR_S);
-            leads.all().map(time).collect()
-        };
-        let (near_ground, at_levels) = (schedule(model.leads)?, schedule(LEVEL_LEADS)?);
+        let near_ground = schedule(origin.start, model.leads)?;
+        let at_levels = schedule(origin.start, LEVEL_LEADS)?;
         let periods = near_ground
             .windows(2)
             .map(|pair| Interval::new(pair[0], pair[1]));
@@ -627,10 +738,7 @@ impl Reader {
         near_ground: &Arc<[UtcSecond]>,
         at_levels: &Arc<[UtcSecond]>,
     ) -> Node {
-        let value = |variable, level, time| {
-            let values = self.moments.get(&(variable, level, time))?;
-            values.at(number)
-        };
+        let value = |variable, level, time| self.moment((variable, level, time), number);
         let pressure = |time| value(model.pressure, GROUND, time);
         let temperature = |time| value(model.temperature, AT_2_M, time);
         // Vapour is linear in time, its other forms are not.
@@ -673,15 +781,6 @@ impl Reader {
                 })
             })
         });
-        let water = self.water.iter().filter_map(|(interval, values)| {
-            let error = values.excerpt.packing_error();
-            Some(Total {
-                origin: (),
-                interval: *interval,
-                amount: values.at(number)?,
-                error: values.quantity.convert(error, values.unit)?,
-            })
-        });
         let maxima = self.maxima.iter().filter_map(|(period, values)| {
             let speed = WindSpeed::new(values.at(number)?, SpeedUnit::MetersPerSecond);
             Some((*period, speed.ok()?))
@@ -696,7 +795,7 @@ impl Reader {
             wind: [0, 1].map(|axis| Series::new(near_ground, |time| Some(vector(time)?[axis]))),
             cloud: Series::new(near_ground, |time| value(cloud, cloud_level, time)),
             levels: levels.collect(),
-            water: water.collect(),
+            water: self.totals(number).collect(),
             maxima: maxima.collect(),
             gust: Series::new(near_ground, |time| value(gust, gust_level, time)),
         }

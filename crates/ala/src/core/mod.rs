@@ -11,6 +11,7 @@ mod humidity;
 mod interval;
 mod moment;
 mod profile;
+mod scenarios;
 mod shift;
 mod snow;
 mod wind;
@@ -30,6 +31,10 @@ pub use self::interval::{
 };
 pub use self::moment::{Interpolated, Moment, Series, value_at};
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
+pub use self::scenarios::{
+    EnsembleRun, EnsembleVoice, Ensembles, HourScenarios, Member, PointScenarios, Scenarios,
+    Thresholds,
+};
 pub use self::shift::{ModelAir, Shift, Shifted, Unshifted, shifted};
 pub use self::snow::{Crossing, phase};
 pub use self::wind::{Gust, GustKind, chill, published_gust};

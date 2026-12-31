@@ -3,6 +3,7 @@
 mod checks;
 mod decode;
 mod demo;
+mod ensembles;
 mod excerpt;
 pub mod isoc;
 mod label;
@@ -15,6 +16,7 @@ pub mod wis2;
 pub use self::checks::{LOOKBACK, Suspicions, check_jumps, check_stuck, check_temperature};
 pub use self::decode::{DecodeError, Decoder};
 pub use self::demo::DemoDecoder;
+pub use self::ensembles::{ENSEMBLE_FIELDS, EnsembleFields};
 pub use self::excerpt::Excerpt;
 pub use self::label::{
     HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT, Label, LabelError,
@@ -22,7 +24,8 @@ pub use self::label::{
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
 pub use self::models::{
-    Leads, MODELS, ModelFields, Models, Quantity, ReadModelsError, RunOrigin, Wanted, read_models,
+    Choice, Leads, MODELS, ModelFields, Models, Quantity, ReadModelsError, RunOrigin, Wanted,
+    read_models,
 };
 pub use self::outing::{
     Absence, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs, OutingQuantity,

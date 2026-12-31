@@ -113,3 +113,39 @@ impl Family {
         }
     }
 }
+
+/// Runs of one model from slightly different starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Ensemble {
+    #[serde(rename = "gefs025")]
+    Gefs025,
+    #[serde(rename = "ifs_ens025")]
+    IfsEns025,
+}
+
+impl Ensemble {
+    pub const ALL: [Self; 2] = [Self::Gefs025, Self::IfsEns025];
+
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Gefs025 => "gefs025",
+            Self::IfsEns025 => "ifs_ens025",
+        }
+    }
+
+    /// Of the deterministic model that the members differ from.
+    pub fn family(self) -> Family {
+        match self {
+            Self::Gefs025 => Family::Gfs,
+            Self::IfsEns025 => Family::Ifs,
+        }
+    }
+
+    /// Number of the members with the control, which is the member 0.
+    pub const fn members(self) -> usize {
+        match self {
+            Self::Gefs025 => 31,
+            Self::IfsEns025 => 51,
+        }
+    }
+}

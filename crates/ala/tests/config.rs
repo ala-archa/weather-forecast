@@ -387,7 +387,7 @@ fn values_out_of_range() {
         (
             "project",
             "ensemble_min_fraction: 1.0",
-            "ensemble_min_fraction: 1.1",
+            "ensemble_min_fraction: 0.9",
             "forecast.ensemble_min_fraction",
             "outside",
         ),

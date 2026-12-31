@@ -445,9 +445,31 @@ fn date_and_hour(run: UtcSecond) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use ala::domain::Family;
-    use ala::ingest::MODELS;
+    use ala::ingest::{ENSEMBLE_FIELDS, MODELS};
 
     use super::*;
+
+    #[test]
+    fn scenarios_read_what_is_loaded() {
+        for one in &ENSEMBLE_FIELDS {
+            let product = product(one.ensemble.source()).unwrap();
+            let members = match product.members {
+                Members::Apart(count) | Members::Together(count) => usize::from(count),
+                Members::None => 0,
+            };
+            assert_eq!(one.ensemble.members(), members + 1);
+            for field in one.fields() {
+                let is_it =
+                    |one: &&Variable| (one.name, one.level) == (field.variable, field.level);
+                let own = product.variables.iter().find(is_it);
+                let own = own.unwrap_or_else(|| panic!("{field:?}"));
+                assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
+                let files = (1..=LAST_LEAD_H).filter(|lead| lead.is_multiple_of(product.step_h));
+                let loaded: Vec<_> = files.filter(|lead| !own.wanted(*lead).is_empty()).collect();
+                assert_eq!(field.leads.all().skip(1).collect::<Vec<_>>(), loaded);
+            }
+        }
+    }
 
     #[test]
     fn forecast_reads_what_is_loaded() {

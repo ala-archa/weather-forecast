@@ -6,10 +6,12 @@ use std::error::Error;
 use serde::Serialize;
 
 use ala::config::{Algorithm, Loaded, ValleySettings};
-use ala::core::{Absent, Blend, GustKind, Line, ModelRun, PointHour, Spot, Voice};
+use ala::core::{
+    Absent, Blend, GustKind, Line, PointHour, PointScenarios, Scenarios, Spot, Thresholds, Voice,
+};
 use ala::domain::{Family, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::Fit;
-use ala::ingest::{Models, RunOrigin, read_models};
+use ala::ingest::{Choice, Models, RunOrigin, read_models};
 use ala::store::{Admission, Catalog, ForecastKey, ForecastLog, FrozenHour, SnapshotStore};
 
 /// Inputs of a forecast. The hours name the runs by their positions in it.
@@ -24,6 +26,10 @@ struct Details {
     families: Vec<Family>,
     max_init_age_h: u32,
     runs: Vec<RunDetails>,
+    /// The scenarios name these runs by their positions, and `runs` as their bases.
+    ensembles: Vec<RunDetails>,
+    threshold_wet_mm: f64,
+    threshold_gust_ms: f64,
     refused: Vec<String>,
 }
 
@@ -68,6 +74,39 @@ struct HourDetails {
     snowline: LineDetails,
     freezing: LineDetails,
     phase: i16,
+    scenarios: ScenariosDetails,
+}
+
+/// Numbers out of the members of the ensembles.
+#[derive(Serialize)]
+struct ScenariosDetails {
+    /// 10, 50 and 90 % of the weight.
+    temperature: ScenarioDetails<[f64; 3]>,
+    /// Probabilities from 0 to 1.
+    wet: ScenarioDetails<f64>,
+    gust: ScenarioDetails<f64>,
+}
+
+#[derive(Serialize)]
+struct ScenarioDetails<T> {
+    value: Option<T>,
+    flags: i16,
+    /// In the order of `gefs025`, `ifs_ens025`.
+    voices: Vec<EnsembleDetails>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum EnsembleDetails {
+    Present {
+        run: usize,
+        base: Option<usize>,
+        flags: i16,
+        nodes: Vec<u32>,
+    },
+    Absent {
+        missing: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -135,8 +174,15 @@ pub fn freeze(
     let models = read_models(
         catalog,
         store,
-        &forecast.primary_families,
-        forecast.max_init_age_h,
+        &Choice {
+            families: &forecast.primary_families,
+            ensembles: &forecast.ensembles,
+            thresholds: Thresholds {
+                wet: forecast.threshold_wet_mm,
+                gust: forecast.threshold_gust_ms,
+            },
+            max_age_h: forecast.max_init_age_h,
+        },
         (cutoff, count),
         &[station.location()],
     )?;
@@ -150,15 +196,20 @@ pub fn freeze(
         families: forecast.primary_families.clone(),
         max_init_age_h: forecast.max_init_age_h,
         runs: run_details(&models, &spot),
+        ensembles: ensemble_details(&models, &spot),
+        threshold_wet_mm: forecast.threshold_wet_mm,
+        threshold_gust_ms: forecast.threshold_gust_ms,
         refused: models.refused.clone(),
     };
     let writer = Writer {
         runs: &details.runs,
+        ensembles: &details.ensembles,
     };
     let hours = (0..count)
         .map(|number| {
             let hour = models.inputs.hour(number)?;
-            writer.hour(&hour.at(&spot))
+            let scenarios = models.ensembles.hour(&hour)?;
+            writer.hour(&hour.at(&spot), &scenarios.at(&spot))
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     let known = hours.iter().filter(|hour| hour.temperature.is_ok()).count();
@@ -171,8 +222,22 @@ pub fn freeze(
 }
 
 fn run_details(models: &Models, spot: &Spot) -> Vec<RunDetails> {
-    let of_run = |(run, origin): (&ModelRun, &RunOrigin)| {
-        let stencil = spot.stencil(run.mesh);
+    let runs = models.inputs.runs().iter().map(|run| run.mesh);
+    origin_details(runs, &models.origins, spot)
+}
+
+fn ensemble_details(models: &Models, spot: &Spot) -> Vec<RunDetails> {
+    let runs = models.ensembles.runs().iter().map(|run| run.mesh);
+    origin_details(runs, &models.ensemble_origins, spot)
+}
+
+fn origin_details(
+    meshes: impl Iterator<Item = usize>,
+    origins: &[RunOrigin],
+    spot: &Spot,
+) -> Vec<RunDetails> {
+    let of_run = |(mesh, origin): (usize, &RunOrigin)| {
+        let stencil = spot.stencil(mesh);
         let nodes = stencil.iter().flat_map(|stencil| stencil.nodes());
         let nodes = nodes.filter_map(|(position, weight)| {
             let node = origin.geometry.nodes().get(position)?;
@@ -202,16 +267,20 @@ fn run_details(models: &Models, spot: &Spot) -> Vec<RunDetails> {
             nodes: nodes.collect(),
         }
     };
-    let runs = models.inputs.runs().iter();
-    runs.zip(&models.origins).map(of_run).collect()
+    meshes.zip(origins).map(of_run).collect()
 }
 
 struct Writer<'a> {
     runs: &'a [RunDetails],
+    ensembles: &'a [RunDetails],
 }
 
 impl Writer<'_> {
-    fn hour(&self, hour: &PointHour) -> Result<FrozenHour, Box<dyn Error>> {
+    fn hour(
+        &self,
+        hour: &PointHour,
+        scenarios: &PointScenarios,
+    ) -> Result<FrozenHour, Box<dyn Error>> {
         let details = HourDetails {
             temperature: self.blend(&hour.temperature),
             pressure: self.blend(&hour.pressure),
@@ -237,6 +306,11 @@ impl Writer<'_> {
             snowline: line(&hour.snowline),
             freezing: line(&hour.freezing),
             phase: hour.phase.code(),
+            scenarios: ScenariosDetails {
+                temperature: self.scenarios(&scenarios.temperature),
+                wet: self.scenarios(&scenarios.wet),
+                gust: self.scenarios(&scenarios.gust),
+            },
         };
         Ok(FrozenHour {
             start: hour.start.start(),
@@ -246,6 +320,25 @@ impl Writer<'_> {
             },
             details: serde_json::to_string(&details)?,
         })
+    }
+
+    fn scenarios<T: Copy>(&self, scenarios: &Scenarios<T>) -> ScenarioDetails<T> {
+        let voices = scenarios.voices.iter().map(|voice| match voice {
+            Ok(voice) => EnsembleDetails::Present {
+                run: voice.run,
+                base: voice.base,
+                flags: voice.flags.code(),
+                nodes: used_nodes(self.ensembles, voice.run, voice.nodes),
+            },
+            Err(reason) => EnsembleDetails::Absent {
+                missing: reason.to_string(),
+            },
+        });
+        ScenarioDetails {
+            value: scenarios.value,
+            flags: scenarios.flags.code(),
+            voices: voices.collect(),
+        }
     }
 
     fn blend<const N: usize>(&self, blend: &Blend<N>) -> BlendDetails {
@@ -266,23 +359,25 @@ impl Writer<'_> {
         kind: Option<&'static str>,
     ) -> VoiceDetails {
         match voice {
-            Ok(voice) => {
-                let nodes = self.runs.get(voice.run).map(|run| &run.nodes);
-                let nodes = nodes.into_iter().flatten().enumerate();
-                let used = nodes.filter(|(slot, _)| voice.nodes >> slot & 1 == 1);
-                VoiceDetails::Present {
-                    run: voice.run,
-                    values: voice.values.to_vec(),
-                    flags: voice.flags.code(),
-                    nodes: used.map(|(_, node)| node.index).collect(),
-                    kind,
-                }
-            }
+            Ok(voice) => VoiceDetails::Present {
+                run: voice.run,
+                values: voice.values.to_vec(),
+                flags: voice.flags.code(),
+                nodes: used_nodes(self.runs, voice.run, voice.nodes),
+                kind,
+            },
             Err(reason) => VoiceDetails::Absent {
                 missing: reason.to_string(),
             },
         }
     }
+}
+
+fn used_nodes(runs: &[RunDetails], run: usize, bits: u8) -> Vec<u32> {
+    let nodes = runs.get(run).map(|run| &run.nodes);
+    let nodes = nodes.into_iter().flatten().enumerate();
+    let used = nodes.filter(|(slot, _)| bits >> slot & 1 == 1);
+    used.map(|(_, node)| node.index).collect()
 }
 
 fn reasons<const N: usize>(blend: &Blend<N>) -> String {
@@ -487,6 +582,12 @@ mod tests {
         assert_eq!(voices[1]["nodes"].as_array().unwrap().len(), nodes.len());
         assert_eq!(hour["water"]["values"], serde_json::json!([1.0]));
         assert_eq!(hour["wind"]["values"], Value::Null);
+        // Without the ensembles nothing is said about the chances.
+        for number in ["temperature", "wet", "gust"] {
+            let number = &hour["scenarios"][number];
+            assert_eq!(number["value"], Value::Null);
+            assert_eq!(number["voices"][1]["missing"], "there is no fresh run");
+        }
 
         // After the last lead every hour is kept as a gap with its reasons.
         for hour in &kept.hours[4..] {

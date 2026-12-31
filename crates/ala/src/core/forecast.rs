@@ -14,14 +14,14 @@ use crate::domain::{
 use crate::geo::{Fit, LonLat, Mesh, Stencil};
 
 const FAMILIES: usize = Family::ALL.len();
-const HOUR_S: i64 = 3600;
+pub(super) const HOUR_S: i64 = 3600;
 /// Periods of the sources may begin before the forecast and end after it.
 const MARGIN_H: usize = 3;
 /// Longest period in hours whose water is spread over the hours.
 const MAX_PERIOD_H: usize = 6;
 /// GFS and IFS, ICON has no levels here.
 const PROFILE_FAMILIES: f64 = 2.0;
-const STENCIL_NODES: usize = 4;
+pub(super) const STENCIL_NODES: usize = 4;
 
 /// Air of every run above every node at one moment.
 type AllAir = Vec<Vec<Option<Air>>>;
@@ -388,6 +388,8 @@ pub struct PointHour {
     pub phase: Phase,
 }
 
+type Base<const N: usize> = Result<Voice<N>, Absent>;
+
 /// Values of one family that come from the state of the air.
 struct Local {
     temperature: Result<Voice<1>, Absent>,
@@ -590,16 +592,23 @@ impl HourAir<'_> {
         let served = &self.inputs.water[family];
         let window = served.at(self.number).ok_or(self.no_period(family))?;
         let mut voice = self.window(spot, window)?;
-        let hours = usize::try_from(window.period.duration_s() / HOUR_S).unwrap_or(usize::MAX);
-        if hours == 1 {
-            return Ok(voice);
+        if window.period.duration_s() != HOUR_S {
+            let share = self.share(spot, window.period).ok_or(Absent::NoPeriod)?;
+            voice.values[0] *= share;
+            voice.flags |= Flags::DISAGGREGATED;
         }
+        Ok(voice)
+    }
+
+    /// Part of the water of a longer period that falls in this hour, as the models with
+    /// sums of every hour tell.
+    pub(super) fn share(&self, spot: &Spot, period: Interval) -> Option<f64> {
+        let hours = usize::try_from(period.duration_s() / HOUR_S).ok()?;
         if hours > MAX_PERIOD_H {
-            return Err(Absent::NoPeriod);
+            return None;
         }
-        // The water of a longer period falls as other models tell by the hour.
-        let passed = (self.start.start().unix() - window.period.start().unix()) / HOUR_S;
-        let hour = usize::try_from(passed).map_err(|_| Absent::NoPeriod)?;
+        let passed = (self.start.start().unix() - period.start().unix()) / HOUR_S;
+        let hour = usize::try_from(passed).ok()?;
         let mut hourly = [[None; MAX_PERIOD_H]; FAMILIES];
         for (served, amounts) in self.inputs.water.iter().zip(&mut hourly) {
             for (other, amount) in amounts.iter_mut().enumerate().take(hours) {
@@ -611,11 +620,30 @@ impl HourAir<'_> {
                 *amount = voice.map(|voice| voice.values[0]);
             }
         }
-        let hourly = hourly.each_ref().map(|amounts| &amounts[..hours]);
-        let share = share(hour, hours, &hourly).ok_or(Absent::NoPeriod)?;
-        voice.values[0] *= share;
-        voice.flags |= Flags::DISAGGREGATED;
-        Ok(voice)
+        share(
+            hour,
+            hours,
+            &hourly.each_ref().map(|amounts| &amounts[..hours]),
+        )
+    }
+
+    /// Air of the family out of a run with levels, all ensembles have the grid of such one.
+    pub(super) fn base(&self, spot: &Spot, family: Family) -> (Base<1>, Base<2>) {
+        let mut found = (Err(Absent::NoRun), Err(Absent::NoRun));
+        let runs = self.inputs.families[family as usize].iter();
+        for &run in runs.filter(|&&run| self.inputs.runs[run].has_levels) {
+            let next = self.local_of(spot, run, &self.at_start);
+            prefer(&mut found.0, next.temperature);
+            prefer(&mut found.1, next.wind);
+            if found.0.is_ok() && found.1.is_ok() {
+                break;
+            }
+        }
+        found
+    }
+
+    pub fn start(&self) -> UtcHour {
+        self.start
     }
 
     fn gust(&self, spot: &Spot, family: usize) -> Result<GustVoice, Absent> {
@@ -728,7 +756,7 @@ fn prefer<const N: usize>(found: &mut Result<Voice<N>, Absent>, next: Result<Voi
     }
 }
 
-fn remark(stencil: Stencil) -> Flags {
+pub(super) fn remark(stencil: Stencil) -> Flags {
     if stencil.fit == Fit::Nearest {
         Flags::EXTRAPOLATED
     } else {

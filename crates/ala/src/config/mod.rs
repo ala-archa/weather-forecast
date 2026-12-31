@@ -22,7 +22,7 @@ pub use self::lab::{
     VALLEY_ADDRESS,
 };
 pub use self::project::{
-    Algorithm, Area, Clock, Ensemble, Forecast, Ice, ProjectSettings, ShadowModel, Station, Terrain,
+    Algorithm, Area, Clock, Forecast, Ice, ProjectSettings, ShadowModel, Station, Terrain,
 };
 pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
 pub use self::valley::{ValleyLink, ValleyNetwork, ValleySettings};

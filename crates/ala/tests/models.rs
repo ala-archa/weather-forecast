@@ -2,18 +2,18 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::PathBuf;
 
-use ala::core::{Absent, GustKind, PointHour};
+use ala::core::{Absent, GustKind, PointHour, PointScenarios, Thresholds};
 use ala::domain::{
-    Access, Family, FieldKey, FieldRecord, Flags, Geometry, HeightCorrection, Interval, Level,
-    Mode, Origin, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour, UtcInstant,
-    UtcSecond,
+    Access, Ensemble, Family, FieldKey, FieldRecord, Flags, Geometry, HeightCorrection, Interval,
+    Level, Mode, Origin, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour,
+    UtcInstant, UtcSecond,
 };
 use ala::geo::LonLat;
-use ala::ingest::{Excerpt, Models, read_models};
+use ala::ingest::{Choice, Excerpt, Models, read_models};
 use ala::store::{Catalog, SnapshotStore};
 
 const HUT: LonLat = LonLat {
@@ -41,6 +41,8 @@ struct Stand {
     geometry: Geometry,
     /// Fields that wait for a common transaction, every one of them would be slow.
     pending: RefCell<Vec<(Geometry, FieldRecord)>>,
+    /// Error that the next fields have.
+    packing: Cell<f64>,
 }
 
 impl Drop for Stand {
@@ -72,6 +74,7 @@ impl Stand {
             dir,
             geometry,
             pending: RefCell::default(),
+            packing: Cell::new(0.0),
         }
     }
 
@@ -89,7 +92,7 @@ impl Stand {
         ready: &str,
         change: impl Fn(&mut FieldRecord),
     ) {
-        let contents = Excerpt::new(0.0, vec![Some(value as f32)]).unwrap();
+        let contents = Excerpt::new(self.packing.get(), vec![Some(value as f32)]).unwrap();
         let contents = contents.encode().unwrap();
         let time = at(ready);
         let mut record = FieldRecord {
@@ -159,8 +162,17 @@ impl Stand {
         let mut catalog = Catalog::open(&self.dir, Mode::Shadow).unwrap();
         self.admit(&mut catalog);
         catalog.close(cutoff(number)).unwrap();
-        let (store, families) = (self.store(), &Family::ALL);
-        read_models(&catalog, &store, families, 24, (cutoff(number), 6), &[HUT]).unwrap()
+        let choice = Choice {
+            families: &Family::ALL,
+            ensembles: &Ensemble::ALL,
+            thresholds: Thresholds {
+                wet: 0.1,
+                gust: 15.0,
+            },
+            max_age_h: 24,
+        };
+        let store = self.store();
+        read_models(&catalog, &store, &choice, (cutoff(number), 6), &[HUT]).unwrap()
     }
 
     fn point(&self, number: i64) -> PointHour {
@@ -468,4 +480,141 @@ fn levels_of_the_catalog_make_a_column() {
     assert_eq!(hour.temperature.voices[2].unwrap().flags, Flags::NONE);
     close(hour.freezing.crossing.height(), 3372.0 + 2000.0 / 7.0);
     assert!(hour.air.values.is_some());
+}
+
+fn scenarios(models: &Models, number: u32) -> PointScenarios {
+    let spot = models.inputs.spot(HUT, GROUND);
+    let air = models.inputs.hour(number).unwrap();
+    models.ensembles.hour(&air).unwrap().at(&spot)
+}
+
+impl Stand {
+    /// A field of a member, all are ready at 05:00.
+    fn member(&self, source: &str, (run, member): (i64, u16), timing: Timing, field: Field) {
+        let with_number = |record: &mut FieldRecord| record.key.member = Some(member);
+        self.put_with(source, run, timing, field, "05:00:00", with_number);
+    }
+
+    /// Hours 6 and 9 of a member of IFS: the temperature at them and 3 mm between them.
+    fn ifs_member(&self, source: &str, run: i64, member: Option<u16>, celsius: f64) {
+        let put = |timing, field| match member {
+            Some(member) => self.member(source, (run, member), timing, field),
+            None => self.put(source, run, timing, field, "05:00:00"),
+        };
+        let speed = SourceUnit::MetrePerSecond;
+        for (end, metres) in [(6, 0.001), (9, 0.004)] {
+            let now = Timing::Instant(hour(end));
+            put(now, ("2t", AT_2_M, SourceUnit::Kelvin, celsius + 273.15));
+            put(now, ("10u", AT_10_M, speed, 3.0));
+            put(now, ("10v", AT_10_M, speed, 4.0));
+            let sum = Interval::new(hour(run), hour(end)).unwrap();
+            let sum = Timing::Over(sum, Statistic::Sum);
+            let water = ("tp", Level::Surface, SourceUnit::MetreOfWater, metres);
+            put(sum, water);
+            let last = Interval::new(hour(end - 1), hour(end)).unwrap();
+            let gust = (
+                "10fg",
+                AT_10_M,
+                speed,
+                if member > Some(40) { 16.0 } else { 14.0 },
+            );
+            put(Timing::Over(last, Statistic::Max), gust);
+        }
+    }
+}
+
+#[test]
+fn control_of_ifs_comes_from_the_deterministic_run_only_when_there_is_no_own_one() {
+    let new = |name| {
+        let stand = Stand::new(name);
+        stand.ifs_member("ifs025", 0, None, -5.0);
+        for member in 1..=50 {
+            stand.ifs_member("ifs_ens025", 0, Some(member), f64::from(member) - 10.0);
+        }
+        stand
+    };
+    let models = new("control").read(6);
+    let found = scenarios(&models, 0);
+    // The members are -9 to 40, the control -5 is among them. Their median is 15, the base
+    // is -5, so all of them move by -20.
+    let [low, middle, high] = found.temperature.value.unwrap();
+    close(Some(low), -5.0 - 20.0);
+    close(Some(middle), -5.0);
+    close(Some(high), 35.0 - 20.0);
+    assert_eq!(
+        found.temperature.flags,
+        Flags::DEGRADED | Flags::MISSING_INPUT
+    );
+    assert_eq!(found.temperature.voices[1].unwrap().base, Some(0));
+    assert_eq!(found.wet.value, Some(1.0));
+    // The maxima belong to the hours before 6 and 9 only.
+    assert_eq!(found.gust.value, None);
+    assert_eq!(scenarios(&models, 1).gust.value, None);
+    let gust = scenarios(&models, 2).gust;
+    close(gust.value, 10.0 / 51.0);
+    assert_eq!(gust.voices[0], Err(Absent::NoRun));
+
+    // One field of an own control is enough to refuse the other one.
+    let stand = new("own-control");
+    let now = Timing::Instant(hour(6));
+    let field = ("2t", AT_2_M, SourceUnit::Kelvin, 273.15);
+    stand.member("ifs_ens025", (0, 0), now, field);
+    let found = scenarios(&stand.read(6), 1);
+    assert_eq!((found.temperature.value, found.wet.value), (None, None));
+}
+
+#[test]
+fn earlier_run_of_an_ensemble_is_read_only_for_what_is_missing() {
+    let stand = Stand::new("complete");
+    // The base has the hours of both runs.
+    stand.ifs_member("ifs025", 0, None, 0.0);
+    stand.ifs_member("ifs025", -12, None, 0.0);
+    for run in [0, -12] {
+        for member in 1..=50 {
+            stand.ifs_member("ifs_ens025", run, Some(member), 0.0);
+        }
+    }
+    let timing = Timing::Instant(hour(9));
+    let field = ("2t", AT_2_M, SourceUnit::Kelvin, 900.0);
+    let reject = |record: &mut FieldRecord| {
+        record.key.member = Some(17);
+        record.rejection = Some("impossible".to_owned());
+    };
+    stand.put_with("ifs_ens025", 0, timing, field, "05:30:00", reject);
+    let models = stand.read(6);
+    let found = scenarios(&models, 1);
+    // The other values of the later run are complete.
+    let runs = [&found.temperature.voices[1], &found.wet.voices[1]];
+    assert_eq!(runs.map(|voice| voice.unwrap().run), [1, 0]);
+    let start = |run: usize| models.ensemble_origins[run].start;
+    assert_eq!([start(0), start(1)], [hour(0), hour(-12)]);
+    // The hour 6 needs only its own moment, the hour 7 both of its neighbours.
+    let runs = [0, 1].map(|number| scenarios(&models, number).temperature.voices[1]);
+    assert_eq!(runs.map(|voice| voice.unwrap().run), [0, 1]);
+}
+
+#[test]
+fn sums_of_gefs_may_decrease_by_their_double_rounding() {
+    let lowest = |later: f64| {
+        let stand = Stand::new(&format!("gefs-{later}"));
+        for member in 0..=30 {
+            for (end, amount) in [(9, 0.09), (12, later)] {
+                let over = Interval::new(hour(6), hour(end)).unwrap();
+                let over = Timing::Over(over, Statistic::Sum);
+                let water = SourceUnit::KilogramPerSquareMetre;
+                let field = ("APCP", Level::Surface, water, amount);
+                let step = if end == 9 { 0.005 } else { 0.05 };
+                stand.packing.set(step);
+                stand.member("gefs025", (0, member), over, field);
+            }
+        }
+        scenarios(&stand.read(6), 3).wet
+    };
+    // The largest decrease that was found is dry weather.
+    let dry = lowest(0.0);
+    assert_eq!(dry.value, Some(0.0));
+    // A larger one is damaged data and says nothing.
+    let damaged = lowest(-0.03);
+    assert_eq!(damaged.value, None);
+    assert!(damaged.voices[0].is_err());
 }

@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::Problem;
 use super::check::Check;
-use crate::domain::Family;
+use crate::domain::{Ensemble, Family};
 use crate::geo::{Cell, EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
 
 const PUBLISH_HOURS: u32 = 72;
@@ -157,14 +157,6 @@ impl Algorithm {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-pub enum Ensemble {
-    #[serde(rename = "ifs_ens025")]
-    IfsEns025,
-    #[serde(rename = "gefs025")]
-    Gefs025,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 pub enum ShadowModel {
     #[serde(rename = "aifs025")]
     Aifs025,
@@ -273,7 +265,8 @@ fn check_forecast(check: &mut Check<'_>, forecast: &Forecast) {
     check.range(
         "forecast.ensemble_min_fraction",
         forecast.ensemble_min_fraction,
-        0.5..=1.0,
+        // Without a single member the shares would mean something else.
+        1.0..=1.0,
     );
     not_implemented(
         check,
