@@ -13,7 +13,7 @@ mod wind;
 mod window;
 
 pub use self::column::{
-    Column, ColumnError, Estimate, Level, Surface, Vapour, geopotential_height,
+    Column, ColumnError, Estimate, Level, Local, Missing, Surface, Vapour, geopotential_height,
 };
 pub use self::humidity::{Humidity, relative_humidity, saturation, wet_bulb};
 pub use self::interval::{NoPart, Part, Total, amount_over, gust_of_hour, round_together, spread};

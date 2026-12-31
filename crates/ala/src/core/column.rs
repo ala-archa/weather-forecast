@@ -31,6 +31,22 @@ pub enum ColumnError {
     Disordered,
 }
 
+/// Why a column gives no value at some height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum Missing {
+    /// Also when everything given was unusable.
+    #[error("the model does not give it")]
+    NotGiven,
+    #[error("the nearest known value is too far")]
+    TooFar,
+    #[error("the temperature needed to carry it is not known")]
+    NoTemperature,
+    #[error("the pressure needed to carry it is not known")]
+    NoPressure,
+    #[error("the result is not a physical value")]
+    NotPhysical,
+}
+
 /// What a model gives near its own ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Surface {
@@ -65,6 +81,20 @@ pub struct Vapour {
     pub hpa: f64,
     /// Carried vapour did not fit into the colder air and was cut.
     pub saturated: bool,
+}
+
+/// Air of one node brought to the real ground of a place. Every value stands
+/// or is missing by itself, so without humidity there is still a temperature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Local {
+    /// At 2 m.
+    pub temperature: Result<Estimate<f64>, Missing>,
+    /// At 2 m.
+    pub vapour: Result<Estimate<Vapour>, Missing>,
+    /// At the ground.
+    pub pressure: Result<Estimate<Pressure>, Missing>,
+    /// At 10 m.
+    pub wind: Result<Estimate<WindVector>, Missing>,
 }
 
 /// Air above one node of a model at one moment.
@@ -159,6 +189,17 @@ impl Column {
         }
     }
 
+    /// Everything above the ground of a place, `ground` is its own height
+    /// and not that of the model.
+    pub fn local(&self, ground: f64, borrowed_gradient: Option<f64>) -> Local {
+        Local {
+            temperature: self.temperature(ground + TEMPERATURE_M, borrowed_gradient),
+            vapour: self.vapour(ground + TEMPERATURE_M, borrowed_gradient),
+            pressure: self.pressure(ground, borrowed_gradient),
+            wind: self.wind(ground + WIND_M),
+        }
+    }
+
     /// Change of the temperature near a height in °C per km, within the limits
     /// that are allowed for carrying it. `None` without two suitable points.
     pub fn gradient(&self, height: f64) -> Option<f64> {
@@ -184,9 +225,9 @@ impl Column {
         &self,
         height: f64,
         borrowed_gradient: Option<f64>,
-    ) -> Option<Estimate<f64>> {
+    ) -> Result<Estimate<f64>, Missing> {
         if let Some(value) = interpolated(&self.temperature, height) {
-            return Some(Estimate {
+            return Ok(Estimate {
                 value,
                 flags: Flags::NONE,
             });
@@ -198,41 +239,50 @@ impl Column {
             (None, Some(other)) => (other, Flags::EXTRAPOLATED | Flags::BORROWED),
             (None, None) => (DEFAULT_GRADIENT, Flags::EXTRAPOLATED),
         };
-        Some(Estimate {
+        Ok(Estimate {
             value: known + gradient * (height - known_at) / 1000.0,
             flags,
         })
     }
 
+    /// Pressure of the air at a height of ground.
     pub fn pressure(
         &self,
         height: f64,
         borrowed_gradient: Option<f64>,
-    ) -> Option<Estimate<Pressure>> {
+    ) -> Result<Estimate<Pressure>, Missing> {
         if let Some(logarithm) = interpolated(&self.pressure, height) {
-            return Some(Estimate {
+            return Ok(Estimate {
                 value: hpa(logarithm.exp())?,
                 flags: Flags::NONE,
             });
         }
-        let &(ground, logarithm) = self.pressure.first()?;
+        let &(ground, logarithm) = self.pressure.first().ok_or(Missing::NotGiven)?;
         let rise = height - ground;
-        if rise.abs() > MAX_REACH_M {
-            return None;
+        if !is_within_reach(rise) {
+            return Err(Missing::TooFar);
         }
-        let here = self.temperature(ground, borrowed_gradient)?;
-        let there = self.temperature(height, borrowed_gradient)?;
+        // Both ends at 2 m, so that the reach of the temperature is the same.
+        let air = |ground| {
+            let air = self.temperature(ground + TEMPERATURE_M, borrowed_gradient);
+            air.map_err(|_| Missing::NoTemperature)
+        };
+        let (here, there) = (air(ground)?, air(height)?);
         let mean = f64::midpoint(here.value, there.value) + ZERO_CELSIUS_K;
-        Some(Estimate {
+        Ok(Estimate {
             value: hpa((logarithm - GRAVITY * rise / (DRY_AIR * mean)).exp())?,
-            flags: there.flags | Flags::EXTRAPOLATED,
+            flags: here.flags | there.flags | Flags::EXTRAPOLATED,
         })
     }
 
-    pub fn vapour(&self, height: f64, borrowed_gradient: Option<f64>) -> Option<Estimate<Vapour>> {
+    pub fn vapour(
+        &self,
+        height: f64,
+        borrowed_gradient: Option<f64>,
+    ) -> Result<Estimate<Vapour>, Missing> {
         if let Some((below, above, share)) = around(&self.vapour, height) {
             let hpa = between(below.0, above.0, share);
-            return Some(Estimate {
+            return Ok(Estimate {
                 value: Vapour {
                     hpa,
                     saturated: false,
@@ -242,12 +292,19 @@ impl Column {
         }
         // The share of vapour in the air stays the same, its pressure does not.
         let (_, (known, known_pressure)) = nearest(&self.vapour, height)?;
-        let share = Humidity::specific(known, known_pressure?);
-        let temperature = self.temperature(height, borrowed_gradient)?;
-        let pressure = self.pressure(height, borrowed_gradient)?;
-        let carried = share.vapour(None, Some(pressure.value))?;
+        let share = Humidity::specific(known, known_pressure.ok_or(Missing::NoPressure)?);
+        let temperature = self
+            .temperature(height, borrowed_gradient)
+            .map_err(|_| Missing::NoTemperature)?;
+        // Air at 2 m has the pressure of the ground, as in the source.
+        let pressure = self
+            .pressure(height - TEMPERATURE_M, borrowed_gradient)
+            .map_err(|_| Missing::NoPressure)?;
+        let carried = share
+            .vapour(None, Some(pressure.value))
+            .ok_or(Missing::NotPhysical)?;
         let limit = saturation(temperature.value);
-        Some(Estimate {
+        Ok(Estimate {
             value: Vapour {
                 hpa: carried.min(limit),
                 saturated: carried >= limit,
@@ -258,18 +315,21 @@ impl Column {
 
     /// Wind at a height above sea level. A rough estimate on a slope.
     /// Where there is nothing to interpolate, the wind near the ground stays as it is.
-    pub fn wind(&self, height: f64) -> Option<Estimate<WindVector>> {
+    pub fn wind(&self, height: f64) -> Result<Estimate<WindVector>, Missing> {
         if let Some((below, above, share)) = around(&self.wind, height) {
             let u = between(below.u(), above.u(), share);
             let v = between(below.v(), above.v(), share);
-            return Some(Estimate {
-                value: WindVector::new(u, v).ok()?,
+            return Ok(Estimate {
+                value: WindVector::new(u, v).map_err(|_| Missing::NotPhysical)?,
                 flags: Flags::NONE,
             });
         }
-        let near = (height - (self.ground + WIND_M)).abs() <= MAX_REACH_M;
-        Some(Estimate {
-            value: self.surface_wind.filter(|_| near)?,
+        let value = self.surface_wind.ok_or(Missing::NotGiven)?;
+        if !is_within_reach(height - (self.ground + WIND_M)) {
+            return Err(Missing::TooFar);
+        }
+        Ok(Estimate {
+            value,
             flags: Flags::EXTRAPOLATED,
         })
     }
@@ -290,8 +350,12 @@ pub fn geopotential_height(geopotential: f64) -> f64 {
     geopotential / GRAVITY
 }
 
-fn hpa(value: f64) -> Option<Pressure> {
-    Pressure::new(value, PressureUnit::HPa).ok()
+fn hpa(value: f64) -> Result<Pressure, Missing> {
+    Pressure::new(value, PressureUnit::HPa).map_err(|_| Missing::NotPhysical)
+}
+
+fn is_within_reach(distance: f64) -> bool {
+    distance.abs() <= MAX_REACH_M
 }
 
 /// Neighbours of a height and how close it is to the upper one, from 0 to 1.
@@ -315,10 +379,16 @@ fn interpolated(points: &[(f64, f64)], height: f64) -> Option<f64> {
 }
 
 /// The closest point that is not too far, the lower one among equals.
-fn nearest<T: Copy>(points: &[(f64, T)], height: f64) -> Option<(f64, T)> {
+fn nearest<T: Copy>(points: &[(f64, T)], height: f64) -> Result<(f64, T), Missing> {
     let distance = |point: &(f64, T)| (point.0 - height).abs();
-    let points = points.iter().copied();
-    points
+    let closest = points
+        .iter()
+        .copied()
         .min_by(|one, other| distance(one).total_cmp(&distance(other)))
-        .filter(|point| distance(point) <= MAX_REACH_M)
+        .ok_or(Missing::NotGiven)?;
+    if is_within_reach(closest.0 - height) {
+        Ok(closest)
+    } else {
+        Err(Missing::TooFar)
+    }
 }

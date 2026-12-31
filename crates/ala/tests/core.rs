@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ala::core::{
-    Column, ColumnError, Crossing, Gust, GustKind, Humidity, Level, Surface, chill, phase,
+    Column, ColumnError, Crossing, Gust, GustKind, Humidity, Level, Missing, Surface, chill, phase,
     published_gust, relative_humidity, saturation, wet_bulb,
 };
 use ala::domain::{
@@ -144,8 +144,8 @@ fn value_is_not_carried_farther_than_the_limit() {
     temperature_is(&lonely, 4202.0, -12.8, CARRIED);
     temperature_is(&lonely, 1802.0, 2.8, CARRIED);
     for height in [4203.0, 1801.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(lonely.temperature(height, None), None, "{height}");
-        assert_eq!(lonely.pressure(height, None), None, "{height}");
+        let found = lonely.temperature(height, None);
+        assert_eq!(found, Err(Missing::TooFar), "{height}");
     }
 }
 
@@ -266,8 +266,8 @@ fn missing_values_do_not_become_numbers() {
     let all = [nan, lost, level(4002.0, -10.0)];
     let holed = Column::new(&surface(0.0), &all).unwrap();
     temperature_is(&holed, 3502.0, -5.0, Flags::NONE);
-    assert_eq!(holed.vapour(3502.0, None), None);
-    assert_eq!(holed.wind(3502.0), None);
+    assert_eq!(holed.vapour(3502.0, None), Err(Missing::NotGiven));
+    assert_eq!(holed.wind(3502.0), Err(Missing::NotGiven));
 
     // Levels cannot be told from the underground ones without the pressure.
     let unknown = Surface {
@@ -276,7 +276,7 @@ fn missing_values_do_not_become_numbers() {
     };
     let unknown = Column::new(&unknown, &all).unwrap();
     temperature_is(&unknown, 3502.0, -3.25, CARRIED);
-    assert_eq!(unknown.pressure(3000.0, None), None);
+    assert_eq!(unknown.pressure(3000.0, None), Err(Missing::NotGiven));
 
     let empty = Surface {
         temperature: None,
@@ -285,8 +285,140 @@ fn missing_values_do_not_become_numbers() {
     let levels_only = Column::new(&empty, &all).unwrap();
     temperature_is(&levels_only, 3502.0, -6.75, CARRIED);
     let empty = Column::new(&empty, &[]).unwrap();
-    assert_eq!(empty.temperature(3002.0, None), None);
-    assert_eq!(empty.pressure(3100.0, None), None);
+    assert_eq!(empty.temperature(3002.0, None), Err(Missing::NotGiven));
+    // The pressure of the ground itself does not need the temperature.
+    assert!(empty.pressure(3000.0, None).is_ok());
+    let carried = empty.pressure(3100.0, None);
+    assert_eq!(carried, Err(Missing::NoTemperature));
+}
+
+/// Temperature and pressure of the standard atmosphere.
+fn standard(height: f64) -> (f64, f64) {
+    let kelvin = 288.15 - 0.0065 * height;
+    let pressure = 1013.25 * (kelvin / 288.15_f64).powf(5.255_88);
+    (kelvin - 273.15, pressure)
+}
+
+/// All the levels of GFS over a model ground, with wind and humidity that grow evenly.
+fn standard_column(ground: f64) -> Column {
+    let share = |height: f64| 0.004 - height * 4e-7;
+    let (temperature, pressure) = standard(ground);
+    let bottom = Surface {
+        height: ground,
+        pressure: Some(hpa(pressure)),
+        temperature: Some(temperature - 0.013),
+        humidity: Some(Humidity::Specific(share(ground))),
+        wind: Some(vector(ground / 1000.0, -2.0)),
+    };
+    let levels = [750, 700, 650, 600, 550, 500, 450, 400].map(|pressure| {
+        let pressure = f64::from(pressure);
+        let height = 288.15 / 0.0065 * (1.0 - (pressure / 1013.25_f64).powf(1.0 / 5.255_88));
+        Level {
+            height,
+            pressure: hpa(pressure),
+            temperature: Some(standard(height).0),
+            humidity: Some(Humidity::Specific(share(height))),
+            wind: Some(vector(height / 1000.0, -2.0)),
+        }
+    });
+    Column::new(&bottom, &levels).unwrap()
+}
+
+#[test]
+fn whole_column_follows_the_standard_atmosphere() {
+    // Grounds of the model below, inside and above the heights of the area.
+    for model in [2600.0, 3300.0, 3687.0, 4400.0] {
+        let column = standard_column(model);
+        for step in 0..=32 {
+            let ground = 3300.0 + 50.0 * f64::from(step);
+            let local = column.local(ground, None);
+            let is_below = ground < model;
+            if model - ground > 1200.0 {
+                assert_eq!(local.temperature, Err(Missing::TooFar));
+                continue;
+            }
+            let flags = if is_below { CARRIED } else { Flags::NONE };
+            let (t, p) = (local.temperature.unwrap(), local.pressure.unwrap());
+            close(t.value, standard(ground + 2.0).0, 1e-6);
+            // A reserve of 1200 m may be worse than a pair of levels.
+            close(p.value.hpa(), standard(ground).1, 0.2);
+            let vapour = local.vapour.unwrap();
+            let share = if is_below { model } else { ground };
+            let share = Humidity::Specific(0.004 - share * 4e-7);
+            let expected = share.vapour(None, Some(p.value)).unwrap();
+            close(vapour.value.hpa, expected, 0.02);
+            assert!(!vapour.value.saturated);
+            let wind = local.wind.unwrap();
+            let expected = if is_below { model } else { ground + 10.0 } / 1000.0;
+            close(wind.value.u(), expected, 0.011);
+            close(wind.value.v(), -2.0, 1e-12);
+            for found in [t.flags, p.flags, vapour.flags, wind.flags] {
+                assert_eq!(found, flags, "{model} {ground}");
+            }
+        }
+    }
+}
+
+#[test]
+fn all_values_reach_equally_far() {
+    let bottom = Surface {
+        humidity: Some(Humidity::DewPoint(-9.0)),
+        wind: Some(vector(3.0, 4.0)),
+        ..surface(-5.0)
+    };
+    let column = Column::new(&bottom, &[]).unwrap();
+    for ground in [1800.0, 4200.0] {
+        let local = column.local(ground, None);
+        assert!(
+            local.temperature.is_ok() && local.vapour.is_ok(),
+            "{ground}"
+        );
+        assert!(local.pressure.is_ok() && local.wind.is_ok(), "{ground}");
+    }
+    for ground in [1799.0, 4201.0] {
+        let local = column.local(ground, None);
+        assert_eq!(local.temperature, Err(Missing::TooFar));
+        assert_eq!(local.vapour, Err(Missing::TooFar));
+        assert_eq!(local.pressure, Err(Missing::TooFar));
+        assert_eq!(local.wind, Err(Missing::TooFar));
+    }
+}
+
+#[test]
+fn every_value_is_missing_by_itself() {
+    let whole = Surface {
+        humidity: Some(Humidity::DewPoint(-9.0)),
+        wind: Some(vector(3.0, 4.0)),
+        ..surface(-5.0)
+    };
+    let of = |bottom| Column::new(&bottom, &[]).unwrap().local(3100.0, None);
+    let no_humidity = of(Surface {
+        humidity: None,
+        ..whole
+    });
+    assert_eq!(no_humidity.vapour, Err(Missing::NotGiven));
+    assert_eq!(no_humidity.temperature, of(whole).temperature);
+    assert_eq!(no_humidity.pressure, of(whole).pressure);
+    let no_pressure = of(Surface {
+        pressure: None,
+        ..whole
+    });
+    assert_eq!(no_pressure.pressure, Err(Missing::NotGiven));
+    assert_eq!(no_pressure.vapour, Err(Missing::NoPressure));
+    assert_eq!(no_pressure.temperature, of(whole).temperature);
+    let no_temperature = of(Surface {
+        temperature: None,
+        ..whole
+    });
+    assert_eq!(no_temperature.temperature, Err(Missing::NotGiven));
+    assert_eq!(no_temperature.vapour, Err(Missing::NoTemperature));
+    assert_eq!(no_temperature.pressure, Err(Missing::NoTemperature));
+    assert_eq!(no_temperature.wind, of(whole).wind);
+    let no_wind = of(Surface {
+        wind: None,
+        ..whole
+    });
+    assert_eq!(no_wind.wind, Err(Missing::NotGiven));
 }
 
 #[test]
@@ -328,15 +460,15 @@ fn wind_components_are_interpolated_from_ten_metres_above_the_ground() {
     let levels = [windy(3005.0, 90.0, 90.0), windy(3410.0, 8.0, -6.0)];
     let column = Column::new(&bottom, &levels).unwrap();
     let wind = |height| column.wind(height).map(|found| (found.value, found.flags));
-    assert_eq!(wind(3010.0), Some((vector(-4.0, 2.0), Flags::NONE)));
-    assert_eq!(wind(3110.0), Some((vector(-1.0, 0.0), Flags::NONE)));
-    assert_eq!(wind(3410.0), Some((vector(8.0, -6.0), Flags::NONE)));
+    assert_eq!(wind(3010.0), Ok((vector(-4.0, 2.0), Flags::NONE)));
+    assert_eq!(wind(3110.0), Ok((vector(-1.0, 0.0), Flags::NONE)));
+    assert_eq!(wind(3410.0), Ok((vector(8.0, -6.0), Flags::NONE)));
     // Nothing to interpolate: the wind of the model ground, not of the level.
     for height in [3009.0, 1810.0, 3411.0, 4210.0] {
-        assert_eq!(wind(height), Some((vector(-4.0, 2.0), CARRIED)), "{height}");
+        assert_eq!(wind(height), Ok((vector(-4.0, 2.0), CARRIED)), "{height}");
     }
     for height in [1809.0, 4211.0, f64::NAN] {
-        assert_eq!(wind(height), None, "{height}");
+        assert_eq!(wind(height), Err(Missing::TooFar), "{height}");
     }
 }
 
@@ -447,7 +579,7 @@ fn carried_vapour_keeps_its_share_and_does_not_exceed_saturation() {
             ..surface(5.0)
         };
         let column = Column::new(&bottom, &[]).unwrap();
-        let pressure = column.pressure(height, None).unwrap().value;
+        let pressure = column.pressure(height - 2.0, None).unwrap().value;
         let found = column.vapour(height, None).unwrap();
         assert_eq!(found.flags, CARRIED);
         (found.value, pressure)
