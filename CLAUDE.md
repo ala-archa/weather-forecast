@@ -72,6 +72,8 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gf
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc|wis2 [<from> <to>]
 # Загрузить снимки снега Sentinel-2, снятые с указанного момента. Сервер должен быть остановлен, около 0,1 МБ на снимок
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml sentinel2 2026-12-20T00:00:00Z
+# Рассчитать выпуск на всю сетку по загруженным полям в новый каталог, сервер должен быть остановлен. Ничего не публикует
+cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data 2026-12-31T06:00:00Z <новый каталог>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
