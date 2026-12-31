@@ -91,7 +91,7 @@ impl Ledger {
         if !self.mode.accepts(record.origin) {
             return Err(LedgerError::WrongOrigin(self.mode, record.origin));
         }
-        let ready_at = self.next_ready_at(arrival)?;
+        let ready_at = next_ready_at(arrival, self.last_ready, self.closed)?;
         let revisions = self
             .records
             .entry((record.source.clone(), record.key.clone()))
@@ -129,18 +129,6 @@ impl Ledger {
         });
         self.last_ready = Some(ready_at);
         Ok(Admission::New(number))
-    }
-
-    /// Never decreases, is not before the arrival and always later than the closed cutoff.
-    fn next_ready_at(&self, arrival: Arrival) -> Result<UtcInstant, TimeError> {
-        let after_cutoff = self
-            .closed
-            .map(|hour| UtcInstant::from(hour.start()).checked_add(Duration::from_nanos(1)))
-            .transpose()?;
-        Ok([Some(arrival.received_at), self.last_ready, after_cutoff]
-            .into_iter()
-            .flatten()
-            .fold(arrival.stored_at, Ord::max))
     }
 
     /// Closes the current hour, if that has not been done yet.
@@ -224,4 +212,19 @@ impl Ledger {
             excluded,
         })
     }
+}
+
+/// Never decreases, is not before the arrival and always later than the closed cutoff.
+pub(super) fn next_ready_at(
+    arrival: Arrival,
+    last_ready: Option<UtcInstant>,
+    closed: Option<UtcHour>,
+) -> Result<UtcInstant, TimeError> {
+    let after_cutoff = closed
+        .map(|hour| UtcInstant::from(hour.start()).checked_add(Duration::from_nanos(1)))
+        .transpose()?;
+    Ok([Some(arrival.received_at), last_ready, after_cutoff]
+        .into_iter()
+        .flatten()
+        .fold(arrival.stored_at, Ord::max))
 }

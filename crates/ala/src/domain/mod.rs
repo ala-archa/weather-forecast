@@ -16,6 +16,8 @@
 
 mod codes;
 mod digest;
+mod field;
+mod geometry;
 mod message;
 mod pressure;
 mod reading;
@@ -29,6 +31,8 @@ mod wind;
 
 pub use self::codes::{CodeError, Flags, Phase, SnowState};
 pub use self::digest::{DigestError, Sha256Digest};
+pub use self::field::{Access, FieldKey, FieldRecord, FieldSeries};
+pub use self::geometry::{Geometry, GeometryError, HeightCorrection, SurfaceNode};
 pub use self::message::{GridNode, Level, Message, SourceUnit, SourceUnitError, Statistic, Timing};
 pub use self::pressure::{Pressure, PressureError, PressureUnit};
 pub use self::reading::{Gap, Quality, QualityError, Reading};

@@ -1,0 +1,84 @@
+use serde::{Deserialize, Serialize};
+
+use super::{Level, Sha256Digest, SourceId, SourceUnit, Timing, UtcInstant, UtcSecond};
+
+/// Kind of the product. The same model gives other values through another way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Fields of the model as its centre publishes them.
+    NativeGrib,
+    /// One run through an API that may have converted the values.
+    SingleRunApi,
+    /// Archive of values with a fixed age, for the evaluation only.
+    PreviousRunsApi,
+}
+
+/// Which field of a model this is, without the revision.
+///
+/// Together with the revision it is the only key of the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldKey {
+    /// Name from the list of sources, it stands for the provider and the product.
+    pub source: SourceId,
+    pub access: Access,
+    /// Version of the grid as the source names it, a UUID for ICON.
+    pub grid: String,
+    /// Nodes of the field, see `Geometry::place`.
+    pub place: Sha256Digest,
+    /// Start of the model run that was asked for.
+    pub run: UtcSecond,
+    /// Member of an ensemble, zero is the control one.
+    pub member: Option<u16>,
+    pub variable: String,
+    pub level: Level,
+    pub timing: Timing,
+}
+
+/// Description of a received field, its bytes are stored separately.
+///
+/// There is deliberately no time of readiness: only the catalog may assign it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRecord {
+    pub key: FieldKey,
+    /// Nodes with their heights, see `Geometry::id`.
+    pub geometry: Sha256Digest,
+    pub unit: SourceUnit,
+    /// Absent when the source does not tell it.
+    pub model_version: Option<String>,
+    /// Version of the code that has made the stored bytes from the received ones.
+    pub parser: String,
+    pub uri: String,
+    /// According to the provider, says nothing about the arrival.
+    pub published_at: Option<UtcInstant>,
+    /// When this field was first noticed at the provider.
+    pub first_seen: UtcInstant,
+    pub received_at: UtcInstant,
+    pub decoded_at: UtcInstant,
+    pub sha256: Sha256Digest,
+    pub bytes: u64,
+    /// Why the field must not be used. A failed download is not a reason, nothing was
+    /// received then.
+    pub rejection: Option<String>,
+}
+
+/// What stays the same from run to run. Errors of different series must not be mixed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSeries {
+    pub source: SourceId,
+    pub access: Access,
+    pub grid: String,
+    /// With the heights: a new model surface starts a new series.
+    pub geometry: Sha256Digest,
+}
+
+impl FieldRecord {
+    pub fn series(&self) -> FieldSeries {
+        FieldSeries {
+            source: self.key.source.clone(),
+            access: self.key.access,
+            grid: self.key.grid.clone(),
+            geometry: self.geometry,
+        }
+    }
+}
