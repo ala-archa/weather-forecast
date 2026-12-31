@@ -56,13 +56,18 @@ const USAGE_ERROR: u8 = 2;
 const OUTBOX: &str = "outbox";
 /// The last release and those that the hut may still be receiving.
 const OUTBOX_KEEP: u32 = 3;
+/// What the program was built from, `tools/package.sh` tells it.
+const SOURCES: &str = match option_env!("ALA_SOURCES") {
+    Some(sources) => sources,
+    None => "unknown",
+};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [flag] if flag == "--version" => {
             println!(
-                "{} {} (package schema {})",
+                "{} {} (package schema {}, sources {SOURCES})",
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
                 ala::PACKAGE_SCHEMA
@@ -375,6 +380,10 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
         return Err("operational mode needs the acceptance of the product, use shadow".into());
     }
     let node = Node::start("valley", config)?;
+    log(
+        "valley",
+        format_args!("version {}, sources {SOURCES}", env!("CARGO_PKG_VERSION")),
+    );
     let store = SnapshotStore::open(&config.node.root, config.node.mode)?;
     store.put_object(&config.project_bytes)?;
     let mut ledger = Ledger::new(config.node.mode);

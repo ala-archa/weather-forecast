@@ -12,7 +12,9 @@ fn run(args: &[&str]) -> std::io::Result<Output> {
 fn version_reports_package_schema() {
     let out = run(&["--version"]).unwrap();
     assert!(out.status.success());
-    let expected = format!("valley {} (package schema 1)\n", env!("CARGO_PKG_VERSION"));
+    let sources = option_env!("ALA_SOURCES").unwrap_or("unknown");
+    let version = env!("CARGO_PKG_VERSION");
+    let expected = format!("valley {version} (package schema 1, sources {sources})\n");
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
 }
 

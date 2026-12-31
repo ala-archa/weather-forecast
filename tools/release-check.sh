@@ -25,7 +25,7 @@ fi
 qemu-aarch64 "$program" --version
 qemu-aarch64 "$program" check-config "$out"/arm/*/config/project.yaml "$out"/arm/*/config/edge.yaml
 sh tools/package.sh valley x86_64-unknown-linux-gnu check "$out/valley"
-"$out"/valley/*/bin/valley --version
+"$out"/valley/*/bin/valley --version | grep "sources check)"
 "$out"/valley/*/bin/valley check-config \
     "$out"/valley/*/config/project.yaml "$out"/valley/*/config/valley.yaml
 mkdir "$out/two"

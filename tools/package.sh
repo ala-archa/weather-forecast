@@ -1,11 +1,12 @@
 #!/bin/sh
 # Builds the archive of one node, the same bytes for the same sources and compiler.
 #   sh tools/package.sh edge|valley <target triple> <version of the sources> <new directory>
-# The third argument ends up in the file BUILD, usually the output of `git describe --always`.
+# The third argument ends up in the file BUILD and in the program of the valley, usually it is
+# the output of `git describe --always`.
 # Neither secrets nor data of the weather get into the archive, see the list of files below.
 set -eu
 umask 022
-[ "$#" = 4 ] || { sed -n '2,5s/^# //p' "$0" >&2; exit 2; }
+[ "$#" = 4 ] || { sed -n '2,6s/^# //p' "$0" >&2; exit 2; }
 role=$1 target=$2 sources=$3 out=$4
 case $role in edge) units='clock edge map';; valley) units='clock valley';; *) echo "unknown node $role" >&2; exit 2;; esac
 # GDAL belongs to the machine of the valley, it is not carried to another processor.
@@ -23,6 +24,8 @@ if [ "$target" = aarch64-unknown-linux-gnu ]; then
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
     export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 fi
+# The server tells it in its log: it runs from a container, where no path names the build.
+export ALA_SOURCES="$sources"
 cargo build --release --offline --locked --target "$target" -p "$role"
 
 mkdir "$out"
