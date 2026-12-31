@@ -12,7 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ala::config::EDGE_HOST;
-use ala::store::{Event, EventLog};
+use ala::domain::Mode;
+use ala::store::{Catalog, Event, EventLog};
 
 const LAB: &str = env!("CARGO_BIN_EXE_lab");
 const SPEC: &str = concat!(
@@ -2050,4 +2051,164 @@ fn only_whole_releases_with_new_numbers_and_fresh_inputs_are_issued() {
     );
     assert_eq!(stand.status(), ("fresh".to_owned(), Some(4), 1, 72));
     assert_eq!(numbers(&stand), [4, 0, 4]);
+}
+
+/// T11: the candidates of the temperature change nothing that is published, whether they
+/// are calculated, stop before their result or fail.
+#[test]
+fn published_release_does_not_depend_on_the_candidates() {
+    let original = Stand::with_models("candidates");
+    let run = "2025-12-31T18:00:00Z";
+    add_aifs(&original, run);
+    original.up();
+    original.wait_for(FIRST_RUN);
+    original.wait_for(&format!("aifs025 of {run}: "));
+    original.wait_for("forecast of the hut for 2026-01-01T00:00:00Z");
+    original.down();
+    // What only the candidates read. Reading of a pipe without a writer never ends.
+    let catalog = Catalog::open(&original.state("valley"), Mode::Synthetic).unwrap();
+    let objects = |source: &str| -> HashSet<_> {
+        let fields = catalog.loaded(&source.parse().unwrap(), run.parse().unwrap());
+        let fields = fields.unwrap().into_iter();
+        fields.map(|one| one.record.sha256.to_string()).collect()
+    };
+    let own = &objects("aifs025") - &objects("ifs025");
+    assert!(!own.is_empty());
+
+    // Every copy goes on from the same inputs, they are in the catalog already.
+    let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
+    let shadow = example.replace("mode: \"off\"", "mode: shadow");
+    let copy = |name: &str, settings: &str| {
+        let dir = original.dir.with_file_name(format!("candidates-{name}"));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        let (from, to) = (original.dir.display(), dir.display());
+        assert!(sh(&format!("cp -a '{from}' '{to}'")).status.success());
+        fs::remove_dir_all(dir.join("state/models")).unwrap();
+        fs::write(dir.join("config/temp-eval.yaml"), settings).unwrap();
+        Stand { dir }
+    };
+    let off = copy("off", &example);
+    let calculated = copy("shadow", &shadow);
+    let stopped = copy("stopped", &shadow);
+    for name in &own {
+        let object = stopped.state("valley/objects").join(name);
+        fs::remove_file(&object).unwrap();
+        let output = sh(&format!("mkfifo '{}'", object.display()));
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    let failed = copy("failed", &shadow);
+    for name in ["forecasts.db-wal", "forecasts.db-shm"] {
+        let _ = fs::remove_file(failed.state("valley/forecasts").join(name));
+    }
+    fs::write(failed.state("valley/forecasts/forecasts.db"), "damaged").unwrap();
+
+    let stands = [&off, &calculated, &stopped, &failed];
+    for stand in stands {
+        stand.up();
+        stand.advance(1);
+    }
+    for stand in stands {
+        wait_for_active(stand, 1);
+    }
+    calculated.wait_for("valley: candidates of the temperature for 2026-01-01T01:00:00Z");
+    failed.wait_for("no candidates of the temperature for 2026-01-01T01:00:00Z");
+    for stand in [&off, &stopped] {
+        let log = stand.log("valley");
+        assert!(!log.contains("candidates of the temperature for 2026-01-01T01"));
+        assert!(log.contains("forecast of the hut for 2026-01-01T01:00:00Z: 84 hours"));
+    }
+    let wanted = published(&off);
+    assert_eq!(wanted.objects.len(), 85);
+    for stand in &stands[1..] {
+        let found = published(stand);
+        let name = stand.dir.display();
+        assert_eq!(found.manifest, wanted.manifest, "{name}");
+        // Not compared as a whole, the bytes would fill the screen.
+        assert!(found.objects == wanted.objects, "{name}: objects");
+        assert!(
+            found.received == wanted.received,
+            "{name}: received objects"
+        );
+        assert_eq!(found.answers, wanted.answers, "{name}");
+        assert_eq!(numbers(stand), [1, 0, 1]);
+        assert_eq!(told_events(stand).1, [1], "{name}");
+    }
+}
+
+/// Adds the same run of the model without a voice, only its temperatures are other ones.
+fn add_aifs(stand: &Stand, run: &str) {
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(stand.state("models").join(name)).unwrap()).unwrap()
+    };
+    let write = |name: &str, contents: &serde_json::Value| {
+        fs::write(stand.state("models").join(name), contents.to_string()).unwrap();
+    };
+    let mut index = read("index.json");
+    let items = index["items"].as_array_mut().unwrap();
+    items.retain(|item| item["key"] == run);
+    let mut item = items[0].clone();
+    let mut file = read(item["file"].as_str().unwrap());
+    for message in file["messages"].as_array_mut().unwrap() {
+        if message["variable"] == "2t" {
+            for node in message["nodes"].as_array_mut().unwrap() {
+                node["value"] = (node["value"].as_f64().unwrap() + 1.5).into();
+            }
+        }
+    }
+    write("aifs.json", &file);
+    item["source"] = "aifs025".into();
+    item["file"] = "aifs.json".into();
+    items.push(item);
+    write("index.json", &index);
+}
+
+/// Everything about the first release that leaves the valley server.
+struct Published {
+    /// Without the time of the calculation.
+    manifest: serde_json::Value,
+    objects: Vec<(String, Vec<u8>)>,
+    /// The same as the hut has kept them.
+    received: Vec<(String, Vec<u8>)>,
+    answers: Vec<serde_json::Value>,
+}
+
+fn published(stand: &Stand) -> Published {
+    let objects = |place: &str| {
+        let files = fs::read_dir(stand.state(place)).unwrap();
+        let files = files.map(|file| file.unwrap());
+        let mut files: Vec<_> = files
+            .map(|file| {
+                let name = file.file_name().into_string().unwrap();
+                (name, fs::read(file.path()).unwrap())
+            })
+            .filter(|(name, _)| name != "manifest.json")
+            .collect();
+        files.sort();
+        files
+    };
+    let mut manifest = stand.issued(1);
+    let generated = manifest.as_object_mut().unwrap().remove("generated");
+    assert!(generated.is_some());
+    let paths = [
+        "/map/v1/status",
+        "/map/v1/releases/1",
+        "/map/v1/releases/1/point?col=25&row=17&first=0&count=72",
+        "/map/v1/releases/1/point?col=100&row=150&first=0&count=72",
+    ];
+    let answers = paths.map(|path| {
+        let mut answer = stand.fetch(path);
+        // They follow the time of the calculation and the clock.
+        for field in ["now", "generated"] {
+            answer.as_object_mut().unwrap().remove(field);
+        }
+        answer
+    });
+    Published {
+        manifest,
+        objects: objects("valley/outbox/releases/1"),
+        received: objects("edge/releases/1"),
+        answers: answers.into(),
+    }
 }
