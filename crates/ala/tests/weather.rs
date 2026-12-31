@@ -143,6 +143,24 @@ fn j05_period_of_the_past_weather_follows_the_hour_of_the_report() {
 }
 
 #[test]
+fn j05_past_weather_is_wet_from_drizzle_to_showers() {
+    for (text, expected) in [
+        ("FOG OR ICE FOG OR THICK HAZE", (4, false)),
+        ("DRIZZLE", (5, true)),
+        ("RAIN", (6, true)),
+        (SNOW, (7, true)),
+        ("SHOWER(S)", (8, true)),
+        // It may have been dry.
+        ("THUNDERSTORM(S) WITH OR WITHOUT PRECIPITATION", (9, false)),
+    ] {
+        let mut reports = Reports::default();
+        reports.code("past_weather1", "06:00", None, text);
+        let past = reports.only().past[0].usable().unwrap();
+        assert_eq!((past.code, past.is_wet), expected, "{text}");
+    }
+}
+
+#[test]
 fn j05_silence_and_unknown_words_are_not_dry() {
     let present = |text: &str| {
         let mut reports = Reports::default();
@@ -210,14 +228,19 @@ fn j05_amounts_keep_their_length() {
 fn j05_only_the_reports_of_the_station_in_wis2_count() {
     let mut reports = Reports::default();
     reports.code(PRESENT, "03:00", None, SNOWFALL);
-    let (series, samples) = reports.known.first_key_value().map(clone).unwrap();
-    for (source, channel) in [("ogimet", ALA_ARCHA), (WIS2, "0-417-0-38355")] {
+    let (series, mut samples) = reports.known.first_key_value().map(clone).unwrap();
+    // At its own time, otherwise a foreign report would hide behind ours.
+    for (source, channel, time) in [
+        ("ogimet", ALA_ARCHA, "06:00"),
+        (WIS2, "0-417-0-38355", "09:00"),
+    ] {
+        samples[0].sample.observed_at = at(time);
         let mut other = series.clone();
         other.source = source.parse().unwrap();
         other.channel = channel.to_owned();
         reports.known.insert(other, samples.clone());
     }
-    assert_eq!(reports.read().len(), 1);
+    assert_eq!(reports.only().observed_at, at("03:00"));
 }
 
 #[test]
