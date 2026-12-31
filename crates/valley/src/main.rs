@@ -16,6 +16,7 @@ mod pace;
 mod release;
 mod replay;
 mod satellite;
+mod schedule;
 mod stations;
 mod train;
 mod wis2;
@@ -119,6 +120,9 @@ fn main() -> ExitCode {
             source,
             run,
         ),
+        [command, project, node, host] if command == "allow" => {
+            fetch::allow(load_valley(Path::new(project), Path::new(node)), host)
+        }
         [command, options @ ..] if command == "replay" => {
             let (lab, options) = of_stand(options);
             let [project, node, kind, from, to, as_of, dir] = options else {
@@ -185,6 +189,7 @@ fn usage() -> ExitCode {
     eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc|wis2 [<from> <to>]");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> sentinel2|viirs <first time>");
+    eprintln!("       valley allow <project.yaml> <valley.yaml> <host>");
     eprintln!(
         "       valley run [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
@@ -404,6 +409,7 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
     if let Some(lab) = &config.lab {
         demo_models::start(config, &lab.models_dir)?;
     }
+    schedule::start(config)?;
     let mut inputs = config
         .lab
         .as_ref()

@@ -15,7 +15,10 @@ const UNSTABLE_PARCEL: Level = Level::Other(17);
 pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: IFS_COLUMN.source,
     grid: IFS_GRID,
-    host: "https://data.ecmwf.int/",
+    bases: &[
+        "https://data.ecmwf.int/forecasts/",
+        "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/",
+    ],
     provider: "ecmwf",
     publisher: Publisher::Ecmwf {
         class: "od",
@@ -84,5 +87,5 @@ fn variables() -> Vec<Variable> {
 
 fn path(run: UtcSecond, lead_h: u32, _: Option<u8>) -> String {
     let (date, hour) = date_and_hour(run);
-    format!("forecasts/{date}/{hour}z/ifs/0p25/oper/{date}{hour}0000-{lead_h}h-oper-fc.grib2")
+    format!("{date}/{hour}z/ifs/0p25/oper/{date}{hour}0000-{lead_h}h-oper-fc.grib2")
 }

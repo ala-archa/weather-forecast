@@ -37,9 +37,13 @@ pub enum Next {
     Stop,
 }
 
+pub fn spread(pause: Duration, random: f64) -> Duration {
+    pause.mul_f64(1.0 - SPREAD + 2.0 * SPREAD * random)
+}
+
 /// Attempts count from one, `random` lies between 0 and 1.
 pub fn next(trouble: Trouble, attempt: u32, pauses: [Duration; 3], random: f64) -> Next {
-    let spread = |pause: Duration| pause.mul_f64(1.0 - SPREAD + 2.0 * SPREAD * random);
+    let spread = |pause| spread(pause, random);
     let asked = match trouble {
         Trouble::Final => return Next::Stop,
         Trouble::Missing => return Next::Poll(spread(POLL_AFTER_MISS)),

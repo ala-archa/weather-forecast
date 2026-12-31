@@ -179,7 +179,7 @@ impl Stand {
         };
         let store = SnapshotStore::open(&self.dir, Mode::Shadow).unwrap();
         Loader::new(
-            Downloader::plain(traffic, 800_000_000, now),
+            Arc::new(Downloader::plain(traffic, 800_000_000, now)),
             (archive("passes"), [archive("n20/"), archive("n21/")]),
             (grid(), hut),
             (store, self.granules()),

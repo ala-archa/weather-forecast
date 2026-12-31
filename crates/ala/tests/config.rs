@@ -475,6 +475,34 @@ fn values_out_of_range() {
         ),
         (
             "valley",
+            "isoc_poll_minutes: 30",
+            "isoc_poll_minutes: 9",
+            "sources.isoc_poll_minutes",
+            "outside",
+        ),
+        (
+            "valley",
+            "wis2_poll_minutes: 10",
+            "wis2_poll_minutes: 9",
+            "sources.wis2_poll_minutes",
+            "outside",
+        ),
+        (
+            "valley",
+            "sentinel2_poll_hours: 6",
+            "sentinel2_poll_hours: 0",
+            "sources.sentinel2_poll_hours",
+            "outside",
+        ),
+        (
+            "valley",
+            "ifs_ens025: false",
+            "ifs_ens025: true",
+            "sources.ifs_ens025",
+            "needs ifs025",
+        ),
+        (
+            "valley",
             "min_valid_pct: 80",
             "min_valid_pct: 0",
             "terrain.min_valid_pct",
@@ -1036,6 +1064,36 @@ fn lab_profile_replaces_every_address_and_secret() {
     assert_eq!(context.algorithm, "synthetic-v1");
     assert!(context.lab_sha256.is_some());
     assert_eq!(plain.snapshot_context().lab_sha256, None);
+}
+
+/// Nobody has agreed yet to be asked, and the stand has no way out at all.
+#[test]
+fn sources_are_off_until_they_are_switched_on() {
+    const SOURCES: [&str; 10] = [
+        "gfs025",
+        "icon13",
+        "ifs025",
+        "ifs_o1280",
+        "gefs025",
+        "ifs_ens025",
+        "aifs025",
+        "isoc",
+        "wis2",
+        "sentinel2",
+    ];
+    let count = |text: &str| text.matches(": true").count();
+    let (project, lab) = (original("project"), original("lab"));
+    let plain = load_valley(&project, &original("valley")).unwrap();
+    let plain = format!("{:?}", plain.node.sources);
+    assert_eq!((count(&plain), plain.matches(": false").count()), (0, 10));
+
+    let lines = SOURCES.map(|name| [format!("  {name}: false"), format!("  {name}: true")]);
+    let changes: Vec<(&str, &str)> = lines.iter().map(|[from, to]| (&**from, &**to)).collect();
+    let file = altered("sources", "valley", &changes);
+    let on = load_valley(&project, &file).unwrap();
+    assert_eq!(count(&format!("{:?}", on.node.sources)), 10);
+    let stand = load_valley_in_lab(&project, &file, &lab).unwrap();
+    assert_eq!(count(&format!("{:?}", stand.node.sources)), 0);
 }
 
 #[test]

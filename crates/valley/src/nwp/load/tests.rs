@@ -12,15 +12,16 @@ use serde::Deserialize;
 
 use ala::domain::{FieldSeries, Interval, Level, Mode, SourceUnit, Statistic};
 use ala::ingest::{GFS_COLUMN, read_profile};
-use ala::store::{Available, Limits, Traffic};
+use ala::store::{Available, Channel, Limits, Traffic};
 
 use super::super::product::{AREA, GFS025, LAST_LEAD_H, RUN_PERIOD_H};
 use super::*;
+use crate::download::{Downloader, Provider};
 
 mod aifs;
-mod gefs;
-mod ifs;
-mod ifs_ens;
+pub(crate) mod gefs;
+pub(crate) mod ifs;
+pub(crate) mod ifs_ens;
 
 const RUN: &str = "2026-12-29T00:00:00Z";
 const FIXTURES: &str = concat!(
@@ -32,7 +33,7 @@ const NODES: usize = 15 * 15;
 
 /// A message with the same value everywhere, which takes no place.
 #[derive(Clone)]
-struct Message {
+pub(crate) struct Message {
     name: &'static str,
     place: String,
     /// Start and end after the run and the code of the statistic of WMO.
@@ -50,6 +51,10 @@ struct Message {
 }
 
 impl Message {
+    pub fn is(&self, name: &str) -> bool {
+        self.name == name
+    }
+
     /// Of the first run, momentary at the lead.
     fn new(name: &'static str, lead_h: u32) -> Self {
         let (place, parameter, surface, value) = match name {
@@ -222,7 +227,7 @@ impl Message {
 }
 
 /// Everything that a file has at a lead.
-fn messages(lead_h: u32) -> Vec<Message> {
+pub(crate) fn messages(lead_h: u32) -> Vec<Message> {
     let mut all: Vec<Message> = [
         "VIS", "GUST", "PRES", "HGT", "TMP", "DPT", "UGRD", "VGRD", "CAPE", "TCDC",
     ]
@@ -246,17 +251,17 @@ fn messages(lead_h: u32) -> Vec<Message> {
 }
 
 #[derive(Default)]
-struct Site {
-    files: BTreeMap<String, Vec<u8>>,
+pub(crate) struct Site {
+    pub files: BTreeMap<String, Vec<u8>>,
     /// Given once instead of the files.
     stale: BTreeMap<String, Vec<u8>>,
     /// Answers with this status to everything that has the text in its path.
-    broken: Option<(&'static str, &'static str)>,
-    asked: Vec<String>,
+    pub broken: Option<(&'static str, &'static str)>,
+    pub asked: Vec<String>,
 }
 
 impl Site {
-    fn publish(&mut self, hour: u8, lead_h: u32, messages: &[Message]) {
+    pub fn publish(&mut self, hour: u8, lead_h: u32, messages: &[Message]) {
         let path = format!("/gfs.20261229/{hour:02}/atmos/gfs.t{hour:02}z.pgrb2.0p25.f{lead_h:03}");
         self.publish_at(path, hour, messages);
     }
@@ -327,11 +332,11 @@ fn file(hour: u8, messages: &[Message]) -> (Vec<u8>, Vec<u8>) {
     (index.into_bytes(), body)
 }
 
-struct Stand {
-    product: &'static Product,
-    dir: PathBuf,
+pub(crate) struct Stand {
+    pub product: &'static Product,
+    pub dir: PathBuf,
     site: Arc<Mutex<Site>>,
-    host: Url,
+    pub host: Url,
 }
 
 impl Drop for Stand {
@@ -358,7 +363,7 @@ impl Stand {
         stand
     }
 
-    fn empty(name: &str, product: &'static Product) -> Self {
+    pub fn empty(name: &str, product: &'static Product) -> Self {
         let dir = std::env::temp_dir().join(format!("valley-load-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -387,7 +392,7 @@ impl Stand {
         }
     }
 
-    fn site(&self) -> MutexGuard<'_, Site> {
+    pub fn site(&self) -> MutexGuard<'_, Site> {
         lock(&self.site)
     }
 
@@ -396,14 +401,24 @@ impl Stand {
     }
 
     fn load_by(&self, clock: Now, run: &str, last_lead_h: u32) -> Result<Report, LoadError> {
+        let loader = self.loader(clock, last_lead_h);
+        block_on(loader.load(run.parse().unwrap()))
+    }
+
+    fn loader(&self, clock: Now, last_lead_h: u32) -> Arc<Loader> {
         let limits = Limits {
             all: 2_000_000_000,
             nwp: 1_900_000_000,
             service: 100_000_000,
         };
         let traffic = Traffic::open(&self.dir, limits, now().unwrap()).unwrap();
-        let mut loader = Loader::new(
-            Downloader::plain(traffic, 800_000_000, now),
+        let route = Route {
+            downloader: Arc::new(Downloader::plain(traffic, 800_000_000, now)),
+            provider: Arc::new(Provider::new("aws_noaa", Channel::Nwp, IN_FLIGHT, 100_000)),
+            base: self.host.clone(),
+        };
+        let loader = Loader::new(
+            route,
             self.product,
             last_lead_h,
             SnapshotStore::open(&self.dir, Mode::Shadow).unwrap(),
@@ -411,25 +426,18 @@ impl Stand {
             clock,
         )
         .unwrap();
-        loader.host = self.host.clone();
-        loader.provider = Provider::new("aws_noaa", Channel::Nwp, IN_FLIGHT, 100_000);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build();
-        let runtime = runtime.unwrap();
-        runtime.block_on(Arc::new(loader).load(run.parse().unwrap()))
+        Arc::new(loader)
     }
 
     fn load(&self, last_lead_h: u32) -> Report {
         self.try_load(RUN, last_lead_h).unwrap()
     }
 
-    fn catalog(&self) -> Catalog {
+    pub fn catalog(&self) -> Catalog {
         Catalog::open(&self.dir, Mode::Shadow).unwrap()
     }
 
-    fn fields(&self, run: &str) -> Vec<Available> {
+    pub fn fields(&self, run: &str) -> Vec<Available> {
         let source = self.product.source.parse().unwrap();
         self.catalog()
             .loaded(&source, run.parse().unwrap())
@@ -453,6 +461,14 @@ impl Stand {
         let store = SnapshotStore::open(&self.dir, Mode::Shadow).unwrap();
         Excerpt::decode(&store.object(record.sha256).unwrap()).unwrap()
     }
+}
+
+fn block_on<T>(work: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build();
+    runtime.unwrap().block_on(work)
 }
 
 fn now() -> Option<UtcInstant> {
@@ -502,7 +518,7 @@ fn specified(product: &Product, member: Option<u8>) -> serde_json::Value {
     let (path, _) = product.paths(RUN.parse().unwrap(), 72, member);
     assert_eq!(
         address.replace("{MEM}", &name),
-        format!("{}{path}", product.host)
+        format!("{}{path}", product.bases[0])
     );
     ours.clone()
 }
@@ -689,6 +705,56 @@ fn repeated_load_takes_only_what_is_absent() {
 }
 
 #[test]
+fn plan_reads_one_index_and_loads_nothing() {
+    let stand = Stand::new("plan", 13);
+    let left = || {
+        let loader = stand.loader(Arc::new(now), 12);
+        block_on(loader.plan(RUN.parse().unwrap())).unwrap()
+    };
+    let plan = left().unwrap();
+    let asked = std::mem::take(&mut stand.site().asked);
+    assert!(
+        asked.len() == 1 && asked[0].ends_with(".f006.idx"),
+        "{asked:?}"
+    );
+    assert_eq!(plan.fields["VIS"].requests, 13);
+    // At the levels every third hour. A sum may need two fields of one file.
+    assert_eq!(plan.fields["SPFH"].requests, 5 * 8);
+    assert_eq!(plan.fields["APCP"].requests, 6 + 6 * 2);
+
+    // It is exactly what the load then takes.
+    let left_out = &["VIS", "APCP"];
+    let loader = stand.loader(Arc::new(now), 12);
+    let report = block_on(loader.load_without(RUN.parse().unwrap(), left_out)).unwrap();
+    drop(loader);
+    assert!(report.is_complete(), "{report:?}");
+    let mut bytes: BTreeMap<String, Cost> = BTreeMap::new();
+    for one in stand.fields(RUN) {
+        let (_, range) = one.record.uri.split_once("#bytes=").unwrap();
+        let (first, last) = range.split_once('-').unwrap();
+        let [first, last] = [first, last].map(|one| one.parse::<u64>().unwrap());
+        let cost = bytes.entry(one.record.key.variable).or_default();
+        cost.requests += 1;
+        cost.bytes += last - first + 1;
+    }
+    for name in ["TMP", "GUST", "TCDC", "UGRD"] {
+        assert_eq!(bytes[name], plan.fields[name], "{name}");
+    }
+    let rest = left().unwrap();
+    assert_eq!(rest.fields.keys().collect::<Vec<_>>(), [&"APCP", &"VIS"]);
+    assert_eq!(rest.fields["VIS"], plan.fields["VIS"]);
+    assert!(stand.load(12).is_complete());
+    stand.site().asked.clear();
+    assert_eq!(left(), Some(Plan::default()));
+    assert!(stand.site().asked.is_empty());
+
+    stand.site().files.clear();
+    let next = stand.loader(Arc::new(now), 12);
+    let next = block_on(next.plan("2026-12-29T06:00:00Z".parse().unwrap()));
+    assert_eq!(next.unwrap(), None);
+}
+
+#[test]
 fn absent_variable_does_not_stop_the_others() {
     let stand = Stand::new("absent", 1);
     let mut some = messages(7);
@@ -853,7 +919,7 @@ fn nothing_is_kept_without_the_model_surface() {
     let stand = Stand::new("surface", 0);
     assert!(matches!(
         stand.try_load(RUN, 1),
-        Err(LoadError::NoSurface(_))
+        Err(LoadError::Unpublished)
     ));
     let mut all = messages(0);
     all.retain(|one| one.name != "HGT");
@@ -1055,7 +1121,10 @@ fn list_of_fields_is_that_of_the_specification() {
     let url = ours["url"].as_str().unwrap();
     let url = url.replace("{D}", "20261229").replace("{H}", "00");
     let (path, _) = GFS025.paths(RUN.parse().unwrap(), 72, None);
-    assert_eq!(url.replace("{L3}", "072"), format!("{}{path}", GFS025.host));
+    assert_eq!(
+        url.replace("{L3}", "072"),
+        format!("{}{path}", GFS025.bases[0])
+    );
     let (lat, lon) = (AREA.lat, AREA.lon);
     for (side, ours) in [
         ("south", lat.0),

@@ -10,9 +10,10 @@ use std::thread;
 use serde_json::json;
 
 use ala::domain::{FieldSeries, Mode};
-use ala::store::{Available, Limits, Traffic};
+use ala::store::{Available, Channel, Limits, Traffic};
 
 use super::*;
+use crate::download::{Downloader, Provider};
 
 const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -142,26 +143,33 @@ impl Stand {
     }
 
     fn try_load(&self, run: &str) -> Result<Report, LoadError> {
+        block_on(self.loader().load(run.parse().unwrap()))
+    }
+
+    fn loader(&self) -> Loader {
         let limits = Limits {
             all: 2_000_000_000,
             nwp: 1_900_000_000,
             service: 100_000_000,
         };
         let traffic = Traffic::open(&self.dir, limits, now().unwrap()).unwrap();
-        let mut loader = Loader::new(
-            Downloader::plain(traffic, 800_000_000, now),
-            self.url.clone(),
+        let route = Route {
+            downloader: Arc::new(Downloader::plain(traffic, 800_000_000, now)),
+            provider: Arc::new(Provider::new(
+                "open_meteo",
+                Channel::Nwp,
+                IN_FLIGHT,
+                100_000,
+            )),
+            base: self.url.clone(),
+        };
+        Loader::new(
+            route,
             SOURCE.parse().unwrap(),
             self.store(),
             self.catalog(),
             Arc::new(now),
-        );
-        loader.provider = Provider::new("open_meteo", Channel::Nwp, IN_FLIGHT, 100_000);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build();
-        runtime.unwrap().block_on(loader.load(run.parse().unwrap()))
+        )
     }
 
     fn load(&self) -> Report {
@@ -190,6 +198,14 @@ impl Stand {
         let bytes = self.store().object(record.sha256).unwrap();
         Excerpt::decode(&bytes).unwrap().values().to_vec()
     }
+}
+
+fn block_on<T>(work: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build();
+    runtime.unwrap().block_on(work)
 }
 
 fn hour(lead_h: i64) -> UtcSecond {
@@ -420,6 +436,19 @@ fn absent_run_is_not_replaced() {
     let error = stand.try_load("2026-12-29T03:00:00Z").unwrap_err();
     assert!(matches!(error, LoadError::Run), "{error}");
     assert_eq!(stand.site().asked.len(), 1);
+}
+
+#[test]
+fn known_run_tells_whether_the_request_is_right() {
+    let stand = Stand::new("probe");
+    let has = || block_on(stand.loader().has(run()));
+    assert!(has().unwrap());
+    assert_eq!(stand.site().asked.len(), 1);
+    stand.site().answers[CENTRAL] = (400, String::new());
+    assert!(!has().unwrap());
+    stand.site().answers[CENTRAL] = (403, String::new());
+    assert!(has().is_err());
+    assert!(stand.fields().is_empty());
 }
 
 #[test]

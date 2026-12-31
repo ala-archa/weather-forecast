@@ -129,6 +129,22 @@ pub struct Failed {
     pub poll_after: Option<Duration>,
 }
 
+impl Failed {
+    /// Whether another host with the same files may answer better. The budget and the
+    /// limits of the provider are common to all its hosts.
+    pub fn is_of_host(&self) -> bool {
+        matches!(
+            self.error,
+            DownloadError::Refused(_)
+                | DownloadError::Server { .. }
+                | DownloadError::Connect(_)
+                | DownloadError::Http(_)
+                | DownloadError::Timeout
+                | DownloadError::Short { .. }
+        )
+    }
+}
+
 /// Limits of a provider, common to all its hosts.
 pub struct Provider {
     name: String,
@@ -173,6 +189,14 @@ impl Provider {
         let mut next = lock(&self.next_start);
         *next = (*next).max(Instant::now() + pause);
     }
+}
+
+/// A place where a provider keeps its files, and what is shared on the way there.
+#[derive(Clone)]
+pub struct Route {
+    pub downloader: Arc<Downloader>,
+    pub provider: Arc<Provider>,
+    pub base: Url,
 }
 
 /// Bytes of an object, the last one included.
@@ -762,6 +786,11 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
         .parse()
         .ok()?;
     Some(Duration::from_secs(seconds).min(LONGEST_PAUSE))
+}
+
+/// How long an object that is not there yet is left alone.
+pub fn poll_pause() -> Duration {
+    retry::spread(retry::POLL_AFTER_MISS, random())
 }
 
 fn random() -> f64 {

@@ -18,16 +18,16 @@ use ala::domain::{
 };
 use ala::geo::LonLat;
 use ala::ingest::Excerpt;
-use ala::store::{Catalog, Channel, Purpose, SnapshotStore};
+use ala::store::{Catalog, Purpose, SnapshotStore};
 
 use super::Statistic;
 use super::grib::{self, CellGrid, DWD, Level, Parameter, read_cells};
 use super::load::{
-    self, Endpoint, Failure, FieldError, INDEX_MAX_BYTES, LoadError, MESSAGE_MAX_BYTES, Now,
-    Report, Taken, USELESS_MAX, judged, lock,
+    self, Cost, DECODING, Failure, FieldError, INDEX_MAX_BYTES, LeftOut, LoadError,
+    MESSAGE_MAX_BYTES, Now, Plan, Report, Taken, USELESS_MAX, judged, lock,
 };
 use super::product::{AREA, RUN_PERIOD_H};
-use crate::download::{Ask, DownloadError, Downloader, Provider};
+use crate::download::{Ask, DownloadError, Route};
 
 pub const SOURCE: &str = "icon13";
 pub const HOST: &str = "https://opendata.dwd.de/";
@@ -37,8 +37,8 @@ const DIRECTORY: &str = "weather/nwp/v1/m/icon/p";
 /// A change of the area needs a new one, nodes of the former version are not used then.
 const PARSER: &str = "icon-1";
 /// Limits of the provider.
-const IN_FLIGHT: usize = 2;
-const STARTS_PER_SECOND: u32 = 1;
+pub(super) const IN_FLIGHT: usize = 2;
+pub(super) const STARTS_PER_SECOND: u32 = 1;
 /// Most variables have every hour up to this one and then every third.
 const HOURLY_TO_H: u32 = 78;
 const STEP_H: usize = 3;
@@ -49,7 +49,7 @@ const EARTH_SHAPE: u8 = 6;
 const MEAN_SEA: Level = Level::Other(101);
 
 type Field = grib::Field<CellGrid>;
-type Loader = load::Loader<()>;
+pub type Loader = load::Loader<()>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -290,29 +290,35 @@ struct Progress {
     report: Report,
 }
 
+#[cfg(test)]
+pub fn names() -> impl Iterator<Item = &'static str> {
+    VARIABLES.iter().map(|one| one.name)
+}
+
 pub fn loader(
-    downloader: Downloader,
-    host: Url,
+    route: Route,
     store: SnapshotStore,
     catalog: Catalog,
     now: Now,
 ) -> Result<Loader, domain::RecordNameError> {
-    let endpoint = Endpoint {
-        provider: Provider::new("dwd", Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND),
-        host,
-        source: SOURCE.parse()?,
-        last_lead_h: LAST_LEAD_H,
-    };
-    Ok(Loader::of((), endpoint, downloader, store, catalog, now))
+    let what = (SOURCE.parse()?, LAST_LEAD_H);
+    Ok(Loader::of((), route, what, store, catalog, now))
 }
 
 /// Loads what is not here yet. A repeated call continues after any failure.
 pub async fn load(loader: &Arc<Loader>, start: UtcSecond) -> Result<Report, LoadError> {
-    if start.unix() % (i64::from(RUN_PERIOD_H) * 3600) != 0 {
-        return Err(LoadError::Run(RUN_PERIOD_H));
-    }
+    load_without(loader, start, &[]).await
+}
+
+/// Like `load`, but some fields are left out for all leads.
+pub async fn load_without(
+    loader: &Arc<Loader>,
+    start: UtcSecond,
+    left_out: LeftOut,
+) -> Result<Report, LoadError> {
+    check_start(start)?;
     let run = Arc::new(prepare(loader, start).await?);
-    let progress = Arc::new(Mutex::new(plan(loader, &run).await?));
+    let progress = Arc::new(Mutex::new(files(loader, &run, left_out).await?));
     let mut workers = JoinSet::new();
     for _ in 0..IN_FLIGHT {
         let (loader, run) = (Arc::clone(loader), Arc::clone(&run));
@@ -329,14 +335,57 @@ pub async fn load(loader: &Arc<Loader>, start: UtcSecond) -> Result<Report, Load
     Ok(report)
 }
 
-/// Finds out what is here already, which grid the run has and where its surface is.
-async fn prepare(loader: &Arc<Loader>, start: UtcSecond) -> Result<Run, LoadError> {
+fn check_start(start: UtcSecond) -> Result<(), LoadError> {
+    if start.unix() % (i64::from(RUN_PERIOD_H) * 3600) != 0 {
+        return Err(LoadError::Run(RUN_PERIOD_H));
+    }
+    Ok(())
+}
+
+/// Finds out what is left to load and how much it is, from the lists of files alone.
+/// Nothing when no file is published.
+pub async fn plan(loader: &Loader, start: UtcSecond) -> Result<Option<Plan>, FieldError> {
+    check_start(start)?;
+    let known = known(loader, start)?;
+    let mut plan = Plan::default();
+    let mut is_wanted = false;
+    for variable in &VARIABLES {
+        let mut wanted = Vec::new();
+        for lead_h in variable.leads() {
+            let timing = variable.timing(start, lead_h).map_err(LoadError::from)?;
+            let is_it =
+                |one: &FieldRecord| one.key.variable == variable.name && one.key.timing == timing;
+            if lead_h <= loader.last_lead_h && !known.iter().any(is_it) {
+                wanted.push(lead_h);
+            }
+        }
+        if wanted.is_empty() {
+            continue;
+        }
+        is_wanted = true;
+        let (published, _) = list(loader, start, variable).await?;
+        let sizes = wanted.iter().filter_map(|lead_h| published.get(lead_h));
+        let (requests, bytes) = sizes.fold((0, 0), |sum, bytes| (sum.0 + 1, sum.1 + bytes));
+        if requests > 0 {
+            plan.fields.insert(variable.name, Cost { requests, bytes });
+        }
+    }
+    Ok((!is_wanted || !plan.fields.is_empty()).then_some(plan))
+}
+
+/// Good fields that this version of the code has made.
+fn known(loader: &Loader, start: UtcSecond) -> Result<Vec<FieldRecord>, LoadError> {
     let known = lock(&loader.keeper).catalog.loaded(&loader.source, start)?;
-    let known: Vec<FieldRecord> = known
+    Ok(known
         .into_iter()
         .map(|one| one.record)
         .filter(|record| record.parser == PARSER && record.rejection.is_none())
-        .collect();
+        .collect())
+}
+
+/// Finds out what is here already, which grid the run has and where its surface is.
+async fn prepare(loader: &Arc<Loader>, start: UtcSecond) -> Result<Run, LoadError> {
+    let known = known(loader, start)?;
     let surface = known
         .iter()
         .find(|record| record.key.variable == SURFACE.name);
@@ -345,6 +394,10 @@ async fn prepare(loader: &Arc<Loader>, start: UtcSecond) -> Result<Run, LoadErro
             .await
             .map_err(|error| match error {
                 FieldError::Stop(error) => error,
+                FieldError::Broken(url, failed) => LoadError::Download {
+                    url,
+                    source: Box::new(failed),
+                },
                 other => LoadError::NoSurface(other.to_string()),
             });
     };
@@ -438,17 +491,16 @@ async fn constant(
 ) -> Result<Constant, FieldError> {
     let url = url(loader, start, variable, Some(0));
     let ask = whole(&url, MESSAGE_MAX_BYTES, Purpose::Data);
-    let answer = match loader.downloader.get(&loader.provider, &ask).await {
+    let answer = match loader.get(&ask).await {
         Ok(answer) => answer,
         Err(failed) if matches!(failed.error, DownloadError::Missing) => {
-            let reason = format!("the run has no {} yet or any more", variable.name);
-            return Err(LoadError::NoSurface(reason).into());
+            return Err(LoadError::Unpublished.into());
         }
         Err(failed) => return Err(judged(&url, failed)),
     };
     let received_at = loader.now()?;
     // Nobody closes the semaphore.
-    let _place = loader.decoders.acquire().await;
+    let _place = DECODING.acquire().await;
     let field = spawn_blocking(move || read(&answer.body, variable, start, 0))
         .await
         .map_err(LoadError::from)??;
@@ -508,11 +560,12 @@ fn around(lat: &Field, lon: &Field) -> Result<Vec<(u32, LonLat)>, FieldError> {
 }
 
 /// Finds the files that the provider has. Those of the nearest hours come first.
-async fn plan(loader: &Loader, run: &Run) -> Result<Progress, LoadError> {
+async fn files(loader: &Loader, run: &Run, left_out: LeftOut) -> Result<Progress, LoadError> {
     let mut progress = Progress::default();
     let report = &mut progress.report;
     let mut files = Vec::new();
-    for variable in &VARIABLES {
+    let wanted_ones = VARIABLES.iter().filter(|one| !left_out.contains(&one.name));
+    for variable in wanted_ones {
         let mut wanted = Vec::new();
         for lead_h in variable.leads() {
             if lead_h > loader.last_lead_h {
@@ -527,7 +580,7 @@ async fn plan(loader: &Loader, run: &Run) -> Result<Progress, LoadError> {
         let Some(first) = wanted.first() else {
             continue;
         };
-        let (published, first_seen) = match list(loader, run, variable).await {
+        let (published, first_seen) = match list(loader, run.start, variable).await {
             Ok(list) => {
                 progress.useless = 0;
                 list
@@ -588,12 +641,12 @@ async fn plan(loader: &Loader, run: &Run) -> Result<Progress, LoadError> {
 /// the provider makes it together with the first file.
 async fn list(
     loader: &Loader,
-    run: &Run,
+    start: UtcSecond,
     variable: &Variable,
 ) -> Result<(BTreeMap<u32, u64>, UtcInstant), FieldError> {
-    let url = url(loader, run.start, variable, None);
+    let url = url(loader, start, variable, None);
     let ask = whole(&url, INDEX_MAX_BYTES, Purpose::Service);
-    let published = match loader.downloader.get(&loader.provider, &ask).await {
+    let published = match loader.get(&ask).await {
         Ok(answer) => {
             read_list(&answer.body, url.path()).map_err(|reason| FieldError::Damaged(reason.into()))
         }
@@ -683,12 +736,12 @@ async fn field(
     let (variable, lead_h) = (file.variable, file.lead_h);
     let url = url(loader, run.start, variable, Some(lead_h));
     let ask = whole(&url, file.bytes, Purpose::Data);
-    let answer = loader.downloader.get(&loader.provider, &ask).await;
+    let answer = loader.get(&ask).await;
     let answer = answer.map_err(|failed| judged(&url, failed))?;
     let received_at = loader.now()?;
     let (excerpt, rejection) = {
         // Nobody closes the semaphore.
-        let _place = loader.decoders.acquire().await;
+        let _place = DECODING.acquire().await;
         let run = Arc::clone(run);
         spawn_blocking(move || cut(&answer.body, variable, &run, lead_h))
             .await
@@ -798,7 +851,7 @@ fn url(loader: &Loader, run: UtcSecond, variable: &Variable, lead_h: Option<u32>
     let run = run.to_string();
     let run = run.trim_end_matches(":00Z");
     let file = lead_h.map_or(String::new(), |lead_h| format!("PT{lead_h:03}H00M.grib2"));
-    let mut url = loader.host.clone();
+    let mut url = loader.route.base.clone();
     url.set_path(&format!("{DIRECTORY}/{}/r/{run}/s/{file}", variable.name));
     url
 }

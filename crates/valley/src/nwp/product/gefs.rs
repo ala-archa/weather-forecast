@@ -9,7 +9,7 @@ use super::*;
 pub static GEFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: "gefs025",
     grid: "0p25",
-    host: "https://noaa-gefs-pds.s3.amazonaws.com/",
+    bases: &["https://noaa-gefs-pds.s3.amazonaws.com/"],
     provider: "aws_noaa",
     publisher: Publisher::Noaa,
     members: Members::Apart(30),

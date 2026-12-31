@@ -109,7 +109,7 @@ impl<N: Network> Valley<N> {
         let downloader = Downloader::plain(traffic, 80_000_000, move || for_downloads());
         let store = SnapshotStore::open(&dir.0, Mode::Shadow).unwrap();
         let stations = Stations::open(&dir.0, Mode::Shadow).unwrap();
-        let mut poller = Poller::new(network, downloader, store, stations, now).unwrap();
+        let mut poller = Poller::new(network, Arc::new(downloader), store, stations, now).unwrap();
         poller.hurry();
         Self { dir, poller, clock }
     }

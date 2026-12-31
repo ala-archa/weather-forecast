@@ -127,7 +127,9 @@ pub struct Product {
     pub source: &'static str,
     /// The grid has no name of its own.
     pub grid: &'static str,
-    pub host: &'static str,
+    /// The same files at all hosts, the best one first. Offsets of one copy are never
+    /// used for another.
+    pub bases: &'static [&'static str],
     /// Limits are common to all products of a provider.
     pub provider: &'static str,
     pub publisher: Publisher,
@@ -150,7 +152,7 @@ pub struct Product {
 }
 
 impl Product {
-    /// Paths of a file and of its index on the host.
+    /// Paths of a file and of its index below the base.
     pub fn paths(&self, run: UtcSecond, lead_h: u32, member: Option<u8>) -> (String, String) {
         let file = (self.path)(run, lead_h, member);
         let index = match self.publisher {

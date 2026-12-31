@@ -14,8 +14,11 @@ use ala::node::{Node, SharedClock};
 use ala::store::{Catalog, Limits, Scenes, SnapshotStore, Traffic};
 use ala::wire::Moment;
 
-use crate::download::Downloader;
-use crate::nwp::{LAST_LEAD_H, Loader, Now, Report, icon, open_meteo, product, products};
+use crate::download::{Downloader, Route};
+use crate::nwp::{
+    DWD, LAST_LEAD_H, Loader, Now, OPEN_METEO, Report, icon, open_meteo, product, products,
+    provider as provider_of,
+};
 use crate::satellite::{self, viirs};
 
 /// Kept for indexes and repeated requests, less when the whole budget is small.
@@ -70,26 +73,33 @@ fn load(
     }
     let run = time(run)?;
     let (_node, downloader, now) = start(config)?;
+    let route = |provider: &str, base: &str| {
+        Ok::<_, url::ParseError>(Route {
+            downloader,
+            provider: provider_of(provider),
+            base: Url::parse(base)?,
+        })
+    };
     let (root, mode) = (&config.node.root, config.node.mode);
     let store = SnapshotStore::open(root, mode)?;
     let catalog = Catalog::open(root, mode)?;
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
     let (report, spent) = if let Some(product) = product {
-        let loader = Loader::new(downloader, product, LAST_LEAD_H, store, catalog, now)?;
+        let route = route(product.provider, product.bases[0])?;
+        let loader = Loader::new(route, product, LAST_LEAD_H, store, catalog, now)?;
         let loader = Arc::new(loader);
         let report = runtime.block_on(loader.load(run));
         let spent = loader.spent().map_err(|error| error.to_string());
         (report.map_err(Into::into), spent)
     } else if source == icon::SOURCE {
-        let host = Url::parse(icon::HOST)?;
-        let loader = Arc::new(icon::loader(downloader, host, store, catalog, now)?);
+        let route = route(DWD, icon::HOST)?;
+        let loader = Arc::new(icon::loader(route, store, catalog, now)?);
         let report = runtime.block_on(icon::load(&loader, run));
         let spent = loader.spent().map_err(|error| error.to_string());
         (report.map_err(Into::into), spent)
     } else {
-        let url = Url::parse(open_meteo::URL)?;
-        let source = source.parse()?;
-        let loader = open_meteo::Loader::new(downloader, url, source, store, catalog, now);
+        let route = route(OPEN_METEO, open_meteo::URL)?;
+        let loader = open_meteo::Loader::new(route, source.parse()?, store, catalog, now);
         let report = runtime.block_on(loader.load(run));
         let spent = loader.spent().map_err(|error| error.to_string());
         (report.map_err(Into::into), spent)
@@ -101,18 +111,53 @@ fn load(
     report
 }
 
+/// Lets a host be asked again after it has refused access, when the reason is known and
+/// gone. The server must be stopped.
+pub fn allow(config: Result<Loaded<ValleySettings>, ConfigError>, host: &OsStr) -> ExitCode {
+    let allowed = config.map_err(Into::into).and_then(|config| {
+        let host = host.to_str().ok_or("the host is not a text")?;
+        let (_node, downloader, _) = start(&config)?;
+        let mut traffic = downloader.traffic();
+        let refusal = traffic.refusal(host)?;
+        let refusal = refusal.ok_or_else(|| format!("{host} has refused nothing"))?;
+        traffic.allow(host)?;
+        Ok::<_, Box<dyn Error>>(refusal)
+    });
+    match allowed {
+        Ok(refusal) => {
+            println!(
+                "{} is asked again, it has answered with {} at {}",
+                refusal.host, refusal.status, refusal.since
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("valley: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn time(text: &OsStr) -> Result<UtcSecond, Box<dyn Error>> {
     Ok(text.to_str().ok_or("the time is not a text")?.parse()?)
 }
 
 /// The way to the external sources and the clock that it goes by. The node keeps the
 /// server from starting meanwhile.
-pub fn start(config: &Loaded<ValleySettings>) -> Result<(Node, Downloader, Now), Box<dyn Error>> {
+pub fn start(
+    config: &Loaded<ValleySettings>,
+) -> Result<(Node, Arc<Downloader>, Now), Box<dyn Error>> {
     let mode = config.node.mode;
     if !mode.accepts(Origin::Live) {
         return Err(format!("{mode} mode does not accept real data").into());
     }
-    let mut node = Node::start("valley", config)?;
+    let node = Node::start("valley", config)?;
+    let (downloader, now) = open(config)?;
+    Ok((node, downloader, now))
+}
+
+/// Opens the common budget of all external sources. Only the owner of the node may do it.
+pub fn open(config: &Loaded<ValleySettings>) -> Result<(Arc<Downloader>, Now), Box<dyn Error>> {
     let clock = SharedClock::open(config)?;
     let now: Now = Arc::new(move || match clock.moment() {
         Ok(Moment::Trusted(now)) => Some(now),
@@ -124,7 +169,11 @@ pub fn start(config: &Loaded<ValleySettings>) -> Result<(Node, Downloader, Now),
         nwp: network.nwp_bytes_24h,
         service: SERVICE_BYTES.min(network.nwp_bytes_24h / 4),
     };
-    let traffic = Traffic::open(&config.node.root, limits, node.now()?)?;
+    let traffic = Traffic::open(
+        &config.node.root,
+        limits,
+        now().ok_or("the time is not known")?,
+    )?;
     let shared = Arc::clone(&now);
     let downloader = Downloader::new(
         traffic,
@@ -132,7 +181,7 @@ pub fn start(config: &Loaded<ValleySettings>) -> Result<(Node, Downloader, Now),
         network.nwp_mbit_s.saturating_mul(BITS_PER_MBIT),
         move || shared(),
     )?;
-    Ok((node, downloader, now))
+    Ok((Arc::new(downloader), now))
 }
 
 /// Tells whether everything has come.

@@ -12,7 +12,7 @@ use super::*;
 pub static AIFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: AIFS_COLUMN.source,
     grid: IFS025.grid,
-    host: IFS025.host,
+    bases: IFS025.bases,
     provider: IFS025.provider,
     publisher: Publisher::Ecmwf {
         class: "ai",
@@ -58,7 +58,5 @@ fn variables() -> Vec<Variable> {
 
 fn path(run: UtcSecond, lead_h: u32, _: Option<u8>) -> String {
     let (date, hour) = date_and_hour(run);
-    format!(
-        "forecasts/{date}/{hour}z/aifs-single/0p25/oper/{date}{hour}0000-{lead_h}h-oper-fc.grib2"
-    )
+    format!("{date}/{hour}z/aifs-single/0p25/oper/{date}{hour}0000-{lead_h}h-oper-fc.grib2")
 }

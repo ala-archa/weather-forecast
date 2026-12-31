@@ -256,7 +256,19 @@ impl Traffic {
         usage(&self.database, now.second().unix())
     }
 
-    /// Bytes that a request may still ask for.
+    /// Bytes that one source has cost since a time, with those that are still on the way.
+    pub fn spent_since(&self, source: &str, since: UtcInstant) -> Result<u64, TrafficError> {
+        let spent = self.database.query_row(
+            "SELECT coalesce(sum(coalesce(spent, reserved)), 0) FROM charges
+             WHERE source = ?1 AND at_s >= ?2",
+            params![source, since.second().unix()],
+            |row| row.get(0),
+        )?;
+        unsigned(spent)
+    }
+
+    /// Bytes that a request may still ask for. A later time tells what will be left when
+    /// the older charges have gone out of the window.
     pub fn left(
         &self,
         now: UtcInstant,

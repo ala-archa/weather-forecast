@@ -8,6 +8,7 @@
 mod tests;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use url::Url;
@@ -79,7 +80,7 @@ struct Listed {
 }
 
 pub struct Loader {
-    downloader: Downloader,
+    downloader: Arc<Downloader>,
     passes: Url,
     archives: [Url; 2],
     nasa: Provider,
@@ -93,7 +94,7 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(
-        downloader: Downloader,
+        downloader: Arc<Downloader>,
         (passes, archives): (Url, [Url; 2]),
         (grid, hut): (Grid, LonLat),
         (store, granules): (SnapshotStore, Scenes<Granule>),

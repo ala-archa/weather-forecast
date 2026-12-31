@@ -10,11 +10,12 @@ use std::thread;
 use serde::Deserialize;
 
 use ala::domain::{FieldSeries, Mode};
-use ala::store::{Available, Limits, Traffic};
+use ala::store::{Available, Channel, Limits, Traffic};
 
 use super::super::grib::{GribError, read_message};
 use super::super::load::DECODERS;
 use super::*;
+use crate::download::{Downloader, Provider};
 
 const NWP: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -387,11 +388,13 @@ impl Stand {
         };
         let now = || UtcInstant::from_unix(NOW, 0).ok();
         let traffic = Traffic::open(&self.dir, limits, now().unwrap()).unwrap();
-        let downloader = Downloader::plain(traffic, 800_000_000, now);
+        let route = Route {
+            downloader: Arc::new(Downloader::plain(traffic, 800_000_000, now)),
+            provider: Arc::new(Provider::new("dwd", Channel::Nwp, IN_FLIGHT, 100_000)),
+            base: self.host.clone(),
+        };
         let store = SnapshotStore::open(&self.dir, Mode::Shadow).unwrap();
-        let host = self.host.clone();
-        let mut loader = loader(downloader, host, store, self.catalog(), Arc::new(now)).unwrap();
-        loader.provider = Provider::new("dwd", Channel::Nwp, IN_FLIGHT, 100_000);
+        let mut loader = loader(route, store, self.catalog(), Arc::new(now)).unwrap();
         loader.last_lead_h = last_lead_h;
         Arc::new(loader)
     }
@@ -629,7 +632,7 @@ fn step_changes_after_78_hours() {
     let loader = stand.loader(LAST_LEAD_H);
     let (progress, run) = block_on(async {
         let run = prepare(&loader, start(0)).await.unwrap();
-        (plan(&loader, &run).await.unwrap(), run)
+        (files(&loader, &run, &[]).await.unwrap(), run)
     });
     let report = &progress.report;
     assert!(report.is_complete(), "{report:?}");
@@ -675,6 +678,45 @@ fn step_changes_after_78_hours() {
             assert!(refused.to_string().ends_with("another start"), "{refused}");
         }
     }
+}
+
+#[test]
+fn plan_adds_up_the_lists_and_loads_nothing() {
+    let stand = Stand::published("plan", 3);
+    stand.site().asked.clear();
+    let left = |stand: &Stand| block_on(plan(&stand.loader(3), start(0))).unwrap();
+    let all = left(&stand).unwrap();
+    assert!(stand.site().asked.iter().all(|path| path.ends_with('/')));
+    let count = |name: &str| all.fields[name].requests;
+    let counts = ["T_2M", "TOT_PREC", "VMAX_10M"].map(count);
+    assert_eq!((all.fields.len(), counts), (8, [4, 3, 3]));
+    let bytes = |name: &str| -> u64 {
+        let site = stand.site();
+        let files = (0..=3).filter_map(|lead_h| site.files.get(&path(0, name, lead_h)));
+        files.map(|file| file.len() as u64).sum()
+    };
+    for (name, cost) in &all.fields {
+        assert_eq!(cost.bytes, bytes(name), "{name}");
+    }
+
+    // A field that is left out is left out for all hours, and comes later.
+    let rest = block_on(load_without(&stand.loader(3), start(0), &["VMAX_10M"])).unwrap();
+    assert!(rest.is_complete(), "{rest:?}");
+    let fields = stand.fields(0);
+    assert!(
+        fields
+            .iter()
+            .all(|one| one.record.key.variable != "VMAX_10M")
+    );
+    let gusts = left(&stand).unwrap();
+    assert_eq!(gusts.fields.keys().collect::<Vec<_>>(), [&"VMAX_10M"]);
+    assert_eq!(stand.load(0, 3).new, 3);
+    stand.site().asked.clear();
+    assert_eq!(left(&stand), Some(Plan::default()));
+    assert!(stand.site().asked.is_empty());
+
+    let empty = Stand::new("plan-empty");
+    assert_eq!(left(&empty), None);
 }
 
 #[test]
@@ -867,10 +909,12 @@ fn nothing_is_kept_without_the_nodes_and_their_heights() {
         }
         drop(site);
         let result = stand.try_load(0, 0);
-        assert!(
-            matches!(result, Err(LoadError::NoSurface(_))),
-            "{what}: {result:?}"
-        );
+        let is_right = match &result {
+            Err(LoadError::Unpublished) => what.starts_with("no "),
+            Err(LoadError::NoSurface(_)) => !what.starts_with("no "),
+            _ => false,
+        };
+        assert!(is_right, "{what}: {result:?}");
         assert!(stand.fields(0).is_empty(), "{what}");
     }
     stand.site().publish(0, 0);

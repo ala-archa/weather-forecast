@@ -11,7 +11,7 @@ const START: [&str; 3] = ["2t", "10u", "10v"];
 const LATER: [&str; 5] = ["2t", "10u", "10v", "10fg", "tp"];
 
 /// Fields of these members at a lead. Every member has its own temperature.
-fn messages(members: impl Iterator<Item = u8>, lead_h: u32) -> Vec<Message> {
+pub(crate) fn messages(members: impl Iterator<Item = u8>, lead_h: u32) -> Vec<Message> {
     let names = if lead_h == 0 { &START[..] } else { &LATER[..] };
     let mut all = Vec::new();
     for member in members {

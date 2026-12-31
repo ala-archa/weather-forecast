@@ -9,7 +9,7 @@ use super::*;
 pub static GFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: GFS_COLUMN.source,
     grid: "0p25",
-    host: "https://noaa-gfs-bdp-pds.s3.amazonaws.com/",
+    bases: &["https://noaa-gfs-bdp-pds.s3.amazonaws.com/"],
     provider: "aws_noaa",
     publisher: Publisher::Noaa,
     members: Members::None,

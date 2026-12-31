@@ -1,5 +1,7 @@
 use std::process::{Command, Output};
 
+use ala::store::{Limits, Traffic};
+
 fn run(args: &[&str]) -> std::io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_valley"))
         .args(args)
@@ -57,6 +59,40 @@ fn import_is_refused_outside_of_the_stand() {
     let out = run(&["import", "project.yaml", "node.yaml", "release"]).unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr).unwrap().contains("--lab"));
+}
+
+/// A refusal ends only by the decision of a person.
+#[test]
+fn host_is_allowed_again_only_after_a_refusal() {
+    let dir = std::env::temp_dir().join(format!("valley-allow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    let project = format!("{config}/project.yaml");
+    let text = std::fs::read_to_string(format!("{config}/valley.yaml")).unwrap();
+    let root = format!("root: {}", dir.display());
+    let text = text.replacen("root: /srv/ala", &root, 1);
+    let node = dir.join("valley.yaml");
+    std::fs::write(&node, text).unwrap();
+    let node = node.to_str().unwrap();
+    let limits = Limits {
+        all: 50_000_000_000,
+        nwp: 42_000_000_000,
+        service: 2_500_000_000,
+    };
+    let now = "2026-12-30T00:00:00Z".parse().unwrap();
+    let mut traffic = Traffic::open(&dir, limits, now).unwrap();
+    traffic.refuse("data.example", 403, now).unwrap();
+    drop(traffic);
+    let allow = |host| run(&["allow", &project, node, host]).unwrap();
+    let out = allow("data.example");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success() && text.contains("403"), "{text}");
+    let out = allow("data.example");
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("refused nothing"), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Before anything is opened or asked.

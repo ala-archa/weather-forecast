@@ -220,7 +220,7 @@ impl Stand {
         };
         let traffic = Traffic::open(&self.dir, limits, now().unwrap()).unwrap();
         Loader::new(
-            Downloader::plain(traffic, 800_000_000, now),
+            Arc::new(Downloader::plain(traffic, 800_000_000, now)),
             (self.url.join("v1/search").unwrap(), self.url.clone()),
             grid(),
             self.store(),

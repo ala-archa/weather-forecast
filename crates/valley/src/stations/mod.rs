@@ -17,9 +17,7 @@ use ala::config::{ConfigError, Loaded, ValleySettings};
 use ala::domain::{SourceId, StationSample, StationSeries, TimeError};
 use ala::store::{KnownSeries, SnapshotStore, StationWindow, Stations};
 
-#[cfg(test)]
-pub use self::poll::PollError;
-pub use self::poll::{Poller, Report};
+pub use self::poll::{PollError, Poller, Report};
 use crate::download::Form;
 use crate::fetch::{start, time};
 

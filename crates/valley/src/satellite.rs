@@ -7,6 +7,7 @@ mod tests;
 pub mod viirs;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -161,7 +162,7 @@ pub struct Report {
 }
 
 pub struct Loader {
-    downloader: Downloader,
+    downloader: Arc<Downloader>,
     provider: Provider,
     search: Url,
     files: Url,
@@ -173,7 +174,7 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(
-        downloader: Downloader,
+        downloader: Arc<Downloader>,
         (search, files): (Url, Url),
         grid: Grid,
         store: SnapshotStore,

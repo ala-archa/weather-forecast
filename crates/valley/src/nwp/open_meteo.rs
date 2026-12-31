@@ -22,11 +22,11 @@ use ala::domain::{
 };
 use ala::ingest::{DecodeError, Excerpt};
 use ala::store::{
-    Admission, Catalog, CatalogError, Channel, Purpose, SnapshotStore, StoreError, TrafficError,
+    Admission, Catalog, CatalogError, Purpose, SnapshotStore, StoreError, TrafficError,
 };
 
 use super::{Now, Report};
-use crate::download::{Ask, DownloadError, Downloader, Failed, Provider};
+use crate::download::{Ask, DownloadError, Failed, Route};
 
 pub const SOURCE: &str = "ifs_o1280";
 pub const URL: &str = "https://single-runs-api.open-meteo.com/v1/forecast";
@@ -44,9 +44,9 @@ const OFFSETS_DEG: [f64; 3] = [-0.125, 0.0, 0.125];
 
 /// A real answer has less than 10 kB.
 const ANSWER_MAX_BYTES: u64 = 200_000;
-const IN_FLIGHT: usize = 1;
+pub(super) const IN_FLIGHT: usize = 1;
 /// The free API allows 600 requests per minute, all programs of the address together.
-const STARTS_PER_SECOND: u32 = 2;
+pub(super) const STARTS_PER_SECOND: u32 = 2;
 
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -331,9 +331,7 @@ struct Keeper {
 }
 
 pub struct Loader {
-    downloader: Downloader,
-    provider: Provider,
-    url: Url,
+    route: Route,
     source: SourceId,
     keeper: Arc<Mutex<Keeper>>,
     now: Now,
@@ -341,17 +339,14 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(
-        downloader: Downloader,
-        url: Url,
+        route: Route,
         source: SourceId,
         store: SnapshotStore,
         catalog: Catalog,
         now: Now,
     ) -> Self {
         Self {
-            downloader,
-            provider: Provider::new("open_meteo", Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND),
-            url,
+            route,
             source,
             keeper: Arc::new(Mutex::new(Keeper { store, catalog })),
             now,
@@ -379,10 +374,20 @@ impl Loader {
         self.keep(run, received, known).await
     }
 
+    /// Whether the provider has a run. One that it surely must have tells apart a run that
+    /// is not there yet and a request that has become wrong.
+    pub async fn has(&self, run: UtcSecond) -> Result<bool, LoadError> {
+        match self.body(&request(&self.route.base, CENTRE, run)).await {
+            Ok(_) => Ok(true),
+            Err(LoadError::Unavailable) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Bytes that all models have cost in the last 24 hours.
     pub fn spent(&self) -> Result<u64, LoadError> {
         let now = (self.now)().ok_or(LoadError::Clock)?;
-        Ok(self.downloader.traffic().usage(now)?.nwp.spent)
+        Ok(self.route.downloader.traffic().usage(now)?.nwp.spent)
     }
 
     /// Good fields that this version of the code has made.
@@ -401,7 +406,7 @@ impl Loader {
         let mut times: Option<(UtcInstant, UtcInstant)> = None;
         let points = points();
         for point in points {
-            let url = request(&self.url, point, run);
+            let url = request(&self.route.base, point, run);
             let body = self.body(&url).await?;
             // Small corrections of the clock must not reorder the arrival.
             let now = (self.now)().ok_or(LoadError::Clock)?;
@@ -439,7 +444,7 @@ impl Loader {
             nodes.values().any(has_values),
         ) else {
             return Err(LoadError::Answer {
-                url: self.url.to_string(),
+                url: self.route.base.to_string(),
                 source: AnswerError::Empty,
             });
         };
@@ -468,7 +473,7 @@ impl Loader {
             limit: ANSWER_MAX_BYTES,
             purpose: Purpose::Data,
         };
-        match self.downloader.get(&self.provider, &ask).await {
+        match self.route.downloader.get(&self.route.provider, &ask).await {
             Ok(answer) => Ok(answer.body.to_vec()),
             Err(failed) if matches!(failed.error, DownloadError::Status(400)) => {
                 Err(LoadError::Unavailable)

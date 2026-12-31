@@ -93,6 +93,7 @@ impl LabSettings {
         valley.threads = self.valley.threads;
         valley.memory_mib = self.valley.memory_mib;
         valley.network.earthdata_token_file = None;
+        valley.sources.switch_off();
         let pki = self.pki_dir();
         valley.link.url = self.sync_url.clone();
         valley.link.client_cert = pki.join("valley.pem");

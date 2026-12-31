@@ -12,7 +12,7 @@ const START: usize = 4;
 const LATER: usize = 5;
 
 /// Everything that a file of a member has at a lead, with the rain of its window.
-fn messages(member: u8, lead_h: u32, rain: f32) -> Vec<Message> {
+pub(crate) fn messages(member: u8, lead_h: u32, rain: f32) -> Vec<Message> {
     let near = ["GUST", "TMP", "UGRD", "VGRD", "CAPE"];
     let mut all: Vec<Message> = near.map(|name| Message::new(name, lead_h)).to_vec();
     if lead_h == 0 {
@@ -40,7 +40,7 @@ fn rain(member: u8, lead_h: u32) -> f32 {
     share * f32::from(member + 1)
 }
 
-fn publish(stand: &Stand, member: u8, lead_h: u32, messages: &[Message]) {
+pub(crate) fn publish(stand: &Stand, member: u8, lead_h: u32, messages: &[Message]) {
     let (path, _) = GEFS025.paths(RUN.parse().unwrap(), lead_h, Some(member));
     stand.site().publish_at(format!("/{path}"), 0, messages);
 }

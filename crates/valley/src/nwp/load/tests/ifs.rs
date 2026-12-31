@@ -83,7 +83,7 @@ impl Message {
 }
 
 /// Everything that a file has at a lead, as it is now.
-pub(super) fn messages(lead_h: u32) -> Vec<Message> {
+pub(crate) fn messages(lead_h: u32) -> Vec<Message> {
     let gust = if lead_h > 90 { "10fg3" } else { "10fg" };
     let mut all: Vec<Message> = [
         "2t", "2d", "sp", "10u", "10v", gust, "tp", "tcc", "lcc", "ssrd", "sf", "mucape",
@@ -106,7 +106,7 @@ fn publish(stand: &Stand, hour: u8, lead_h: u32, messages: &[Message]) {
     publish_of(&IFS025, stand, hour, lead_h, messages);
 }
 
-pub(super) fn publish_of(
+pub(crate) fn publish_of(
     product: &Product,
     stand: &Stand,
     hour: u8,
@@ -450,7 +450,7 @@ fn list_of_fields_is_that_of_the_specification() {
     let base = all["ecmwf_bases"][0].as_str().unwrap();
     let (file, index) = IFS025.paths(RUN.parse().unwrap(), 72, None);
     assert_eq!(
-        format!("{}{file}", IFS025.host),
+        format!("{}{file}", IFS025.bases[0]),
         format!("{base}{}", path.replace("{L}", "72"))
     );
     assert_eq!(index, file.replace(".grib2", ".index"));

@@ -20,6 +20,7 @@ pub struct ValleySettings {
     pub memory_mib: u32,
     pub terrain: ValleyTerrain,
     pub network: ValleyNetwork,
+    pub sources: ValleySources,
     pub link: ValleyLink,
 }
 
@@ -41,6 +42,46 @@ pub struct ValleyNetwork {
     pub nwp_bytes_24h: u64,
     /// Not needed once the terrain is prepared.
     pub earthdata_token_file: Option<PathBuf>,
+}
+
+/// What the running server loads by itself, every source is switched on alone.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValleySources {
+    pub gfs025: bool,
+    pub icon13: bool,
+    pub ifs025: bool,
+    pub ifs_o1280: bool,
+    pub gefs025: bool,
+    /// Takes its control and its surface from `ifs025`.
+    pub ifs_ens025: bool,
+    pub aifs025: bool,
+    pub isoc: bool,
+    pub isoc_poll_minutes: u32,
+    pub wis2: bool,
+    pub wis2_poll_minutes: u32,
+    pub sentinel2: bool,
+    pub sentinel2_poll_hours: u32,
+}
+
+impl ValleySources {
+    /// The test stand has no way to any of them.
+    pub(super) fn switch_off(&mut self) {
+        for one in [
+            &mut self.gfs025,
+            &mut self.icon13,
+            &mut self.ifs025,
+            &mut self.ifs_o1280,
+            &mut self.gefs025,
+            &mut self.ifs_ens025,
+            &mut self.aifs025,
+            &mut self.isoc,
+            &mut self.wis2,
+            &mut self.sentinel2,
+        ] {
+            *one = false;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +109,7 @@ pub(super) struct Raw {
     memory_mib: u32,
     terrain: ValleyTerrain,
     network: ValleyNetwork,
+    sources: ValleySources,
     link: RawLink,
 }
 
@@ -100,6 +142,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     };
     check.range("terrain.min_valid_pct", terrain.min_valid_pct, 1..=100);
     check_network(&mut check, &raw.network);
+    check_sources(&mut check, &raw.sources);
     let link = check_link(&mut check, raw.link, raw.mode);
     let settings = stream.zip(link).map(|(stream, link)| ValleySettings {
         mode: raw.mode,
@@ -109,6 +152,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
         memory_mib: raw.memory_mib,
         terrain,
         network: raw.network,
+        sources: raw.sources,
         link,
     });
     check.finish(settings)
@@ -140,6 +184,32 @@ fn check_network(check: &mut Check<'_>, network: &ValleyNetwork) {
     if let Some(token) = &network.earthdata_token_file {
         check.absolute("network.earthdata_token_file", token);
     }
+}
+
+fn check_sources(check: &mut Check<'_>, sources: &ValleySources) {
+    check.ensure(
+        sources.ifs025 || !sources.ifs_ens025,
+        "sources.ifs_ens025",
+        "needs ifs025",
+    );
+    // More often than the starting values of the specification is more than the owners of
+    // the networks have been asked for.
+    let day = 24 * 60;
+    check.range(
+        "sources.isoc_poll_minutes",
+        sources.isoc_poll_minutes,
+        10..=day,
+    );
+    check.range(
+        "sources.wis2_poll_minutes",
+        sources.wis2_poll_minutes,
+        10..=day,
+    );
+    check.range(
+        "sources.sentinel2_poll_hours",
+        sources.sentinel2_poll_hours,
+        1..=24,
+    );
 }
 
 fn check_link(check: &mut Check<'_>, raw: RawLink, mode: Mode) -> Option<ValleyLink> {

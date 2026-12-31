@@ -1,6 +1,7 @@
 //! Polls a network: first what is new, then the holes of the past.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use hyper::body::Bytes;
 use thiserror::Error;
@@ -94,7 +95,7 @@ pub struct Failure {
 
 pub struct Poller<N> {
     network: N,
-    downloader: Downloader,
+    downloader: Arc<Downloader>,
     provider: Provider,
     source: SourceId,
     store: SnapshotStore,
@@ -105,7 +106,7 @@ pub struct Poller<N> {
 impl<N: Network> Poller<N> {
     pub fn new(
         network: N,
-        downloader: Downloader,
+        downloader: Arc<Downloader>,
         store: SnapshotStore,
         stations: Stations,
         now: Now,

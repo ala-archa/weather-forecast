@@ -2,11 +2,12 @@
 //! that do not depend on the format of the provider serve the other sources too.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt::{self, Display};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::Semaphore;
@@ -22,22 +23,25 @@ use ala::domain::{
 use ala::geo::LonLat;
 use ala::ingest::{DecodeError, Excerpt};
 use ala::store::{
-    Admission, Catalog, CatalogError, Channel, Purpose, SnapshotStore, StoreError, TrafficError,
+    Admission, Catalog, CatalogError, Purpose, SnapshotStore, StoreError, TrafficError,
 };
 
 use super::grib::{GribError, read_message};
 use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
 use super::product::{self, Product, Publisher, Unlike, Variable};
-use crate::download::{Answer, Ask, DownloadError, Downloader, Failed, Part, Provider};
+use crate::download::{Answer, Ask, DownloadError, Failed, Part, Route};
 
 /// That of an ensemble has 2 MB.
 pub(super) const INDEX_MAX_BYTES: u64 = 4_000_000;
 pub(super) const MESSAGE_MAX_BYTES: u64 = 32_000_000;
 /// Limits of a provider, NOAA and ECMWF have the same ones.
-const IN_FLIGHT: usize = 4;
-const STARTS_PER_SECOND: u32 = 4;
-/// Every one holds a field of the whole Earth.
+pub(super) const IN_FLIGHT: usize = 4;
+pub(super) const STARTS_PER_SECOND: u32 = 4;
 pub(super) const DECODERS: usize = 3;
+/// Decoding of all models together, every one holds a field of the whole Earth.
+pub(super) static DECODING: Semaphore = Semaphore::const_new(DECODERS);
+/// Leads with every kind of field in all products.
+const FULL_STEP_H: u32 = 6;
 /// After so many files in a row without a single field the others are left alone.
 pub(super) const USELESS_MAX: u32 = 4;
 
@@ -48,16 +52,18 @@ pub type Now = Arc<dyn Fn() -> Option<UtcInstant> + Send + Sync>;
 pub enum LoadError {
     #[error("name of the source: {0}")]
     Source(#[from] RecordNameError),
-    #[error("host of the source: {0}")]
-    Host(#[from] url::ParseError),
     #[error("the source is loaded only for every {0}th hour from 00 UTC")]
     Run(u8),
+    #[error("address of a file: {0}")]
+    Address(#[from] url::ParseError),
     #[error("the time is not known")]
     Clock,
     #[error("{url}: {source}")]
     Download { url: String, source: Box<Failed> },
     #[error("files give nothing any more")]
     Useless,
+    #[error("the run is not published yet or any more")]
+    Unpublished,
     #[error("no model surface: {0}")]
     NoSurface(String),
     #[error("model surface: {0}")]
@@ -74,9 +80,28 @@ pub enum LoadError {
     Thread(#[from] JoinError),
 }
 
+impl LoadError {
+    /// Whether a copy of the files at another host may still help.
+    pub fn is_of_host(&self) -> bool {
+        match self {
+            Self::Useless => true,
+            Self::Download { source, .. } => source.is_of_host(),
+            _ => false,
+        }
+    }
+
+    /// Another attempt makes sense after this time, if the provider has a say in it.
+    pub fn poll_after(&self) -> Option<Duration> {
+        match self {
+            Self::Download { source, .. } => source.poll_after,
+            _ => None,
+        }
+    }
+}
+
 /// Why there is no field.
 #[derive(Debug, Error)]
-pub(super) enum FieldError {
+pub enum FieldError {
     #[error(transparent)]
     Stop(#[from] LoadError),
     /// The file is not the one that was there a moment ago.
@@ -87,8 +112,8 @@ pub(super) enum FieldError {
     #[error("{0}")]
     Damaged(String),
     /// All attempts have ended without an answer.
-    #[error(transparent)]
-    Broken(Failed),
+    #[error("{1}")]
+    Broken(String, Failed),
 }
 
 impl From<Unlike> for FieldError {
@@ -109,6 +134,22 @@ impl From<DecodeError> for FieldError {
     }
 }
 
+/// Fields that a load leaves out, by the names of the source.
+pub type LeftOut = &'static [&'static str];
+
+/// What is left of a run to load, by its indexes and without its data.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Requests and bytes of every variable.
+    pub fields: BTreeMap<&'static str, Cost>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub requests: u64,
+    pub bytes: u64,
+}
+
 /// What a load has given.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -122,6 +163,8 @@ pub struct Report {
     /// The provider does not have files from these leads on yet. Members of an ensemble
     /// that have files of their own come one by one.
     pub unpublished_from: BTreeMap<Option<u8>, u32>,
+    /// The provider has not answered about some files, a copy of them may be better.
+    pub is_broken: bool,
     pub stopped: Option<LoadError>,
 }
 
@@ -191,6 +234,7 @@ struct Run {
     known: Vec<FieldKey>,
     /// The same of the deterministic run that is the control of this ensemble.
     control: Vec<FieldKey>,
+    left_out: LeftOut,
 }
 
 /// One field that is looked for in one file.
@@ -220,24 +264,13 @@ struct Progress {
     report: Report,
 }
 
-/// Where the files of a source are and how far they are taken.
-pub(super) struct Endpoint {
-    pub(super) provider: Provider,
-    pub(super) host: Url,
-    pub(super) source: SourceId,
-    pub(super) last_lead_h: u32,
-}
-
 /// A source with files of another kind has no product here, but the rest is the same.
 pub struct Loader<P = &'static Product> {
     product: P,
-    pub(super) downloader: Downloader,
-    pub(super) provider: Provider,
-    pub(super) host: Url,
+    pub(super) route: Route,
     pub(super) last_lead_h: u32,
     pub(super) source: SourceId,
     pub(super) keeper: Mutex<Keeper>,
-    pub(super) decoders: Semaphore,
     now: Now,
     last: Mutex<Option<UtcInstant>>,
 }
@@ -245,21 +278,18 @@ pub struct Loader<P = &'static Product> {
 impl<P: Send + Sync + 'static> Loader<P> {
     pub(super) fn of(
         product: P,
-        endpoint: Endpoint,
-        downloader: Downloader,
+        route: Route,
+        (source, last_lead_h): (SourceId, u32),
         store: SnapshotStore,
         catalog: Catalog,
         now: Now,
     ) -> Self {
         Self {
             product,
-            downloader,
-            provider: endpoint.provider,
-            host: endpoint.host,
-            last_lead_h: endpoint.last_lead_h,
-            source: endpoint.source,
+            route,
+            last_lead_h,
+            source,
             keeper: Mutex::new(Keeper { store, catalog }),
-            decoders: Semaphore::new(DECODERS),
             now,
             last: Mutex::new(None),
         }
@@ -267,7 +297,13 @@ impl<P: Send + Sync + 'static> Loader<P> {
 
     /// Bytes that all models have cost in the last 24 hours.
     pub fn spent(&self) -> Result<u64, LoadError> {
-        Ok(self.downloader.traffic().usage(self.now()?)?.nwp.spent)
+        Ok(self
+            .route
+            .downloader
+            .traffic()
+            .usage(self.now()?)?
+            .nwp
+            .spent)
     }
 
     /// Keeps the bytes first, the catalog may refer only to what is there.
@@ -292,6 +328,15 @@ impl<P: Send + Sync + 'static> Loader<P> {
         .await?
     }
 
+    pub(super) async fn get(&self, ask: &Ask) -> Result<Answer, Failed> {
+        let Route {
+            downloader,
+            provider,
+            ..
+        } = &self.route;
+        downloader.get(provider, ask).await
+    }
+
     /// Never goes back, small corrections of the clock must not reorder the arrival.
     pub(super) fn now(&self) -> Result<UtcInstant, LoadError> {
         let now = (self.now)().ok_or(LoadError::Clock)?;
@@ -304,30 +349,125 @@ impl<P: Send + Sync + 'static> Loader<P> {
 
 impl Loader {
     pub fn new(
-        downloader: Downloader,
+        route: Route,
         product: &'static Product,
         last_lead_h: u32,
         store: SnapshotStore,
         catalog: Catalog,
         now: Now,
     ) -> Result<Self, LoadError> {
-        let provider = product.provider;
-        let endpoint = Endpoint {
-            provider: Provider::new(provider, Channel::Nwp, IN_FLIGHT, STARTS_PER_SECOND),
-            host: product.host.parse()?,
-            source: product.source.parse()?,
-            last_lead_h,
-        };
-        Ok(Self::of(product, endpoint, downloader, store, catalog, now))
+        let what = (product.source.parse()?, last_lead_h);
+        Ok(Self::of(product, route, what, store, catalog, now))
     }
 
-    /// Loads what is not here yet. A repeated call continues after any failure.
-    pub async fn load(self: &Arc<Self>, start: UtcSecond) -> Result<Report, LoadError> {
+    fn check_start(&self, start: UtcSecond) -> Result<(), LoadError> {
         let period_h = self.product.run_period_h;
         if start.unix() % (i64::from(period_h) * 3600) != 0 {
             return Err(LoadError::Run(period_h));
         }
-        let run = Arc::new(self.prepare(start).await?);
+        Ok(())
+    }
+
+    /// Finds out what is left to load and how much it is. One index is read, of the first
+    /// file that is not here and has every kind of field: sizes differ little between the
+    /// files. Nothing when that file is not published.
+    pub async fn plan(&self, start: UtcSecond) -> Result<Option<Plan>, FieldError> {
+        self.check_start(start)?;
+        let product = self.product;
+        let known = self.known(product, start)?;
+        let known: HashSet<_> = known
+            .iter()
+            .map(|one| {
+                (
+                    one.key.member,
+                    &*one.key.variable,
+                    one.key.level,
+                    one.key.timing,
+                )
+            })
+            .collect();
+        let mut plan = Plan::default();
+        let mut sample: Option<(u32, Option<u8>)> = None;
+        let step = usize::try_from(product.step_h).unwrap_or(usize::MAX);
+        for lead_h in (0..=self.last_lead_h).step_by(step) {
+            for file in product.members.files() {
+                let mut requests = 0;
+                for member in product.members.of_file(file) {
+                    // Most runs take their control from the deterministic one.
+                    if product.control.is_some() && member == Some(0) {
+                        continue;
+                    }
+                    for variable in &product.variables {
+                        for periods in variable.wanted(lead_h) {
+                            let times = periods.iter().map(|one| product::timing(start, *one));
+                            let times = times.collect::<Result<Vec<_>, _>>();
+                            let is_here = times.map_err(LoadError::from)?.into_iter().any(|time| {
+                                let member = member.map(u16::from);
+                                known.contains(&(member, variable.name, variable.level(), time))
+                            });
+                            if !is_here {
+                                let cost = plan.fields.entry(variable.name).or_default();
+                                cost.requests += 1;
+                                requests += 1;
+                            }
+                        }
+                    }
+                }
+                // At the start of a run some fields are absent, and others only later.
+                let is_full = |lead_h: u32| lead_h > 0 && lead_h.is_multiple_of(FULL_STEP_H);
+                if requests > 0
+                    && sample.is_none_or(|(first, _)| !is_full(first) && is_full(lead_h))
+                {
+                    sample = Some((lead_h, file));
+                }
+            }
+        }
+        let Some((lead_h, file)) = sample else {
+            return Ok(Some(plan));
+        };
+        let (_, index_url) = self.urls(start, lead_h, file)?;
+        let Some((index, ..)) = self.index(&index_url).await? else {
+            return Ok(None);
+        };
+        // The control may be absent, all the others are alike.
+        let member = product.members.of_file(file).last().copied().flatten();
+        let mut sizes: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        for variable in &product.variables {
+            for periods in variable.wanted(lead_h) {
+                let wish = Wish {
+                    variable,
+                    member,
+                    periods,
+                    is_borrowed: false,
+                };
+                // What is absent will be reported by the load itself.
+                if let Ok((range, _)) = find(product, &index, &wish, start) {
+                    let (bytes, count) = sizes.entry(variable.name).or_default();
+                    *bytes += range.length;
+                    *count += 1;
+                }
+            }
+        }
+        for (name, cost) in &mut plan.fields {
+            let (bytes, count) = sizes.get(name).copied().unwrap_or_default();
+            cost.bytes = bytes / count.max(1) * cost.requests;
+        }
+        Ok(Some(plan))
+    }
+
+    /// Loads what is not here yet. A repeated call continues after any failure.
+    pub async fn load(self: &Arc<Self>, start: UtcSecond) -> Result<Report, LoadError> {
+        self.load_without(start, &[]).await
+    }
+
+    /// Like `load`, but for all leads and members some fields are left out.
+    pub async fn load_without(
+        self: &Arc<Self>,
+        start: UtcSecond,
+        left_out: LeftOut,
+    ) -> Result<Report, LoadError> {
+        self.check_start(start)?;
+        let run = Arc::new(self.prepare(start, left_out).await?);
         let step = usize::try_from(self.product.step_h).unwrap_or(usize::MAX);
         let leads = (0..=self.last_lead_h).step_by(step);
         let members = self.product.members.files();
@@ -395,6 +535,7 @@ impl Loader {
             report.known += file.known;
             report.rejected += file.rejected;
             report.failures.append(&mut file.failures);
+            report.is_broken |= file.is_broken;
             match result {
                 // The first reason explains the others.
                 Err(error) => {
@@ -412,7 +553,11 @@ impl Loader {
     }
 
     /// Finds out what is here already and where the model surface is.
-    async fn prepare(self: &Arc<Self>, start: UtcSecond) -> Result<Run, LoadError> {
+    async fn prepare(
+        self: &Arc<Self>,
+        start: UtcSecond,
+        left_out: LeftOut,
+    ) -> Result<Run, LoadError> {
         let known = self.known(self.product, start)?;
         let control = match self.product.control {
             Some(control) => self.known(control, start)?,
@@ -444,6 +589,7 @@ impl Loader {
             geometry,
             known: keys(known),
             control: keys(control),
+            left_out,
         })
     }
 
@@ -472,14 +618,18 @@ impl Loader {
         };
         let no_surface = |error: FieldError| match error {
             FieldError::Stop(error) => error,
+            FieldError::Broken(url, failed) => LoadError::Download {
+                url,
+                source: Box::new(failed),
+            },
             other => LoadError::NoSurface(other.to_string()),
         };
-        let (url, index_url) = self.urls(start, 0, member);
+        let (url, index_url) = self.urls(start, 0, member)?;
         let (index, _, first_seen) = self
             .index(&index_url)
             .await
             .map_err(no_surface)?
-            .ok_or_else(|| LoadError::NoSurface("the run is not published yet".to_owned()))?;
+            .ok_or(LoadError::Unpublished)?;
         let (range, periods) = find(self.product, &index, &wish, start)
             .map_err(|error| LoadError::NoSurface(error.to_string()))?;
         let (answer, received_at) = self.message(&url, range, None).await.map_err(no_surface)?;
@@ -516,6 +666,7 @@ impl Loader {
             geometry,
             known: Vec::new(),
             control: Vec::new(),
+            left_out: &[],
         };
         let taken = self
             .describe(
@@ -545,6 +696,9 @@ impl Loader {
         let mut known = 0;
         let mut wishes = Vec::new();
         for variable in &self.product.variables {
+            if run.left_out.contains(&variable.name) {
+                continue;
+            }
             for periods in variable.wanted(lead_h) {
                 let times = periods
                     .iter()
@@ -596,7 +750,7 @@ impl Loader {
             field: field.to_string(),
             reason: reason.to_string(),
         };
-        let (url, index_url) = self.urls(run.start, lead_h, member);
+        let (url, index_url) = self.urls(run.start, lead_h, member)?;
         // A file may be replaced while it is read, then everything starts again.
         for is_last in [false, true] {
             report.failures.clear();
@@ -609,6 +763,7 @@ impl Loader {
                 }
                 Err(FieldError::Stop(error)) => return Err(error),
                 Err(error) => {
+                    report.is_broken |= matches!(error, FieldError::Broken(..));
                     report.failures.push(failure(&"index", &error));
                     return Ok(());
                 }
@@ -666,7 +821,10 @@ impl Loader {
                         }
                         Ok(None) | Err(_) => is_changed = true,
                     },
-                    FieldError::Broken(_) => broken += 1,
+                    FieldError::Broken(..) => {
+                        report.is_broken = true;
+                        broken += 1;
+                    }
                     FieldError::Damaged(_) => {}
                 }
                 // Not only this field is out of reach.
@@ -768,7 +926,7 @@ impl Loader {
             limit: INDEX_MAX_BYTES,
             purpose: Purpose::Service,
         };
-        match self.downloader.get(&self.provider, &ask).await {
+        match self.get(&ask).await {
             Ok(answer) => {
                 let seen = self.now()?;
                 let index = match self.product.publisher {
@@ -799,7 +957,7 @@ impl Loader {
             limit: MESSAGE_MAX_BYTES,
             purpose: Purpose::Data,
         };
-        let answer = self.downloader.get(&self.provider, &ask).await;
+        let answer = self.get(&ask).await;
         let answer = answer.map_err(|failed| judged(url, failed))?;
         Ok((answer, self.now()?))
     }
@@ -813,7 +971,7 @@ impl Loader {
         periods: Vec<Period>,
     ) -> Result<Cut, FieldError> {
         // Nobody closes the semaphore.
-        let _place = self.decoders.acquire().await;
+        let _place = DECODING.acquire().await;
         let body = answer.body.clone();
         let field = (self.product, wish.variable, wish.member);
         spawn_blocking(move || cut(&body, field, run, &periods))
@@ -822,12 +980,15 @@ impl Loader {
     }
 
     /// Of a file and of its index.
-    fn urls(&self, run: UtcSecond, lead_h: u32, member: Option<u8>) -> (Url, Url) {
-        let (mut file, mut index) = (self.host.clone(), self.host.clone());
-        let paths = self.product.paths(run, lead_h, member);
-        file.set_path(&paths.0);
-        index.set_path(&paths.1);
-        (file, index)
+    fn urls(
+        &self,
+        run: UtcSecond,
+        lead_h: u32,
+        member: Option<u8>,
+    ) -> Result<(Url, Url), LoadError> {
+        let (file, index) = self.product.paths(run, lead_h, member);
+        let base = &self.route.base;
+        Ok((base.join(&file)?, base.join(&index)?))
     }
 }
 
@@ -882,7 +1043,7 @@ pub(super) fn judged(url: &Url, failed: Failed) -> FieldError {
             url: url.to_string(),
             source: Box::new(failed),
         }),
-        _ if failed.poll_after.is_some() => FieldError::Broken(failed),
+        _ if failed.poll_after.is_some() => FieldError::Broken(url.to_string(), failed),
         _ => FieldError::Damaged(failed.to_string()),
     }
 }
