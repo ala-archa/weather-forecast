@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{Clock, ClockError, ClockGuard, ClockReading, LabClock, SystemClock};
+use crate::clock::{Clock, ClockError, ClockGuard, ClockReading, LabClock, Synced, SystemClock};
 use crate::config::{Loaded, NodeSettings};
 use crate::domain::UtcInstant;
 use crate::store::{FileLock, Owner};
@@ -29,18 +29,25 @@ pub fn log(name: &str, message: impl fmt::Display) {
 #[derive(Debug)]
 pub struct TrustedClock {
     clock: Box<dyn Clock>,
+    synced: Synced,
     guard: ClockGuard,
 }
 
 impl TrustedClock {
-    /// Trusts the time that the clock shows now.
-    pub fn open<T>(config: &Loaded<T>) -> Result<Self, Box<dyn Error>> {
+    /// Trusts the time that the clock shows now, or as soon as the clock is set.
+    pub fn open<T: NodeSettings>(config: &Loaded<T>) -> Result<Self, Box<dyn Error>> {
         let clock: Box<dyn Clock> = match &config.lab {
             Some(lab) => Box::new(LabClock::open(&lab.clock_file)),
             None => Box::new(SystemClock),
         };
+        // The clock of the stand does not depend on the machine.
+        let file = match &config.lab {
+            Some(_) => None,
+            None => config.node.clock_synced_file(),
+        };
         Ok(Self {
             clock,
+            synced: Synced::by(file),
             guard: ClockGuard::new(config.project.clock.clock_error_s),
         })
     }
@@ -51,7 +58,17 @@ impl TrustedClock {
     }
 
     pub fn now(&mut self) -> Result<UtcInstant, ClockError> {
-        self.guard.now(self.clock.as_ref())
+        let (reading, trust) = self.judge()?;
+        trust.map(|()| reading.utc)
+    }
+
+    /// The guard must not see a clock that is still to be set: it would take the
+    /// correction for a jump.
+    fn judge(&mut self) -> Result<(ClockReading, Result<(), ClockError>), ClockError> {
+        // The other way round the clock could be set between the two.
+        let synced = self.synced.check();
+        let reading = self.clock.read()?;
+        Ok((reading, synced.and_then(|()| self.guard.check(reading))))
     }
 }
 
@@ -63,8 +80,8 @@ const WATCH_PERIOD: Duration = Duration::from_secs(30);
 pub struct SharedClock(Mutex<TrustedClock>);
 
 impl SharedClock {
-    /// Trusts the time that is shown now and watches it from then on.
-    pub fn open<T>(config: &Loaded<T>) -> Result<Arc<Self>, Box<dyn Error>> {
+    /// Trusts the time like `TrustedClock` and watches it from then on.
+    pub fn open<T: NodeSettings>(config: &Loaded<T>) -> Result<Arc<Self>, Box<dyn Error>> {
         let shared = Arc::new(Self(Mutex::new(TrustedClock::open(config)?)));
         let watched = Arc::clone(&shared);
         thread::Builder::new().spawn(move || {
@@ -79,9 +96,8 @@ impl SharedClock {
     /// Both clocks at one moment and whether the wall clock can be trusted.
     pub fn reading(&self) -> Result<(ClockReading, bool), ClockError> {
         let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let reading = clock.clock.read()?;
-        let is_trusted = clock.guard.check(reading).is_ok();
-        Ok((reading, is_trusted))
+        let (reading, trust) = clock.judge()?;
+        Ok((reading, trust.is_ok()))
     }
 
     /// The time, absent while the clock cannot be trusted.
@@ -124,8 +140,12 @@ impl Node {
             stream: config.node.stream().to_string(),
         };
         owner.claim(root)?;
-        let now = clock.now()?;
-        log(name, format_args!("started at {}", now.second()));
+        match clock.now() {
+            Ok(now) => log(name, format_args!("started at {}", now.second())),
+            // What needs no time works already, the rest waits.
+            Err(ClockError::NotSynced) => log(name, "started, the clock is not set yet"),
+            Err(error) => return Err(error.into()),
+        }
         Ok(Self {
             name,
             clock,
@@ -164,5 +184,38 @@ impl Node {
             }
             thread::sleep(TICK);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ManualClock;
+
+    #[test]
+    fn setting_the_clock_after_a_start_is_not_a_jump() {
+        let file = std::env::temp_dir().join(format!("ala-node-synced-{}", std::process::id()));
+        let _ = fs::remove_file(&file);
+        let clock = Arc::new(ManualClock::new("2026-12-31T00:17:01Z".parse().unwrap()));
+        let mut trusted = TrustedClock {
+            clock: Box::new(Arc::clone(&clock)),
+            synced: Synced::by(Some(&file)),
+            guard: ClockGuard::new(120),
+        };
+        for _ in 0..3 {
+            assert!(matches!(trusted.now(), Err(ClockError::NotSynced)));
+            // It is shown all the same, for the journal.
+            assert!(trusted.shown().is_ok());
+            clock.advance(30).unwrap();
+        }
+        clock.step(4 * 3600).unwrap();
+        assert!(trusted.now().is_err());
+        fs::write(&file, "").unwrap();
+        let now = trusted.now().unwrap();
+        assert_eq!(now, "2026-12-31T04:18:31Z".parse().unwrap());
+        // From here on a step is a jump again.
+        clock.step(4 * 3600).unwrap();
+        assert!(matches!(trusted.now(), Err(ClockError::Jumped(_))));
+        fs::remove_file(&file).unwrap();
     }
 }

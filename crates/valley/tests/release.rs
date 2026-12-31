@@ -557,10 +557,13 @@ impl Stand {
 fn server_does_not_start_without_what_it_needs() {
     let stand = Stand::new("refusals", 1);
     stand.change("mode: shadow", "mode: operational");
+    let (unset, set) = ("clock_synced_file: null", "clock_synced_file: /none");
+    stand.change(unset, set);
     stand.change("edge.test", "edge.ala.kg");
     assert!(stand.refusal().contains("use shadow"));
     assert!(!stand.base.join("root/lock").exists());
     stand.change("mode: operational", "mode: shadow");
+    stand.change(set, unset);
 
     let data = stand.base.join("geodata");
     stand.change("/srv/ala-geodata", "geodata");

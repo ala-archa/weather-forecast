@@ -109,6 +109,7 @@ pub trait NodeSettings {
     fn mode(&self) -> Mode;
     fn stream(&self) -> &StreamId;
     fn root(&self) -> &Path;
+    fn clock_synced_file(&self) -> Option<&Path>;
 }
 
 impl NodeSettings for ValleySettings {
@@ -123,6 +124,10 @@ impl NodeSettings for ValleySettings {
     fn root(&self) -> &Path {
         &self.root
     }
+
+    fn clock_synced_file(&self) -> Option<&Path> {
+        self.clock_synced_file.as_deref()
+    }
 }
 
 impl NodeSettings for EdgeSettings {
@@ -136,6 +141,10 @@ impl NodeSettings for EdgeSettings {
 
     fn root(&self) -> &Path {
         &self.root
+    }
+
+    fn clock_synced_file(&self) -> Option<&Path> {
+        self.clock_synced_file.as_deref()
     }
 }
 

@@ -1,0 +1,24 @@
+[Unit]
+Description=Ala-Archa: tells when the clock is set after a start
+StartLimitIntervalSec=0
+
+[Service]
+User=ala
+Group=ala
+ExecStart=/bin/sh /opt/ala/current/bin/clock-synced.sh /run/ala-clock/synced
+Restart=always
+RestartSec=5
+RuntimeDirectory=ala-clock
+# Only a restart of the machine makes the clock doubtful again.
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

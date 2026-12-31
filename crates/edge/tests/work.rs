@@ -62,12 +62,15 @@ fn node_does_not_start_without_what_it_needs() {
     let map = node("work-refusals");
     let edit = |from: &str, to: &str| map.edit("edge", from, to);
     edit("mode: shadow", "mode: operational");
+    let (unset, set) = ("clock_synced_file: null", "clock_synced_file: /none");
+    edit(unset, set);
     edit("127.0.0.1:9443", "10.0.0.2:9443");
     edit("valley.test", "valley.ala.kg");
     for service in ["run", "map"] {
         assert!(refusal(&map, service).contains("use shadow"), "{service}");
     }
     edit("mode: operational", "mode: shadow");
+    edit(set, unset);
     edit("10.0.0.2:9443", "127.0.0.1:0");
     assert!(refusal(&map, "run").contains("sync.listen"));
     edit("127.0.0.1:0", "127.0.0.1:9443");
@@ -203,6 +206,36 @@ fn trouble_with_the_camera_does_not_stop_the_journal() {
         assert!(!map.edge.dir.join("work/camera").exists());
         assert_eq!(analyses.load(Ordering::SeqCst), 0);
     }
+}
+
+#[test]
+fn nothing_is_trusted_until_the_clock_is_set() {
+    let mut map = node("work-unset-clock");
+    let file = map.edge.dir.join("synced");
+    let set = format!("clock_synced_file: {}", file.display());
+    map.edit("edge", "clock_synced_file: null", &set);
+    let mut server = started(&map);
+    assert!(journal(&map).contains("the clock is not set yet"));
+    wait(&map, &mut server, || {
+        journal(&map).contains("time is unknown")
+    });
+
+    let shown = command(&map, "map");
+    map.run(shown);
+    let state = |map: &Map| {
+        let status = map.request("GET", "/map/v1/status");
+        let status: Value = serde_json::from_str(&status.body).unwrap();
+        status["state"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(state(&map), "clock_unknown");
+
+    // Neither of the two is started again.
+    fs::write(&file, "").unwrap();
+    wait(&map, &mut server, || {
+        journal(&map).contains("clock is trusted again") && state(&map) == "empty"
+    });
+    fs::remove_file(&file).unwrap();
+    assert_eq!(state(&map), "empty");
 }
 
 #[test]

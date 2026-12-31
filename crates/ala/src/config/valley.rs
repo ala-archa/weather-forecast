@@ -16,6 +16,8 @@ pub struct ValleySettings {
     pub mode: Mode,
     pub stream: StreamId,
     pub root: PathBuf,
+    /// Appears once the clock is set after a start of the machine, see `TrustedClock`.
+    pub clock_synced_file: Option<PathBuf>,
     pub threads: u32,
     pub memory_mib: u32,
     pub terrain: ValleyTerrain,
@@ -105,6 +107,8 @@ pub(super) struct Raw {
     mode: Mode,
     stream: String,
     root: PathBuf,
+    #[serde(default)]
+    clock_synced_file: Option<PathBuf>,
     threads: u32,
     memory_mib: u32,
     terrain: ValleyTerrain,
@@ -134,6 +138,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     check.node_mode(raw.mode);
     let stream = check.stream(&raw.stream);
     let root = check.root(&raw.root);
+    check.clock_synced_file(raw.clock_synced_file.as_deref(), raw.mode);
     check.range("threads", raw.threads, 1..=1024);
     check.range("memory_mib", raw.memory_mib, 512..=1_048_576);
     let terrain = ValleyTerrain {
@@ -148,6 +153,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
         mode: raw.mode,
         stream,
         root,
+        clock_synced_file: raw.clock_synced_file,
         threads: raw.threads,
         memory_mib: raw.memory_mib,
         terrain,

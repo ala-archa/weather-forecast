@@ -14,6 +14,8 @@ pub struct EdgeSettings {
     pub mode: Mode,
     pub stream: StreamId,
     pub root: PathBuf,
+    /// Appears once the clock is set after a start of the machine, see `TrustedClock`.
+    pub clock_synced_file: Option<PathBuf>,
     pub sync: EdgeSync,
     pub map: EdgeMap,
     pub local: EdgeLocal,
@@ -86,6 +88,8 @@ pub(super) struct Raw {
     mode: Mode,
     stream: String,
     root: PathBuf,
+    #[serde(default)]
+    clock_synced_file: Option<PathBuf>,
     sync: EdgeSync,
     map: EdgeMap,
     local: RawLocal,
@@ -113,6 +117,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<EdgeSettings, Vec<Problem>>
     check.node_mode(raw.mode);
     let stream = check.stream(&raw.stream);
     let root = check.root(&raw.root);
+    check.clock_synced_file(raw.clock_synced_file.as_deref(), raw.mode);
     check_sync(&mut check, &raw.sync, raw.mode);
     check_map(&mut check, &raw.map);
     check.ensure(
@@ -125,6 +130,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<EdgeSettings, Vec<Problem>>
         mode: raw.mode,
         stream,
         root,
+        clock_synced_file: raw.clock_synced_file,
         sync: raw.sync,
         map: raw.map,
         local,

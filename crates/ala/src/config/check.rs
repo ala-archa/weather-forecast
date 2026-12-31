@@ -103,6 +103,18 @@ impl<'a> Check<'a> {
         root
     }
 
+    /// Nobody has to set the clock of a developer, a machine at work needs a proof.
+    pub(super) fn clock_synced_file(&mut self, path: Option<&Path>, mode: Mode) {
+        match path {
+            Some(path) => self.absolute("clock_synced_file", path),
+            None => self.ensure(
+                mode != Mode::Operational,
+                "clock_synced_file",
+                "must be set in operational mode",
+            ),
+        }
+    }
+
     pub(super) fn absolute(&mut self, field: &str, path: &Path) {
         self.ensure(path.is_absolute(), field, "path must be absolute");
     }

@@ -2,6 +2,7 @@ version: 1
 mode: shadow
 stream: compact-shadow-v1
 root: /srv/ala
+clock_synced_file: null
 threads: 20
 memory_mib: 43008
 terrain:

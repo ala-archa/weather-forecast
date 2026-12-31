@@ -7,7 +7,7 @@ set -eu
 umask 022
 [ "$#" = 4 ] || { sed -n '2,5s/^# //p' "$0" >&2; exit 2; }
 role=$1 target=$2 sources=$3 out=$4
-case $role in edge) units='edge map';; valley) units=valley;; *) echo "unknown node $role" >&2; exit 2;; esac
+case $role in edge) units='clock edge map';; valley) units='clock valley';; *) echo "unknown node $role" >&2; exit 2;; esac
 # GDAL belongs to the machine of the valley, it is not carried to another processor.
 [ "$role" = edge ] || [ "$target" = "$(rustc -vV | sed -n 's/^host: //p')" ] || {
     echo 'the valley server is built only for the machine it is built on' >&2; exit 2; }
@@ -31,11 +31,13 @@ name="ala-$role-$version-$sources-${target%%-*}"
 tree="$out/$name"
 mkdir -p "$tree/bin" "$tree/config" "$tree/units"
 cp "$CARGO_TARGET_DIR/$target/release/$role" "$tree/bin/"
+cp deploy/clock-synced.sh "$tree/bin/"
 chmod 755 "$tree/bin/$role"
 for unit in $units; do cp "deploy/ala-$unit.service" "$tree/units/"; done
 cp config/project.yaml "$tree/config/"
 # There systemd puts the secrets of a service.
-sed "s,/run/credentials/ala/,/run/credentials/ala-$role.service/," "config/$role.yaml" \
+sed -e "s,/run/credentials/ala/,/run/credentials/ala-$role.service/," \
+    -e 's,^clock_synced_file: null$,clock_synced_file: /run/ala-clock/synced,' "config/$role.yaml" \
     > "$tree/config/$role.yaml"
 cp deploy/install.sh deploy/README.md "$tree/"
 cat > "$tree/BUILD" <<EOF

@@ -2,6 +2,7 @@ version: 1
 mode: shadow
 stream: compact-shadow-v1
 root: /var/lib/ala
+clock_synced_file: null
 sync:
   listen: "127.0.0.1:9443"
   server_cert: /run/credentials/ala/edge.pem

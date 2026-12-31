@@ -927,6 +927,10 @@ fn values_out_of_range() {
 fn operational_mode_rejects_sample_addresses() {
     let on = ("mode: shadow", "mode: operational");
     let test = "operational";
+    let synced = (
+        "clock_synced_file: null",
+        "clock_synced_file: /run/ala-clock/synced",
+    );
 
     let url = "https://edge.test:9443";
     for (host, reason) in [
@@ -935,24 +939,42 @@ fn operational_mode_rejects_sample_addresses() {
         ("https://127.0.0.1:9443", "loopback"),
         ("https://[::1]:9443", "loopback"),
     ] {
-        assert_rejected(test, "valley", &[on, (url, host)], "link.url", reason);
+        assert_rejected(
+            test,
+            "valley",
+            &[on, synced, (url, host)],
+            "link.url",
+            reason,
+        );
     }
-    let valley = altered(test, "valley", &[on, (url, "https://10.0.0.7:9443")]);
+    let address = (url, "https://10.0.0.7:9443");
+    let (field, needed) = ("clock_synced_file", "operational mode");
+    assert_rejected(test, "valley", &[on, address], field, needed);
+    let relative = (synced.0, "clock_synced_file: synced");
+    assert_rejected(test, "edge", &[relative], field, "absolute");
+    let valley = altered(test, "valley", &[on, address, synced]);
     assert_eq!(load("valley", &valley), Ok(()));
 
     let listen = ("127.0.0.1:9443", "10.0.0.7:9443");
     let san = ("valley.test", "valley.ala.kg");
-    assert_rejected(test, "edge", &[on, san], "sync.listen", "loopback");
-    assert_rejected(test, "edge", &[on, listen], "sync.client_san", "test host");
+    assert_rejected(test, "edge", &[on, san, listen], field, needed);
+    assert_rejected(test, "edge", &[on, synced, san], "sync.listen", "loopback");
+    assert_rejected(
+        test,
+        "edge",
+        &[on, synced, listen],
+        "sync.client_san",
+        "test host",
+    );
     let any = ("127.0.0.1:9443", "0.0.0.0:9443");
     assert_rejected(
         test,
         "edge",
-        &[on, san, any],
+        &[on, synced, san, any],
         "sync.listen",
         "one interface",
     );
-    let edge = altered(test, "edge", &[on, san, listen]);
+    let edge = altered(test, "edge", &[on, synced, san, listen]);
     assert_eq!(load("edge", &edge), Ok(()));
 }
 

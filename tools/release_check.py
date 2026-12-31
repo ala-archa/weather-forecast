@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -54,6 +55,12 @@ esac
 CP = """#!/bin/sh
 case " $* " in *" --parents "*) /bin/cp "$@"; echo 'no space left' >&2; exit 1;; esac
 exec /bin/cp "$@"
+"""
+
+
+# The clock is not set until the test says so.
+TIMEDATECTL = """#!/bin/sh
+[ -f /srv/clock-is-set ] && echo yes || echo no
 """
 
 
@@ -132,6 +139,11 @@ def main():
         place.mkdir()
     (TOOLS / "systemctl").write_text(SYSTEMCTL)
     (TOOLS / "systemctl").chmod(0o755)
+    (TOOLS / "timedatectl").write_text(TIMEDATECTL)
+    (TOOLS / "timedatectl").chmod(0o755)
+    # The units get it from systemd.
+    sh("mount", "-t", "tmpfs", "tmpfs", "/run")
+    Path("/run/ala-clock").mkdir()
     os.environ.update(PATH=f"{TOOLS}:{os.environ['PATH']}", ALA_UNITS_DIR=str(UNITS),
                       ALA_SETTLE_S="2", ALA_SPARE_KIB="1024")
     for side in ("old", "new"):
@@ -164,7 +176,15 @@ def main():
     install("add", str(unpacked / first))
     settle(OPT / "versions" / first / "config")
     install("use", first)
+    assert status()["state"] == "clock_unknown"
+    Path("/srv/clock-is-set").touch()
+    for _ in range(100):
+        if status()["state"] == "empty":
+            break
+        time.sleep(0.1)
     assert status()["state"] == "empty"
+    # Later the kernel may forget it without the network, that changes nothing.
+    Path("/srv/clock-is-set").unlink()
     # What must survive: the number of the last release and the journal with its queue.
     query("state.db", "UPDATE state SET high_water = 7")
     epoch = query("journal.db", "SELECT epoch FROM journal")
@@ -234,9 +254,16 @@ def main():
     certify("new", ["new"])
     assert calls("new", "new") and not calls("new", "old")
     print("the authority is changed without a break")
-    for unit in ("ala-edge.service", "ala-map.service"):
+    for unit in ("ala-clock.service", "ala-edge.service", "ala-map.service"):
         sh("systemctl", "stop", unit)
         assert "panicked" not in log(unit)
 
 
-main()
+try:
+    main()
+except AssertionError as error:
+    traceback.print_exc()
+    # In the words of cargo, for `breakages.py`.
+    place = [one for one in traceback.extract_tb(error.__traceback__) if one.name == "main"][-1]
+    print(f"test release_check::line_{place.lineno} ... FAILED")
+    sys.exit(1)

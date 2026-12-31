@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::time::{ClockId, clock_gettime};
@@ -20,6 +20,8 @@ const NANOS_PER_SECOND: u128 = 1_000_000_000;
 pub enum ClockError {
     #[error("system clock is outside of the supported range")]
     OutOfRange,
+    #[error("clock has not been set since the start of the machine")]
+    NotSynced,
     #[error("clock jumped by {0} s and cannot be trusted")]
     Jumped(i64),
     #[error("{}: {source}", path.display())]
@@ -41,6 +43,12 @@ pub struct ClockReading {
 
 pub trait Clock: fmt::Debug + Send + Sync {
     fn read(&self) -> Result<ClockReading, ClockError>;
+}
+
+impl<T: Clock + ?Sized> Clock for Arc<T> {
+    fn read(&self) -> Result<ClockReading, ClockError> {
+        (**self).read()
+    }
 }
 
 /// Clock of the operating system.
@@ -219,10 +227,34 @@ impl Clock for LabClock {
     }
 }
 
+/// Whether something has set the clock since the machine was started.
+///
+/// A Raspberry Pi has no clock of its own and starts with the time of its last stop. The
+/// service of time leaves a file once the clock is right, the file is gone after a restart
+/// of the machine. The proof is not asked for again: without the network the kernel forgets
+/// that it was synchronized in several hours, while the clock goes on well enough.
+#[derive(Debug)]
+pub struct Synced(Option<PathBuf>);
+
+impl Synced {
+    /// Without a file the clock is taken as it is.
+    pub fn by(file: Option<&Path>) -> Self {
+        Self(file.map(Path::to_path_buf))
+    }
+
+    pub fn check(&mut self) -> Result<(), ClockError> {
+        if self.0.as_deref().is_some_and(|file| !file.is_file()) {
+            return Err(ClockError::NotSynced);
+        }
+        self.0 = None;
+        Ok(())
+    }
+}
+
 /// Refuses time after the wall clock was changed.
 ///
 /// Trust returns when the clock is set back, or with a new guard after a restart.
-/// A clock that is already wrong at the start is not detected here.
+/// A clock that is already wrong at the start is not detected here, see `Synced`.
 #[derive(Debug)]
 pub struct ClockGuard {
     tolerance_s: u32,
@@ -352,6 +384,23 @@ mod tests {
             clock.step(-jump).unwrap();
             assert!(guard.now(&clock).is_ok());
         }
+    }
+
+    #[test]
+    fn clock_is_right_only_after_the_file_appears() {
+        let file = std::env::temp_dir().join(format!("ala-synced-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        assert!(Synced::by(None).check().is_ok());
+        let mut synced = Synced::by(Some(&file));
+        for _ in 0..2 {
+            assert!(matches!(synced.check(), Err(ClockError::NotSynced)));
+        }
+        std::fs::write(&file, "").unwrap();
+        synced.check().unwrap();
+        // The proof stays, a new process has to look for the file again.
+        std::fs::remove_file(&file).unwrap();
+        synced.check().unwrap();
+        assert!(Synced::by(Some(&file)).check().is_err());
     }
 
     #[test]
