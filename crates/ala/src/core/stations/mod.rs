@@ -4,6 +4,7 @@
 //! The rules were fixed in `reports/57-protocol.md` before the first result.
 
 mod blocks;
+mod carried;
 mod neighbours;
 mod outage;
 mod regional;
@@ -12,6 +13,7 @@ mod site;
 mod trial;
 
 pub use self::blocks::interval;
+pub use self::carried::{Carried, PARTS, carried, conclude};
 pub use self::neighbours::{Factors, Own, Question, Ways, learn, own, ways};
 pub use self::outage::{OUTAGES_H, Outages};
 pub use self::regional::{Place, Regional, Withheld, regional};

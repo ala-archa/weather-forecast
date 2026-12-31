@@ -1545,3 +1545,69 @@ fn t15_stations_are_compared_out_of_the_journal() {
     ];
     assert_eq!(found, expected);
 }
+
+#[test]
+fn t15_places_without_a_sensor_are_tried_in_turn() {
+    let valley = with_stations("transfer");
+    let report = valley.replay("operational", [-576, 0, 1], "report");
+    let of = |withheld: &str, method: &str, columns: &[&str]| {
+        let cells = [
+            ("composition", MIX),
+            ("lead", "3"),
+            ("withheld", withheld),
+            ("method", method),
+        ];
+        report.rows("transfer.csv", &cells, columns)
+    };
+    let columns = ["station", "n_taught", "n_planned", "decision"];
+    let found = of("station", "regional", &columns);
+    let names = [
+        "hut",
+        "isoc/Golubin",
+        "isoc/Big Ala-Archa",
+        "isoc/Adygene",
+        "all",
+    ];
+    let of_row = |cell: usize| {
+        found
+            .iter()
+            .map(|row| row[cell].as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of_row(0), names);
+    assert!(found.iter().all(|row| row[3] == "insufficient"));
+    assert_eq!(of_row(2), ["135", "135", "135", "135", ""]);
+    assert!(
+        found[..4]
+            .iter()
+            .all(|row| row[1].parse::<usize>().unwrap() > 300)
+    );
+
+    // Nobody is left to learn from.
+    let found = of(
+        "valley",
+        "regional",
+        &["n_taught", "factor", "n_paired", "decision"],
+    );
+    let nothing = ["0", "", "0", "insufficient"];
+    assert_eq!(found[..4], [nothing; 4]);
+    assert_eq!(found[4], ["", "", "", "insufficient"]);
+
+    // The hut is never the place, and both parts are judged in the same hours.
+    let columns = ["station", "factor", "n_paired", "mae_control"];
+    let (half, whole) = (
+        of("station", "hut_0.5", &columns),
+        of("station", "hut_1", &columns),
+    );
+    assert_eq!((half.len(), whole.len()), (4, 4));
+    assert_eq!(
+        (&half[1][0], &half[1][1]),
+        (&names[2].to_owned(), &"0.500000".to_owned())
+    );
+    for (half, whole) in half.iter().zip(&whole) {
+        assert_eq!((&half[0], &half[2..]), (&whole[0], &whole[2..]));
+    }
+    // The last three hours are not over yet, and a station without measurements has none.
+    assert_eq!(half[0][2], "0");
+    assert_eq!(half[2][2], "132");
+}

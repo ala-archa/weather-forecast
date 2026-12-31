@@ -9,8 +9,8 @@ use std::fs;
 
 use ala::core::stations::{
     Decision, Hourly, Judged, LEADS, Measured, OUTAGES_H, Outages, Own, Place, Question, Site,
-    Split, Told, Version, Ways, Withheld, daily_change, judge, learn, own, regional, relation,
-    ways, without_cycle,
+    Split, Told, Version, Ways, Withheld, carried, conclude, daily_change, judge, learn, own,
+    regional, relation, ways, without_cycle,
 };
 use ala::domain::{Sha256Digest, UtcHour, UtcInstant, UtcSecond};
 use ala::geo::LonLat;
@@ -387,4 +387,49 @@ fn t15_neighbour_instead_of_the_hut_is_not_proved() {
         ([2150.0, 2293.0], (0, 0)),
     ];
     assert_eq!(of(3, 48).each_ref().map(numbers), expected);
+}
+
+#[test]
+fn t15_usual_error_of_the_hut_does_not_suit_all_stations() {
+    let archive = Archive::read();
+    let points = Archive::points();
+    let places = archive.places(&points);
+    let (split, cutoffs) = (Archive::split(), archive.cutoffs());
+    let mae = LEADS.map(|lead| {
+        [0, 1].map(|part| {
+            let of = |place: &Place<'_>| {
+                let hut = places[0].site;
+                let found = carried(hut, place.site, lead, split, &cutoffs, archive.as_of);
+                let measured = place.site.measured(archive.as_of);
+                judge(split.from, &found[part].duels, &measured)
+            };
+            let judged: Vec<Judged> = places[1..].iter().map(of).collect();
+            let dates = if lead == 24 { 10 } else { 11 };
+            assert!(
+                judged
+                    .iter()
+                    .all(|one| (one.dates, one.blocks) == (dates, 2))
+            );
+            let decisions: Vec<_> = judged.iter().map(|one| one.decision).collect();
+            let decisions: Vec<_> = places[1..].iter().zip(decisions).collect();
+            assert_eq!(conclude(&decisions), Decision::Insufficient);
+            judged.iter().map(|one| numbers(one).0).collect::<Vec<_>>()
+        })
+    });
+    let [half, whole] = &mae[1];
+    assert_eq!(
+        *half,
+        [[1678.0, 2367.0], [1595.0, 1977.0], [1120.0, 1250.0]]
+    );
+    assert_eq!(
+        *whole,
+        [[1327.0, 2367.0], [1601.0, 1977.0], [1499.0, 1250.0]]
+    );
+    // The whole error is too much for Adygene at every lead, the half for nobody.
+    let is_worse = |[method, control]: &[f64; 2]| method > control;
+    for [half, whole] in &mae {
+        assert_eq!(half.iter().filter(|one| is_worse(one)).count(), 0);
+        let worse: Vec<_> = whole.iter().map(is_worse).collect();
+        assert_eq!(worse, [false, false, true]);
+    }
 }

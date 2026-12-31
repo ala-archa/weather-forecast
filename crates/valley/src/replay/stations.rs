@@ -11,8 +11,9 @@ use std::fmt::Write as _;
 
 use ala::config::{Loaded, ValleySettings};
 use ala::core::stations::{
-    Factors, Hourly, Judged, Kind, LEADS, Measured, OUTAGES_H, Outages, Own, Question, Site, Split,
-    Told, Version, Ways, daily_change, judge, learn, own, relation, ways, without_cycle,
+    Carried, Decision, Duel, Factors, Hourly, Judged, Kind, LEADS, Measured, OUTAGES_H, Outages,
+    Own, PARTS, Place, Question, Site, Split, Told, Version, Ways, Withheld, carried, conclude,
+    daily_change, judge, learn, own, regional, relation, ways, without_cycle,
 };
 use ala::domain::{Reading, Sha256Digest, SourceId, TimeError, UtcHour, UtcInstant};
 use ala::ingest::isoc::{self, ISOC, STREAMS, between_window, station_label};
@@ -37,6 +38,13 @@ const KINDS: [(&str, Change); 3] = [
     ("daily_change", daily_change),
     ("without_cycle", without_cycle),
 ];
+
+/// All stations with a column stand in the basin of one river. The specification does not
+/// tell, it is the map that does.
+const VALLEY: &str = "Ala-Archa";
+
+/// The lead, the times and all cutoffs.
+type Trial<'a> = (u32, (Span, Split), &'a [UtcHour]);
 
 /// Files of a report by their names.
 pub type Tables = Vec<(&'static str, String)>;
@@ -78,6 +86,11 @@ pub fn tables(
                       n_dates,n_blocks,n_spells,mae,bias,mae_control,bias_control,delta_mae,\
                       ci_lo,ci_hi,missed,missed_control,decision\n"
         .to_owned();
+    let mut transfers = "run_id,availability_mode,composition,lead,withheld,method,station,\
+                         judged_from,n_taught,factor,n_planned,n_paired,n_dates,n_blocks,\
+                         n_spells,mae,bias,mae_control,bias_control,delta_mae,ci_lo,ci_hi,\
+                         missed,missed_control,decision\n"
+        .to_owned();
     for name in neighbour_variants() {
         let columns: Vec<Column> = stations
             .iter()
@@ -86,14 +99,9 @@ pub fn tables(
         for lead in LEADS {
             let head = format!("{head},{name},{lead}");
             related(&mut relations, &head, (&stations, &columns), lead, span);
-            tried(
-                &mut trials,
-                &head,
-                (&stations, &columns),
-                lead,
-                (span, split),
-                &cutoffs,
-            );
+            let trial = (lead, (span, split), cutoffs.as_slice());
+            tried(&mut trials, &head, (&stations, &columns), trial);
+            transferred(&mut transfers, &head, (&stations, &columns), trial);
         }
     }
     let coverage = coverage(&head, &stations, (span, split), &cutoffs);
@@ -101,6 +109,7 @@ pub fn tables(
         ("stations.csv", relations),
         ("neighbours.csv", trials),
         ("station_outages.csv", coverage),
+        ("transfer.csv", transfers),
     ])
 }
 
@@ -381,9 +390,7 @@ fn tried(
     text: &mut String,
     head: &str,
     (stations, columns): (&[Station], &[Column]),
-    lead: u32,
-    (span, split): (Span, Split),
-    cutoffs: &[UtcHour],
+    (lead, (span, split), cutoffs): Trial<'_>,
 ) {
     let mut all = stations.iter().zip(columns);
     let Some((_, hut)) = all.next() else { return };
@@ -431,23 +438,31 @@ fn trial(
 ) {
     let [method, control, sample] = question.names();
     let planned = ways.iter().filter(|one| question.is_about(one)).count();
-    let of = |pair: Option<(f64, f64)>| {
-        let (one, other) = pair.unzip();
-        [number_cell(one), number_cell(other)]
-    };
-    let [both_hut, both_station] = of(factors.both);
-    let [mae, mae_control] = of(judged.mae);
-    let [bias, bias_control] = of(judged.bias);
-    let [low, high] = of(judged.interval);
+    let [both_hut, both_station] = two_cells(factors.both);
     let _ = writeln!(
         text,
-        "{head},{sample},{method},{control},{},{},{},{},{},{both_hut},{both_station},{planned},\
-         {},{},{},{},{mae},{bias},{mae_control},{bias_control},{},{low},{high},{},{},{}",
+        "{head},{sample},{method},{control},{},{},{},{},{},{both_hut},{both_station},{planned},{}",
         split.until,
         split.from,
         factors.taught,
         number_cell(factors.local),
         number_cell(factors.remote),
+        judged_cells(judged),
+    );
+}
+
+fn two_cells(pair: Option<(f64, f64)>) -> [String; 2] {
+    let (one, other) = pair.unzip();
+    [number_cell(one), number_cell(other)]
+}
+
+/// From the number of the hours to the decision.
+fn judged_cells(judged: &Judged) -> String {
+    let [mae, mae_control] = two_cells(judged.mae);
+    let [bias, bias_control] = two_cells(judged.bias);
+    let [low, high] = two_cells(judged.interval);
+    format!(
+        "{},{},{},{},{mae},{bias},{mae_control},{bias_control},{},{low},{high},{},{},{}",
         judged.hours,
         judged.dates,
         judged.blocks,
@@ -456,7 +471,111 @@ fn trial(
         judged.missed.0,
         judged.missed.1,
         judged.decision,
-    );
+    )
+}
+
+/// What the other stations could have done for a place without a sensor. Each of them
+/// plays it in turn, then the whole valley does. Every way ends with a row about all.
+fn transferred(
+    text: &mut String,
+    head: &str,
+    (stations, columns): (&[Station], &[Column]),
+    (lead, (span, split), cutoffs): Trial<'_>,
+) {
+    let places: Vec<Place<'_>> = (stations.iter().zip(columns))
+        .map(|(station, column)| place(station, column))
+        .collect();
+    let mut table = Transfers {
+        text,
+        head: format!("{head},"),
+        from: split.from,
+        as_of: span.as_of,
+    };
+    let of = |withheld| regional(&places, withheld, lead, split, cutoffs, span.as_of);
+    let single = places.iter().map(|one| Withheld::Station(one.id));
+    let single: Vec<_> = single.flat_map(of).collect();
+    let valley = of(Withheld::Valley(VALLEY));
+    for (withheld, found) in [("station", single), ("valley", valley)] {
+        let mut judged = Vec::new();
+        for (place, found) in places.iter().zip(&found) {
+            let taught = (Some(found.taught), found.factor);
+            let row = (withheld, "regional", place);
+            judged.push((place, table.row(row, taught, found.planned, &found.duels)));
+        }
+        table.conclusion((withheld, "regional"), &judged);
+    }
+    let Some((hut, others)) = places.split_first() else {
+        return;
+    };
+    let found = others
+        .iter()
+        .map(|place| carried(hut.site, place.site, lead, split, cutoffs, span.as_of));
+    let found: Vec<[Carried; 2]> = found.collect();
+    for (number, part) in PARTS.into_iter().enumerate() {
+        let method = format!("hut_{part}");
+        let mut judged = Vec::new();
+        for (place, found) in others.iter().zip(&found) {
+            let Some(found) = found.get(number) else {
+                continue;
+            };
+            let row = ("station", method.as_str(), place);
+            let decision = table.row(row, (None, Some(part)), found.planned, &found.duels);
+            judged.push((place, decision));
+        }
+        table.conclusion(("station", &method), &judged);
+    }
+}
+
+fn place<'a>(station: &'a Station, column: &'a Column) -> Place<'a> {
+    Place {
+        id: &station.point.id,
+        lat: station.point.location.lat,
+        lon: station.point.location.lon,
+        height_m: station.point.height_m,
+        valley: Some(VALLEY),
+        site: &column.site,
+    }
+}
+
+struct Transfers<'a> {
+    text: &'a mut String,
+    head: String,
+    from: UtcHour,
+    as_of: UtcHour,
+}
+
+impl Transfers<'_> {
+    fn row(
+        &mut self,
+        (withheld, method, place): (&str, &str, &Place<'_>),
+        (taught, factor): (Option<usize>, Option<f64>),
+        planned: usize,
+        duels: &[Duel],
+    ) -> Decision {
+        let judged = judge(self.from, duels, &place.site.measured(self.as_of));
+        let _ = writeln!(
+            self.text,
+            "{}{withheld},{method},{},{},{},{},{planned},{}",
+            self.head,
+            place.id,
+            self.from,
+            cell(taught),
+            number_cell(factor),
+            judged_cells(&judged),
+        );
+        judged.decision
+    }
+
+    fn conclusion(&mut self, (withheld, method): (&str, &str), judged: &[(&Place<'_>, Decision)]) {
+        let empty = ",".repeat(17);
+        let _ = writeln!(
+            self.text,
+            "{}{withheld},{method},all,{}{empty}{}",
+            self.head,
+            self.from,
+            conclude(judged),
+        );
+    }
 }
 
 /// What was known about the last hours at the judged cutoffs. A measurement that came too
