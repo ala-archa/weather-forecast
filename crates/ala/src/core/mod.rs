@@ -14,6 +14,7 @@ mod interval;
 mod moment;
 mod profile;
 mod scenarios;
+mod score;
 mod shift;
 mod snow;
 mod source;
@@ -40,6 +41,7 @@ pub use self::scenarios::{
     EnsembleRun, EnsembleVoice, Ensembles, HourScenarios, Member, PointScenarios, Scenarios,
     Thresholds,
 };
+pub use self::score::{Case, Errors, Lead, Period, Score, score};
 pub use self::shift::{ModelAir, Shift, Shifted, Unshifted, shifted};
 pub use self::snow::{Crossing, phase};
 pub use self::source::{

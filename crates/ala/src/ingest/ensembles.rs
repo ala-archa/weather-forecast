@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::IFS_COLUMN;
 use super::models::{
-    AT_2_M, AT_10_M, GROUND, LONG_STEP_H, Leads, Meshes, Needed, QUARTER, Quantity,
+    AT_2_M, AT_10_M, Arrivals, GROUND, LONG_STEP_H, Leads, Meshes, Needed, QUARTER, Quantity,
     ReadModelsError, Reader, RunOrigin, Wanted, by_run, origin, schedule,
 };
 use crate::core::{EnsembleRun, Member, Series, Total};
@@ -95,7 +95,7 @@ impl EnsembleFields {
     pub(super) fn read(
         &self,
         (catalog, store): (&Catalog, &SnapshotStore),
-        (oldest, cutoff): (UtcSecond, UtcHour),
+        (oldest, cutoff, arrivals): (UtcSecond, UtcHour, Arrivals<'_>),
         (hours, from): (Interval, UtcSecond),
         places: &[LonLat],
         (meshes, refused): (&mut Meshes, &mut Vec<String>),
@@ -103,10 +103,9 @@ impl EnsembleFields {
         let Ok(source) = self.ensemble.source().parse::<SourceId>() else {
             return Ok(Vec::new());
         };
-        let runs = (oldest, cutoff.start());
-        let known = catalog.known_at(cutoff, &source, runs)?;
+        let known = arrivals.fields(catalog, cutoff, &source, oldest)?;
         let controls = match self.control.map(str::parse) {
-            Some(Ok(source)) => catalog.known_at(cutoff, &source, runs)?,
+            Some(Ok(source)) => arrivals.fields(catalog, cutoff, &source, oldest)?,
             _ => Vec::new(),
         };
         let own_control: BTreeSet<_> = known

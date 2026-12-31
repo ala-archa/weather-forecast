@@ -16,7 +16,7 @@ use ala::config::{ConfigError, Loaded, Terrain, ValleySettings};
 use ala::core::Thresholds;
 use ala::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::CELLS;
-use ala::ingest::{Choice, Models, RunOrigin, read_models};
+use ala::ingest::{Arrivals, Choice, Models, RunOrigin, read_models};
 use ala::node::Node;
 use ala::store::{Catalog, SnapshotStore, read_bounded};
 use ala::wire::{
@@ -162,6 +162,7 @@ fn models(
             gust: forecast.threshold_gust_ms,
         },
         max_age_h: forecast.max_init_age_h,
+        arrivals: Arrivals::Kept,
     };
     let hours = clock.publish_hours + clock.reserve_hours;
     let places = centres(config.project.area.grid())?;

@@ -26,8 +26,8 @@ pub use self::label::{
 };
 pub use self::local::{LocalError, LocalItem, LocalSource};
 pub use self::models::{
-    Choice, Leads, MODELS, ModelFields, Models, Quantity, ReadModelsError, RunOrigin, Wanted,
-    read_models,
+    Arrivals, Choice, Leads, MODELS, ModelFields, Models, Quantity, ReadModelsError, RunOrigin,
+    Wanted, read_models,
 };
 pub use self::outing::{
     Absence, Difference, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, Kept, Lost, OutingError,

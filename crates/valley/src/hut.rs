@@ -11,7 +11,7 @@ use ala::core::{
 };
 use ala::domain::{Family, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::Fit;
-use ala::ingest::{Choice, ControlPoint, Models, RunOrigin, read_models};
+use ala::ingest::{Arrivals, Choice, ControlPoint, Models, RunOrigin, read_models};
 use ala::store::{Admission, Catalog, ForecastKey, ForecastLog, FrozenHour, SnapshotStore};
 
 /// Inputs of a forecast. The hours name the runs by their positions in it.
@@ -149,6 +149,13 @@ struct LineDetails {
     runs: [Option<usize>; 3],
 }
 
+/// Contents of a forecast for the journal.
+#[derive(Debug, PartialEq)]
+pub struct Calculated {
+    pub details: String,
+    pub hours: Vec<FrozenHour>,
+}
+
 /// Calculates the forecast of a closed cutoff and keeps it, unless it is here already.
 /// Returns the number of its hours with a temperature.
 pub fn freeze(
@@ -157,12 +164,30 @@ pub fn freeze(
     (cutoff, snapshot): (UtcHour, Sha256Digest),
     now: impl FnOnce() -> Option<UtcInstant>,
 ) -> Result<Option<usize>, Box<dyn Error>> {
-    let (station, forecast) = (&config.project.station, &config.project.forecast);
     let mut log = ForecastLog::open(&config.node.root)?;
+    let station = &config.project.station;
     let key = key(station, cutoff, Algorithm::Baseline1.id().to_owned());
     if log.has(&key)? {
         return Ok(None);
     }
+    let Calculated { details, hours } =
+        calculate(config, (store, catalog), cutoff, Arrivals::Kept)?;
+    let known = hours.iter().filter(|hour| hour.temperature.is_ok()).count();
+    match log.freeze(&key, snapshot, (&details, &hours), now)? {
+        Admission::New(_) => Ok(Some(known)),
+        Admission::Repeated(_) => Ok(None),
+        Admission::Conflict => Err("another forecast of the hour is already here".into()),
+    }
+}
+
+/// The same inputs always give the same contents, nothing is kept.
+pub fn calculate(
+    config: &Loaded<ValleySettings>,
+    (store, catalog): (&SnapshotStore, &Catalog),
+    cutoff: UtcHour,
+    arrivals: Arrivals<'_>,
+) -> Result<Calculated, Box<dyn Error>> {
+    let (station, forecast) = (&config.project.station, &config.project.forecast);
     let clock = &config.project.clock;
     let count = clock.publish_hours + clock.reserve_hours;
     let models = read_models(
@@ -176,6 +201,7 @@ pub fn freeze(
                 gust: forecast.threshold_gust_ms,
             },
             max_age_h: forecast.max_init_age_h,
+            arrivals,
         },
         (cutoff, count),
         &[station.location()],
@@ -206,13 +232,8 @@ pub fn freeze(
             writer.hour(&hour.at(&spot), &scenarios.at(&spot))
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let known = hours.iter().filter(|hour| hour.temperature.is_ok()).count();
     let details = serde_json::to_string(&details)?;
-    match log.freeze(&key, snapshot, (&details, &hours), now)? {
-        Admission::New(_) => Ok(Some(known)),
-        Admission::Repeated(_) => Ok(None),
-        Admission::Conflict => Err("another forecast of the hour is already here".into()),
-    }
+    Ok(Calculated { details, hours })
 }
 
 /// Of one forecast for the hut, the variant names the way of the calculation.
@@ -420,7 +441,7 @@ fn name(kind: GustKind) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use ala::config::load_valley;
@@ -433,7 +454,16 @@ mod tests {
 
     use super::*;
 
-    struct Root(PathBuf);
+    pub struct Root(pub PathBuf);
+
+    impl Root {
+        pub fn new(name: &str) -> Self {
+            let base = std::env::temp_dir().join(format!("valley-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            Self(base)
+        }
+    }
 
     impl Drop for Root {
         fn drop(&mut self) {
@@ -441,7 +471,7 @@ mod tests {
         }
     }
 
-    fn config(root: &Root) -> Loaded<ValleySettings> {
+    pub fn config(root: &Root) -> Loaded<ValleySettings> {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"));
         let mut config = load_valley(&dir.join("project.yaml"), &dir.join("valley.yaml")).unwrap();
         config.node.root.clone_from(&root.0);
@@ -453,8 +483,14 @@ mod tests {
         start.checked_add(number * 3600).unwrap()
     }
 
-    /// The hours 0 to 9 of a run of ICON on four nodes, those in the south are colder.
-    fn icon(store: &SnapshotStore, catalog: &mut Catalog) {
+    /// The first 9 hours of a run of ICON on four nodes. Those in the south are 4 degrees
+    /// colder than the given ones in the north.
+    pub fn icon(
+        store: &SnapshotStore,
+        catalog: &mut Catalog,
+        (run, celsius): (i64, f64),
+        ready: UtcInstant,
+    ) {
         let node = |index, lat, lon, surface_m| SurfaceNode {
             index,
             lat,
@@ -469,7 +505,6 @@ mod tests {
         ];
         let geometry = Geometry::new(nodes, HeightCorrection::None).unwrap();
         catalog.put_geometry(&geometry).unwrap();
-        let ready: UtcInstant = "2026-12-29T05:00:00Z".parse().unwrap();
         let mut records = Vec::new();
         let mut put = |variable: &str, level, timing, unit, values: [f32; 4]| {
             let excerpt = Excerpt::new(0.0, values.map(Some).to_vec()).unwrap();
@@ -480,7 +515,7 @@ mod tests {
                     access: Access::NativeGrib,
                     grid: "r3b07".to_owned(),
                     place: geometry.place(),
-                    run: hour(0),
+                    run: hour(run),
                     member: None,
                     variable: variable.to_owned(),
                     level,
@@ -501,17 +536,18 @@ mod tests {
             });
         };
         for number in 0..=9 {
-            let now = Timing::Instant(hour(number));
-            let celsius = [263.15, 263.15, 267.15, 267.15];
+            let now = Timing::Instant(hour(run + number));
+            let north = (celsius + 273.15) as f32;
+            let kelvin = [north - 4.0, north - 4.0, north, north];
             put(
                 "T_2M",
                 Level::AboveGroundM(2),
                 now,
                 SourceUnit::Kelvin,
-                celsius,
+                kelvin,
             );
             if number > 0 {
-                let sum = Interval::new(hour(0), hour(number)).unwrap();
+                let sum = Interval::new(hour(run), hour(run + number)).unwrap();
                 let unit = SourceUnit::KilogramPerSquareMetre;
                 let amount = [number as f32; 4];
                 put(
@@ -529,30 +565,25 @@ mod tests {
     }
 
     fn read(config: &Loaded<ValleySettings>, cutoff: UtcHour) -> ala::store::Frozen {
-        let station = &config.project.station;
-        let key = ForecastKey {
-            cutoff,
-            site: station.id.clone(),
-            site_version: ControlPoint::hut(station.location(), station.elevation_m).version(),
-            variant: "baseline-1".to_owned(),
-        };
         ForecastLog::open(&config.node.root)
             .unwrap()
-            .read(&key)
+            .read(&key(
+                &config.project.station,
+                cutoff,
+                "baseline-1".to_owned(),
+            ))
             .unwrap()
             .unwrap()
     }
 
     #[test]
     fn forecast_is_kept_once_with_its_parts_and_gaps() {
-        let base = std::env::temp_dir().join(format!("valley-hut-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let root = Root(base);
+        let root = Root::new("hut");
         let config = config(&root);
         let store = SnapshotStore::open(&root.0, config.node.mode).unwrap();
         let mut catalog = Catalog::open(&root.0, config.node.mode).unwrap();
-        icon(&store, &mut catalog);
+        let ready = "2026-12-29T05:00:00Z".parse().unwrap();
+        icon(&store, &mut catalog, (0, -6.0), ready);
         let cutoff: UtcHour = hour(6).try_into().unwrap();
         catalog.close(cutoff).unwrap();
         let snapshot = Sha256Digest::of(b"snapshot");

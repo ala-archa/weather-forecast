@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -11,12 +12,13 @@ use ala::core::{
 };
 use ala::domain::{
     Access, Ensemble, Family, FieldKey, FieldRecord, Flags, Geometry, HeightCorrection, Interval,
-    Level, Mode, Origin, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour,
-    UtcInstant, UtcSecond,
+    Level, Mode, Origin, Sha256Digest, SourceId, SourceUnit, Statistic, SurfaceNode, Timing,
+    UtcHour, UtcInstant, UtcSecond,
 };
 use ala::geo::LonLat;
 use ala::ingest::{
-    AIFS, Choice, Excerpt, Models, SourceRuns, Thermometer, read_models, read_source, thermometers,
+    AIFS, Arrivals, Choice, Excerpt, Models, SourceRuns, Thermometer, read_models, read_source,
+    thermometers,
 };
 use ala::store::{Catalog, SnapshotStore};
 
@@ -163,9 +165,13 @@ impl Stand {
     }
 
     fn read(&self, number: i64) -> Models {
+        self.read_with(number, number, Arrivals::Kept)
+    }
+
+    fn read_with(&self, number: i64, closed: i64, arrivals: Arrivals<'_>) -> Models {
         let mut catalog = Catalog::open(&self.dir, Mode::Shadow).unwrap();
         self.admit(&mut catalog);
-        catalog.close(cutoff(number)).unwrap();
+        catalog.close(cutoff(closed)).unwrap();
         let choice = Choice {
             families: &Family::ALL,
             ensembles: &Ensemble::ALL,
@@ -174,6 +180,7 @@ impl Stand {
                 gust: 15.0,
             },
             max_age_h: 24,
+            arrivals,
         };
         let store = self.store();
         read_models(&catalog, &store, &choice, (cutoff(number), 6), &[HUT]).unwrap()
@@ -230,6 +237,50 @@ fn t02_only_what_was_ready_at_the_cutoff_is_used() {
     close(temperature(&point(&next, 0)), 4.0);
     assert_eq!(next.origins.len(), 3);
     assert_ne!(next.origins[1].revisions, before.origins[0].revisions);
+}
+
+/// A run loaded a day later is of no use for the journal, but it may be replayed with a
+/// delay that is told openly.
+#[test]
+fn assumed_delay_replaces_the_real_arrival() {
+    let stand = Stand::new("assumed");
+    stand.gfs(0, -5.0, "20:00:00");
+    stand.gfs(6, -9.0, "20:00:00");
+    let source: SourceId = "gfs025".parse().unwrap();
+    let read = |number, delay_h: i64| {
+        let delays_s = BTreeMap::from([(source.clone(), delay_h * 3600)]);
+        let as_of = cutoff(21);
+        let models = stand.read_with(
+            number,
+            21,
+            Arrivals::Assumed {
+                delays_s: &delays_s,
+                as_of,
+            },
+        );
+        let ready_at = models.origins.iter().map(|one| one.ready_at).max();
+        (temperature(&point(&models, 0)), ready_at)
+    };
+    assert_eq!(
+        temperature(&point(&stand.read_with(12, 21, Arrivals::Kept), 0)),
+        None
+    );
+    let (found, ready_at) = read(10, 5);
+    close(found, -5.0);
+    assert_eq!(ready_at, Some(at("05:00:00")));
+    // It comes exactly at the cutoff. Two more hours take it away again.
+    let (found, ready_at) = read(11, 5);
+    close(found, -9.0);
+    assert_eq!(ready_at, Some(at("11:00:00")));
+    close(read(11, 7).0, -5.0);
+    assert_eq!(read(4, 5), (None, None));
+    // Nothing is assumed about other sources.
+    let none = BTreeMap::new();
+    let arrivals = Arrivals::Assumed {
+        delays_s: &none,
+        as_of: cutoff(21),
+    };
+    assert!(stand.read_with(11, 21, arrivals).origins.is_empty());
 }
 
 #[test]

@@ -22,6 +22,7 @@ fn unsupported_arguments_are_rejected() {
         &["--version", "extra"],
         &["check-config", "one"],
         &["run-lab"],
+        &["replay", "a", "b", "operational", "c", "d", "e"],
         &["run", "--lab", "a", "b", "c", "--window-eval"],
         &["run", "--lab", "a", "b", "c", "--another", "d"],
         &[

@@ -17,7 +17,9 @@ use ala::domain::{
     UtcSecond, WindVector,
 };
 use ala::geo::{Cell, LonLat};
-use ala::ingest::{Choice, ENSEMBLE_FIELDS, Excerpt, MODELS, Quantity, Wanted, read_models};
+use ala::ingest::{
+    Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, MODELS, Quantity, Wanted, read_models,
+};
 use ala::store::{Catalog, ReleaseStore, SnapshotStore};
 use ala::wire::{Expected, Hour, HourField, Object, ObjectId, StaticField};
 
@@ -398,6 +400,7 @@ fn compare(
             gust: 15.0,
         },
         max_age_h: 24,
+        arrivals: Arrivals::Kept,
     };
     let catalog = stand.catalog.borrow();
     let models = read_models(

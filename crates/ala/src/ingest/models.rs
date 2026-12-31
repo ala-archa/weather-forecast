@@ -1,6 +1,6 @@
 //! Fields of the deterministic models out of the catalog as inputs of the forecast.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -14,8 +14,8 @@ use crate::core::{
 };
 use crate::domain::{
     Access, Ensemble, Family, FieldKey, FieldSeries, Geometry, Interval, Level, Pressure,
-    PressureUnit, Sha256Digest, SourceUnit, SpeedUnit, Statistic, TimeError, Timing, UtcHour,
-    UtcInstant, UtcSecond, WindFrom, WindSpeed, WindVector,
+    PressureUnit, Sha256Digest, SourceId, SourceUnit, SpeedUnit, Statistic, TimeError, Timing,
+    UtcHour, UtcInstant, UtcSecond, WindFrom, WindSpeed, WindVector,
 };
 use crate::geo::{Layout, LonLat, Mesh};
 use crate::store::{Available, Catalog, CatalogError, SnapshotStore, StoreError};
@@ -328,6 +328,44 @@ pub struct RunOrigin {
     pub unreadable: usize,
 }
 
+/// When the runs count as available.
+#[derive(Debug, Clone, Copy)]
+pub enum Arrivals<'a> {
+    /// As they have really come.
+    Kept,
+    /// Each run is there as a whole so many seconds after its start, whenever it has really
+    /// come. A source without a delay takes no part.
+    Assumed {
+        delays_s: &'a BTreeMap<SourceId, i64>,
+        /// Closed cutoff whose revisions are taken.
+        as_of: UtcHour,
+    },
+}
+
+impl Arrivals<'_> {
+    pub(super) fn fields(
+        self,
+        catalog: &Catalog,
+        cutoff: UtcHour,
+        source: &SourceId,
+        oldest: UtcSecond,
+    ) -> Result<Vec<Available>, CatalogError> {
+        let (delays_s, as_of) = match self {
+            Self::Kept => return catalog.known_at(cutoff, source, (oldest, cutoff.start())),
+            Self::Assumed { delays_s, as_of } => (delays_s, as_of),
+        };
+        let Some(delay_s) = delays_s.get(source) else {
+            return Ok(Vec::new());
+        };
+        let last = cutoff.start().checked_add(-delay_s)?;
+        let mut fields = catalog.known_at(as_of, source, (oldest, last))?;
+        for one in &mut fields {
+            one.ready_at = one.record.key.run.checked_add(*delay_s)?.into();
+        }
+        Ok(fields)
+    }
+}
+
 /// What takes part in the forecast.
 #[derive(Debug, Clone, Copy)]
 pub struct Choice<'a> {
@@ -336,6 +374,7 @@ pub struct Choice<'a> {
     pub thresholds: Thresholds,
     /// At the cutoff.
     pub max_age_h: u32,
+    pub arrivals: Arrivals<'a>,
 }
 
 #[derive(Debug)]
@@ -348,7 +387,7 @@ pub struct Models {
     pub refused: Vec<String>,
 }
 
-/// Reads all runs that were known at a closed cutoff and are not too old for it.
+/// Reads all runs that were available at a cutoff and are not too old for it.
 ///
 /// Values are read only at the nodes around the given places.
 pub fn read_models(
@@ -369,7 +408,7 @@ pub fn read_models(
         let Some(family) = Family::of(&source).filter(|one| choice.families.contains(one)) else {
             continue;
         };
-        let fields = catalog.known_at(cutoff, &source, (oldest, cutoff.start()))?;
+        let fields = choice.arrivals.fields(catalog, cutoff, &source, oldest)?;
         for fields in by_run(fields, is_deterministic) {
             let Some(first) = fields.first() else {
                 continue;
@@ -420,7 +459,7 @@ pub fn read_models(
         }
         let found = fields.read(
             (catalog, store),
-            (oldest, cutoff),
+            (oldest, cutoff, choice.arrivals),
             (whole, from),
             places,
             (&mut meshes, &mut refused),

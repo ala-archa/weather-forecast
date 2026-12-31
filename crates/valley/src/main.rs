@@ -12,6 +12,7 @@ mod isoc;
 mod nwp;
 mod pace;
 mod release;
+mod replay;
 mod satellite;
 mod stations;
 mod wis2;
@@ -110,6 +111,21 @@ fn main() -> ExitCode {
             source,
             run,
         ),
+        [command, options @ ..] if command == "replay" => {
+            let (lab, options) = match options {
+                [flag, lab, rest @ ..] if flag == "--lab" => (Some(Path::new(lab)), rest),
+                _ => (None, options),
+            };
+            let [project, node, kind, from, to, as_of, dir] = options else {
+                return usage();
+            };
+            let (project, node) = (Path::new(project), Path::new(node));
+            let config = match lab {
+                Some(lab) => load_valley_in_lab(project, node, lab),
+                None => load_valley(project, node),
+            };
+            replay::replay(config, kind, [from, to, as_of], Path::new(dir))
+        }
         [command, ..] if command == "run" || command == "import" => {
             eprintln!(
                 "valley: only the test stand is supported yet, use {} --lab",
@@ -139,6 +155,10 @@ fn usage() -> ExitCode {
     eprintln!(
         "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
+    );
+    eprintln!(
+        "       valley replay [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
+         operational|simulated <first cutoff> <last cutoff> <as of> <new directory>"
     );
     eprintln!("       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>");
     ExitCode::from(USAGE_ERROR)

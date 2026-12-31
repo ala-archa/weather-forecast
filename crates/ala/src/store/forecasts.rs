@@ -168,6 +168,20 @@ impl ForecastLog {
         Ok(Admission::New(1))
     }
 
+    /// Ways of the calculation that the place has forecasts of, in the alphabetical order.
+    pub fn variants(
+        &self,
+        site: &str,
+        site_version: Sha256Digest,
+    ) -> Result<Vec<String>, ForecastError> {
+        let mut statement = self.database.prepare(
+            "SELECT DISTINCT variant FROM forecasts WHERE site = ?1 AND site_version = ?2
+             ORDER BY variant",
+        )?;
+        let found = statement.query_map([site, &site_version.to_string()], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     pub fn read(&self, key: &ForecastKey) -> Result<Option<Frozen>, ForecastError> {
         let id = find(&self.database, key)?;
         id.map(|id| read(&self.database, id)).transpose()
@@ -337,8 +351,17 @@ mod tests {
         // Another height of the place or another way is another forecast.
         let mut others = [key.clone(), key.clone()];
         others[0].site_version = Sha256Digest::of(b"3372");
-        others[1].variant = "trio".to_owned();
+        others[1].variant = "a-trio".to_owned();
         assert!(others.iter().all(|other| !log.has(other).unwrap()));
+
+        let mut log = log;
+        for other in &others {
+            log.freeze(other, snapshot, ("{}", &[]), || Some(at("12:04:00")))
+                .unwrap();
+        }
+        let variants = |version| log.variants("hut", version).unwrap();
+        assert_eq!(variants(key.site_version), ["a-trio", "baseline-1"]);
+        assert_eq!(variants(others[0].site_version), ["baseline-1"]);
     }
 
     #[test]
