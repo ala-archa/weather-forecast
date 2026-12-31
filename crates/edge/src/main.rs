@@ -16,11 +16,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use ala::config::{ConfigError, EdgeSettings, Loaded, load_edge, load_edge_in_lab};
+use ala::domain::Mode;
 use ala::node::{Node, SharedClock, log};
 use ala::store::{Installed, ReleaseStore};
 use ala::wire::Expected;
 
 const USAGE_ERROR: u8 = 2;
+
+type Service = fn(&Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>>;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -39,15 +42,17 @@ fn main() -> ExitCode {
         }
         [command, lab_flag, lab, project, node] if command == "run" && lab_flag == "--lab" => {
             let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
-            run(config)
+            run(config, serve)
+        }
+        [command, project, node] if command == "run" => {
+            run(load_edge(Path::new(project), Path::new(node)), serve)
         }
         [command, lab_flag, lab, project, node] if command == "map" && lab_flag == "--lab" => {
             let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
-            finish(
-                config
-                    .map_err(Into::into)
-                    .and_then(|config| map::run(&config)),
-            )
+            run(config, map::run)
+        }
+        [command, project, node] if command == "map" => {
+            run(load_edge(Path::new(project), Path::new(node)), map::run)
         }
         [command, lab_flag, lab, project, node, release]
             if command == "import" && lab_flag == "--lab" =>
@@ -55,34 +60,40 @@ fn main() -> ExitCode {
             let config = load_edge_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             import(config, Path::new(release))
         }
-        [command, ..]
-            if ["run", "map", "import"]
-                .iter()
-                .any(|known| command == known) =>
-        {
-            eprintln!("edge: only the test stand is supported yet, use --lab");
+        [command, _, _, _] if command == "import" => {
+            eprintln!("edge: import works only on the test stand, use --lab");
             ExitCode::from(USAGE_ERROR)
         }
         _ => {
             eprintln!("Usage: edge --version");
             eprintln!("       edge check-config <project.yaml> <edge.yaml>");
-            eprintln!("       edge run --lab <lab.yaml> <project.yaml> <edge.yaml>");
-            eprintln!("       edge map --lab <lab.yaml> <project.yaml> <edge.yaml>");
+            eprintln!("       edge run [--lab <lab.yaml>] <project.yaml> <edge.yaml>");
+            eprintln!("       edge map [--lab <lab.yaml>] <project.yaml> <edge.yaml>");
             eprintln!("       edge import --lab <lab.yaml> <project.yaml> <edge.yaml> <release>");
             ExitCode::from(USAGE_ERROR)
         }
     }
 }
 
-fn run(config: Result<Loaded<EdgeSettings>, ConfigError>) -> ExitCode {
-    finish(config.map_err(Into::into).and_then(|config| serve(&config)))
-}
-
 /// A service never finishes by itself, only an error ends it.
-fn finish(result: Result<Infallible, Box<dyn Error>>) -> ExitCode {
-    let Err(error) = result;
+fn run(config: Result<Loaded<EdgeSettings>, ConfigError>, service: Service) -> ExitCode {
+    let Err(error) = config
+        .map_err(Into::into)
+        .and_then(|config| check_ready(&config).and_then(|()| service(&config)));
     eprintln!("edge: {error}");
     ExitCode::FAILURE
+}
+
+/// Refuses settings that are correct but promise what the node does not do yet.
+fn check_ready(config: &Loaded<EdgeSettings>) -> Result<(), Box<dyn Error>> {
+    if config.node.mode == Mode::Operational {
+        // No setting alone may put a forecast that nobody has accepted in front of people.
+        return Err("operational mode needs the acceptance of the product, use shadow".into());
+    }
+    if config.node.local.frames_enabled {
+        return Err("the camera is not supported yet, set frames_enabled to false".into());
+    }
+    Ok(())
 }
 
 /// Owns the state directory and answers to the valley server.

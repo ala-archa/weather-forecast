@@ -20,7 +20,7 @@ SCENARIOS = {
         "works": ["lab:map_is_empty_first_and_then_shows_only_real_hours",
                   "edge:empty_node_says_so_and_then_shows_the_release"],
         "refuses": ["ala:refused_release_changes_nothing",
-                    "edge:run_is_refused_outside_of_the_stand"],
+                    "edge:import_is_refused_outside_of_the_stand"],
     }),
     "A02": ("blocks in any order, repeats, a lost answer", {
         "works": ["ala:blocks_are_received_in_any_order", "lab:blocks_reach_the_node_one_by_one",
