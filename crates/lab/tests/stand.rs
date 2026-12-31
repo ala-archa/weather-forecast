@@ -1415,3 +1415,32 @@ fn valley_server_learns_that_its_certificate_is_refused() {
             .contains("received fatal alert: BadCertificate")
     });
 }
+
+#[test]
+fn journal_survives_a_restart_and_its_damage_leaves_the_map() {
+    let stand = Stand::prepared("journal");
+    stand.import(&format!("{SPEC}/fixtures/complete"));
+    let epoch = |stand: &Stand| {
+        let log = stand.log("edge");
+        let (_, epoch) = log.rsplit_once("journal: continues as ").expect(&log);
+        epoch.lines().next().unwrap().to_owned()
+    };
+    stand.up();
+    let first = epoch(&stand);
+    stand.down();
+    stand.up();
+    assert_eq!(epoch(&stand), first);
+    assert_eq!(
+        stand.log("edge").matches("journal: continues as ").count(),
+        2
+    );
+    stand.down();
+
+    // Without its log the database cannot repair itself.
+    fs::remove_file(stand.state("edge/journal/journal.db-wal")).unwrap();
+    fs::write(stand.state("edge/journal/journal.db"), b"not a database").unwrap();
+    stand.up();
+    assert_ne!(epoch(&stand), first);
+    assert!(stand.log("edge").contains("journal: damaged, moved to"));
+    assert_eq!(stand.status().1, Some(1));
+}

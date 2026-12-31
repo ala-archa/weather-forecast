@@ -1,0 +1,554 @@
+//! Observations of the hut that wait for the valley server.
+//!
+//! An event gets its number when it is durable. The order of numbers is the order of
+//! writing, so no change of the clock can disturb it.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use thiserror::Error;
+
+use super::files::{free_bytes, sync_dir};
+use crate::domain::{Quality, UtcInstant};
+use crate::wire::{Name, PAGE_SAMPLES, Page, Sample};
+
+#[cfg(test)]
+mod tests;
+
+const DIRECTORY: &str = "journal";
+const DATABASE: &str = "journal.db";
+const DATABASE_VERSION: i64 = 1;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const SECONDS_PER_DAY: i64 = 24 * 3600;
+/// The last events are kept whatever the clock and the disk are like, less than a
+/// megabyte. Without them the next reading would record the same measurements again.
+const ALWAYS_KEPT: i64 = 1000;
+/// Unused pages of the file that are enough for new events on a full disk.
+const SPARE_PAGES: i64 = 64;
+/// The last observations without a number that are kept for diagnostics.
+const LOCAL_KEPT: i64 = 10_000;
+
+/// Numbers are assigned from `journal.last`: they are not used again after a cleaning
+/// and leave no holes after a failed write.
+const SCHEMA: &str = "
+    CREATE TABLE journal (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        epoch TEXT NOT NULL,
+        last INTEGER NOT NULL,
+        confirmed INTEGER NOT NULL CHECK (confirmed BETWEEN 0 AND last)
+    ) STRICT;
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY,
+        source TEXT NOT NULL,
+        key TEXT NOT NULL,
+        unit TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        received_s INTEGER NOT NULL,
+        value REAL,
+        qc TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX events_by_measurement ON events (source, key, observed_at);
+    CREATE TABLE local_only (
+        id INTEGER PRIMARY KEY,
+        source TEXT NOT NULL,
+        key TEXT NOT NULL,
+        unit TEXT NOT NULL,
+        observed_at TEXT,
+        received_at TEXT,
+        value REAL,
+        qc TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX local_by_measurement ON local_only (source, key, observed_at);
+    CREATE TABLE losses (
+        first INTEGER PRIMARY KEY,
+        last INTEGER NOT NULL CHECK (last >= first),
+        received_from TEXT NOT NULL,
+        received_to TEXT NOT NULL
+    ) STRICT;
+";
+
+#[derive(Debug, Error)]
+pub enum JournalError {
+    #[error("{}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+    #[error("journal database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("journal database of version {0} is not supported")]
+    DatabaseVersion(i64),
+    #[error("journal database holds a wrong value: {0}")]
+    DatabaseValue(String),
+    #[error("journal database is damaged: {0}")]
+    Damaged(String),
+    #[error("the journal is {actual} now, not {asked}")]
+    OtherEpoch { asked: Name, actual: Name },
+    #[error("events after {after} are removed, the oldest one is {oldest}")]
+    Gone { after: u64, oldest: u64 },
+    #[error("number {asked} has not been given yet, the last one is {last}")]
+    Ahead { asked: u64, last: u64 },
+}
+
+impl JournalError {
+    /// Whether the file itself is broken, so that another attempt is of no use.
+    fn is_damage(&self) -> bool {
+        match self {
+            Self::Damaged(_) | Self::DatabaseValue(_) => true,
+            Self::Database(error) => matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            ),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("value does not fit the quality code {0}")]
+pub struct MeasuredError(Quality);
+
+/// Value of an observation together with its quality.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measured {
+    value: Option<f64>,
+    qc: Quality,
+}
+
+impl Measured {
+    pub fn new(value: Option<f64>, qc: Quality) -> Result<Self, MeasuredError> {
+        let is_valid = value.is_none_or(f64::is_finite)
+            && match qc {
+                Quality::Ok | Quality::Suspect => value.is_some(),
+                Quality::Missing => value.is_none(),
+                Quality::Invalid | Quality::ClockUnknown => true,
+            };
+        if is_valid {
+            Ok(Self { value, qc })
+        } else {
+            Err(MeasuredError(qc))
+        }
+    }
+}
+
+/// Observation as it was read. Times are absent when they are not known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observation {
+    pub source: Name,
+    pub key: Name,
+    pub unit: Name,
+    pub observed_at: Option<UtcInstant>,
+    pub received_at: Option<UtcInstant>,
+    pub measured: Measured,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    New(u64),
+    /// The same measurement is kept already.
+    Repeated,
+    /// Kept without a number and never sent, because a time is not known.
+    LocalOnly,
+}
+
+/// Unconfirmed events that were removed, with the times of the first and the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loss {
+    pub first: u64,
+    pub last: u64,
+    pub received_from: UtcInstant,
+    pub received_to: UtcInstant,
+}
+
+/// The only writer of the journal.
+#[derive(Debug)]
+pub struct Journal {
+    database: Connection,
+    dir: PathBuf,
+    epoch: Name,
+    min_free_bytes: u64,
+}
+
+impl Journal {
+    /// Continues the journal in the state directory or starts a new one. A damaged one
+    /// is put aside, its new directory is returned too.
+    pub fn open(root: &Path, min_free_bytes: u64) -> Result<(Self, Option<PathBuf>), JournalError> {
+        match Self::open_existing(root, min_free_bytes) {
+            Err(error) if error.is_damage() => {
+                let dir = root.join(DIRECTORY);
+                let aside = root.join(format!("{DIRECTORY}-damaged-{}", new_epoch()?));
+                fs::rename(&dir, &aside)
+                    .and_then(|()| sync_dir(root))
+                    .map_err(|source| JournalError::Io { path: dir, source })?;
+                Ok((Self::open_existing(root, min_free_bytes)?, Some(aside)))
+            }
+            result => Ok((result?, None)),
+        }
+    }
+
+    fn open_existing(root: &Path, min_free_bytes: u64) -> Result<Self, JournalError> {
+        let dir = root.join(DIRECTORY);
+        let failed = |source| JournalError::Io {
+            path: dir.clone(),
+            source,
+        };
+        fs::create_dir_all(&dir).map_err(failed)?;
+        sync_dir(root).map_err(failed)?;
+        let database = open_database(&dir.join(DATABASE))?;
+        sync_dir(&dir).map_err(failed)?;
+        let epoch: String =
+            database.query_row("SELECT epoch FROM journal", [], |row| row.get(0))?;
+        Ok(Self {
+            epoch: parsed(&epoch)?,
+            database,
+            dir,
+            min_free_bytes,
+        })
+    }
+
+    pub fn epoch(&self) -> &Name {
+        &self.epoch
+    }
+
+    /// Writes all the observations or none of them.
+    pub fn record(&mut self, observations: &[Observation]) -> Result<Vec<Recorded>, JournalError> {
+        let free = free_bytes(&self.dir).map_err(|source| JournalError::Io {
+            path: self.dir.clone(),
+            source,
+        })?;
+        self.record_with(observations, free < self.min_free_bytes)
+    }
+
+    fn record_with(
+        &mut self,
+        observations: &[Observation],
+        is_disk_full: bool,
+    ) -> Result<Vec<Recorded>, JournalError> {
+        let transaction = self.database.transaction()?;
+        let (before, _) = numbers(&transaction)?;
+        let mut last = before;
+        let mut recorded = Vec::with_capacity(observations.len());
+        for observation in observations {
+            let one = record_one(&transaction, observation, last + 1)?;
+            if let Recorded::New(_) = one {
+                last += 1;
+            }
+            recorded.push(one);
+        }
+        transaction.execute("UPDATE journal SET last = ?1", [last])?;
+        transaction.execute(
+            "DELETE FROM local_only WHERE id <= (SELECT max(id) FROM local_only) - ?1",
+            [LOCAL_KEPT],
+        )?;
+        let spare: i64 =
+            transaction.pragma_query_value(None, "freelist_count", |row| row.get(0))?;
+        if is_disk_full && spare < SPARE_PAGES {
+            make_room(&transaction, last - before)?;
+        }
+        transaction.commit()?;
+        Ok(recorded)
+    }
+
+    /// Events after the given number. The number 0 means the beginning, whatever has
+    /// been removed there.
+    pub fn page(&mut self, epoch: Option<&Name>, after: u64) -> Result<Page, JournalError> {
+        self.check_cursor(epoch, after)?;
+        // All answers have to describe one moment.
+        let transaction = self.database.transaction()?;
+        let (last, _) = numbers(&transaction)?;
+        let oldest = oldest(&transaction, last)?;
+        let oldest = unsigned(oldest)?;
+        if after != 0 && after + 1 < oldest {
+            return Err(JournalError::Gone { after, oldest });
+        }
+        let mut samples = Vec::new();
+        {
+            let mut query = transaction.prepare(
+                "SELECT id, source, key, unit, observed_at, received_at, value, qc
+                 FROM events WHERE id > ?1 ORDER BY id LIMIT ?2",
+            )?;
+            let mut rows = query.query(params![signed(after)?, PAGE_SAMPLES as i64])?;
+            while let Some(row) = rows.next()? {
+                samples.push(sample(row)?);
+            }
+        }
+        Ok(Page {
+            epoch: self.epoch.clone(),
+            oldest,
+            next_after: samples.last().map_or(after, |sample| sample.id),
+            samples,
+            frames: Vec::new(),
+        })
+    }
+
+    /// Remembers that the valley server has saved everything up to the number.
+    /// Repeated and late confirmations change nothing.
+    pub fn confirm(&mut self, epoch: &Name, through: u64) -> Result<(), JournalError> {
+        self.check_cursor(Some(epoch), through)?;
+        let transaction = self.database.transaction()?;
+        transaction.execute(
+            "UPDATE journal SET confirmed = ?1 WHERE confirmed < ?1",
+            [signed(through)?],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Removes confirmed events that are older than the given number of days. Others
+    /// may be the only copy and stay. Needs a time that can be trusted.
+    pub fn clean(&mut self, now: UtcInstant, days: u32) -> Result<usize, JournalError> {
+        self.clean_with(now, days, ALWAYS_KEPT)
+    }
+
+    fn clean_with(
+        &mut self,
+        now: UtcInstant,
+        days: u32,
+        always_kept: i64,
+    ) -> Result<usize, JournalError> {
+        let since = now.second().unix() - i64::from(days) * SECONDS_PER_DAY;
+        let transaction = self.database.transaction()?;
+        let (last, confirmed) = numbers(&transaction)?;
+        let removable = confirmed.min(last - always_kept);
+        // Only a beginning of the journal can be removed. An event with a time in the
+        // future was written with a wrong clock, it does not protect older ones.
+        let removed = transaction.execute(
+            "DELETE FROM events WHERE id <= (
+                SELECT max(id) FROM events
+                WHERE received_s < ?1 AND id <= ?3 AND id < ifnull((
+                    SELECT min(id) FROM events WHERE received_s BETWEEN ?1 AND ?2
+                ), ?3 + 1)
+            )",
+            params![since, now.second().unix(), removable],
+        )?;
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    /// Everything that was removed before the valley server got it.
+    pub fn losses(&self) -> Result<Vec<Loss>, JournalError> {
+        let mut query = self
+            .database
+            .prepare("SELECT first, last, received_from, received_to FROM losses ORDER BY first")?;
+        let mut rows = query.query([])?;
+        let mut losses = Vec::new();
+        while let Some(row) = rows.next()? {
+            losses.push(Loss {
+                first: unsigned(row.get(0)?)?,
+                last: unsigned(row.get(1)?)?,
+                received_from: parsed(&row.get::<_, String>(2)?)?,
+                received_to: parsed(&row.get::<_, String>(3)?)?,
+            });
+        }
+        Ok(losses)
+    }
+
+    /// A number of this journal that it does not know proves that the disk went back to
+    /// an earlier state. Numbers would be used twice then, so the epoch has to change.
+    fn check_cursor(&mut self, epoch: Option<&Name>, number: u64) -> Result<(), JournalError> {
+        if epoch.is_some_and(|asked| *asked != self.epoch) {
+            return Err(self.other_epoch(epoch));
+        }
+        let transaction = self.database.transaction()?;
+        let last = unsigned(numbers(&transaction)?.0)?;
+        if number <= last {
+            return Ok(());
+        }
+        if epoch.is_none() {
+            return Err(JournalError::Ahead {
+                asked: number,
+                last,
+            });
+        }
+        let next = new_epoch()?;
+        transaction.execute("UPDATE journal SET epoch = ?1, confirmed = 0", [&next])?;
+        transaction.commit()?;
+        self.epoch = parsed(&next)?;
+        Err(self.other_epoch(epoch))
+    }
+
+    fn other_epoch(&self, asked: Option<&Name>) -> JournalError {
+        JournalError::OtherEpoch {
+            asked: asked.unwrap_or(&self.epoch).clone(),
+            actual: self.epoch.clone(),
+        }
+    }
+}
+
+fn open_database(path: &Path) -> Result<Connection, JournalError> {
+    let mut database = Connection::open(path)?;
+    database.busy_timeout(BUSY_TIMEOUT)?;
+    database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+    database.pragma_update(None, "synchronous", "FULL")?;
+    let version: i64 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match version {
+        DATABASE_VERSION => {}
+        0 => {
+            let epoch = new_epoch()?;
+            let transaction = database.transaction()?;
+            transaction.execute_batch(SCHEMA)?;
+            transaction.execute("INSERT INTO journal VALUES (1, ?1, 0, 0)", [epoch])?;
+            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
+            transaction.commit()?;
+        }
+        other => return Err(JournalError::DatabaseVersion(other)),
+    }
+    // Otherwise the damage is found when the valley server asks for a broken page.
+    let found: String = database.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if found != "ok" {
+        return Err(JournalError::Damaged(found));
+    }
+    Ok(database)
+}
+
+const RANDOM: &str = "/dev/urandom";
+
+/// Must differ from all earlier ones, also when the clock is wrong.
+fn new_epoch() -> Result<String, JournalError> {
+    let mut bytes = [0; 16];
+    File::open(RANDOM)
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|source| JournalError::Io {
+            path: RANDOM.into(),
+            source,
+        })?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+/// The last given and the last confirmed number.
+fn numbers(transaction: &Transaction<'_>) -> Result<(i64, i64), JournalError> {
+    Ok(
+        transaction.query_row("SELECT last, confirmed FROM journal", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?,
+    )
+}
+
+fn oldest(transaction: &Transaction<'_>, last: i64) -> Result<i64, JournalError> {
+    let first: Option<i64> =
+        transaction.query_row("SELECT min(id) FROM events", [], |row| row.get(0))?;
+    Ok(first.unwrap_or(last + 1))
+}
+
+fn record_one(
+    transaction: &Transaction<'_>,
+    observation: &Observation,
+    id: i64,
+) -> Result<Recorded, JournalError> {
+    let Measured { value, qc } = observation.measured;
+    let (source, key, unit) = (
+        observation.source.to_string(),
+        observation.key.to_string(),
+        observation.unit.to_string(),
+    );
+    let observed_at = observation.observed_at.map(|time| time.to_string());
+    let table = match (observation.observed_at, observation.received_at) {
+        (Some(_), Some(_)) => "events",
+        _ => "local_only",
+    };
+    // The quality is what was known at the first reading, it makes no new measurement.
+    let is_known = transaction
+        .prepare(&format!(
+            "SELECT 1 FROM {table} WHERE source = ?1 AND key = ?2 AND observed_at IS ?3
+             AND unit = ?4 AND value IS ?5 LIMIT 1"
+        ))?
+        .query_row(params![source, key, observed_at, unit, value], |_| Ok(()))
+        .optional()?
+        .is_some();
+    // Without its time a measurement cannot be told from an equal one.
+    if is_known && observed_at.is_some() {
+        return Ok(Recorded::Repeated);
+    }
+    let received_at = observation.received_at.map(|time| time.to_string());
+    let (Some(_), Some(received)) = (observation.observed_at, observation.received_at) else {
+        transaction
+            .prepare("INSERT INTO local_only VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+            .execute(params![
+                source,
+                key,
+                unit,
+                observed_at,
+                received_at,
+                value,
+                qc.to_string()
+            ])?;
+        return Ok(Recorded::LocalOnly);
+    };
+    transaction
+        .prepare("INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+        .execute(params![
+            id,
+            source,
+            key,
+            unit,
+            observed_at,
+            received_at,
+            received.second().unix(),
+            value,
+            qc.to_string()
+        ])?;
+    Ok(Recorded::New(unsigned(id)?))
+}
+
+/// Removes as many of the oldest events as were added, so the file does not grow. What
+/// was not confirmed is noted as a loss.
+fn make_room(transaction: &Transaction<'_>, added: i64) -> Result<(), JournalError> {
+    let (last, confirmed) = numbers(transaction)?;
+    let first = oldest(transaction, last)?;
+    let end = (first + added).min(last + 1 - ALWAYS_KEPT);
+    if end <= first {
+        return Ok(());
+    }
+    let lost = first.max(confirmed + 1);
+    if lost < end {
+        let received = |id: i64| {
+            transaction.query_row(
+                "SELECT received_at FROM events WHERE id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+        };
+        let (from, to) = (received(lost)?, received(end - 1)?);
+        let continued = transaction.execute(
+            "UPDATE losses SET last = ?1, received_to = ?2 WHERE last = ?3",
+            params![end - 1, to, lost - 1],
+        )?;
+        if continued == 0 {
+            transaction.execute(
+                "INSERT INTO losses VALUES (?1, ?2, ?3, ?4)",
+                params![lost, end - 1, from, to],
+            )?;
+        }
+    }
+    transaction.execute("DELETE FROM events WHERE id < ?1", [end])?;
+    Ok(())
+}
+
+fn sample(row: &Row<'_>) -> Result<Sample, JournalError> {
+    let text = |column| row.get::<_, String>(column);
+    Ok(Sample {
+        id: unsigned(row.get(0)?)?,
+        source: parsed(&text(1)?)?,
+        key: parsed(&text(2)?)?,
+        unit: parsed(&text(3)?)?,
+        observed_at: parsed(&text(4)?)?,
+        received_at: parsed(&text(5)?)?,
+        value: row.get(6)?,
+        qc: parsed(&text(7)?)?,
+    })
+}
+
+fn parsed<T: std::str::FromStr>(text: &str) -> Result<T, JournalError> {
+    text.parse()
+        .map_err(|_| JournalError::DatabaseValue(text.to_owned()))
+}
+
+fn unsigned(number: i64) -> Result<u64, JournalError> {
+    u64::try_from(number).map_err(|_| JournalError::DatabaseValue(number.to_string()))
+}
+
+/// A number from a request may be larger than any that the database can hold.
+fn signed(number: u64) -> Result<i64, JournalError> {
+    Ok(i64::try_from(number).unwrap_or(i64::MAX))
+}

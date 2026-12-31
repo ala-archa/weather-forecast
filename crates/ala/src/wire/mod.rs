@@ -5,6 +5,7 @@ mod consistency;
 mod fields;
 mod manifest;
 mod object;
+mod observations;
 mod planes;
 mod point;
 mod status;
@@ -20,6 +21,7 @@ pub use self::object::{
     HourOffset, MAX_HOURS, MIN_HOURS, OBJECT_MAX_BYTES, Object, ObjectEntry, ObjectError, ObjectId,
     ObjectIdError, PackError, Packed,
 };
+pub use self::observations::{Frame, Name, NameError, PAGE_SAMPLES, Page, Sample};
 pub use self::planes::{Hour, MISSING, PlaneError, Planes, Static, ValueError};
 pub use self::point::{CellHour, Point};
 pub use self::status::{Freshness, Moment, PublicStatus, ReleaseState, SyncStatus, Window};
