@@ -2,6 +2,7 @@
 
 mod http;
 mod map;
+mod observe;
 mod page;
 mod series;
 mod sync;
@@ -12,17 +13,14 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use ala::config::{ConfigError, EdgeSettings, Loaded, load_edge, load_edge_in_lab};
-use ala::node::{Node, log};
-use ala::store::{Installed, Journal, ReleaseStore};
+use ala::node::{Node, SharedClock, log};
+use ala::store::{Installed, ReleaseStore};
 use ala::wire::Expected;
 
 const USAGE_ERROR: u8 = 2;
-const JOURNAL_PERIOD: Duration = Duration::from_secs(3600);
-/// Releases leave much more free, so they cannot push observations out.
-const JOURNAL_MIN_FREE_BYTES: u64 = 64 << 20;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -112,49 +110,10 @@ fn serve(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> {
         Err(error) => log("edge", format_args!("active release is unusable: {error}")),
     }
     // Dropping the runtime would close the listener.
-    let _sync = sync::start(config, store)?;
-    let mut journal = open_journal(config);
-    let mut done = Instant::now();
-    node.run(|now, _| {
-        if done.elapsed() < JOURNAL_PERIOD {
-            return Ok(());
-        }
-        done = Instant::now();
-        if journal.is_none() {
-            journal = open_journal(config);
-        }
-        if let Some(open) = &mut journal
-            && let Err(error) = open.clean(now, config.node.local.journal_days)
-        {
-            log("journal", format_args!("cannot be cleaned: {error}"));
-            // It is checked when it is opened again.
-            journal = None;
-        }
-        Ok(())
-    })
-}
-
-/// A journal that cannot be opened must not take the map away from the hut.
-fn open_journal(config: &Loaded<EdgeSettings>) -> Option<Journal> {
-    match Journal::open(&config.node.root, JOURNAL_MIN_FREE_BYTES) {
-        Ok((journal, damaged)) => {
-            if let Some(path) = damaged {
-                log(
-                    "journal",
-                    format_args!("damaged, moved to {}", path.display()),
-                );
-            }
-            log("journal", format_args!("continues as {}", journal.epoch()));
-            Some(journal)
-        }
-        Err(error) => {
-            log(
-                "journal",
-                format_args!("observations are not kept: {error}"),
-            );
-            None
-        }
-    }
+    let clock = SharedClock::open(config)?;
+    let _sync = sync::start(config, store, Arc::clone(&clock))?;
+    observe::start(config, clock)?;
+    node.run(|_, _| Ok(()))
 }
 
 fn open_store(config: &Loaded<EdgeSettings>) -> Result<ReleaseStore, Box<dyn Error>> {

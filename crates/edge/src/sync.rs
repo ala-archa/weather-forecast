@@ -85,6 +85,7 @@ const fn unprocessable(error: &'static str) -> Refusal {
 pub fn start(
     config: &Loaded<EdgeSettings>,
     store: ReleaseStore,
+    clock: Arc<SharedClock>,
 ) -> Result<Runtime, Box<dyn Error>> {
     if let Some(seq) = store.state()?.pending {
         let left = store.missing(seq)?.count();
@@ -93,7 +94,6 @@ pub fn start(
             format_args!("release {seq} is continued, {left} blocks are missing"),
         );
     }
-    let clock = SharedClock::open(config)?;
     let (identity, tls) = tls::acceptor(&config.node.sync, Arc::clone(&clock))?;
     let sync = Arc::new(Sync {
         stream: config.node.stream.clone(),

@@ -3,6 +3,7 @@
 //! An event gets its number when it is durable. The order of numbers is the order of
 //! writing, so no change of the clock can disturb it.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -11,16 +12,18 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use thiserror::Error;
 
+use self::trust::Trust;
 use super::files::{free_bytes, sync_dir};
 use crate::domain::{Quality, UtcInstant};
 use crate::wire::{Name, PAGE_SAMPLES, Page, Sample};
 
 #[cfg(test)]
 mod tests;
+mod trust;
 
 const DIRECTORY: &str = "journal";
 const DATABASE: &str = "journal.db";
-const DATABASE_VERSION: i64 = 1;
+const DATABASE_VERSION: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SECONDS_PER_DAY: i64 = 24 * 3600;
 /// The last events are kept whatever the clock and the disk are like, less than a
@@ -30,6 +33,9 @@ const ALWAYS_KEPT: i64 = 1000;
 const SPARE_PAGES: i64 = 64;
 /// The last observations without a number that are kept for diagnostics.
 const LOCAL_KEPT: i64 = 10_000;
+const PERIODS_KEPT: i64 = 10_000;
+/// Older measurements are not read any more.
+const PERIODS_FOR_TRUST: i64 = 100;
 
 /// Numbers are assigned from `journal.last`: they are not used again after a cleaning
 /// and leave no holes after a failed write.
@@ -71,6 +77,25 @@ const SCHEMA: &str = "
     ) STRICT;
 ";
 
+/// Version 2: circumstances of every reading. They stay on this node.
+const SCHEMA_PERIODS: &str = "
+    CREATE TABLE periods (
+        id INTEGER PRIMARY KEY,
+        boot TEXT NOT NULL,
+        clock TEXT NOT NULL,
+        since_boot_from_ms INTEGER NOT NULL,
+        since_boot_to_ms INTEGER NOT NULL,
+        shown_from TEXT,
+        shown_to TEXT,
+        first_event INTEGER,
+        last_event INTEGER
+    ) STRICT;
+    ALTER TABLE events ADD COLUMN period INTEGER;
+    ALTER TABLE events ADD COLUMN since_boot_ms INTEGER;
+    ALTER TABLE local_only ADD COLUMN period INTEGER;
+    ALTER TABLE local_only ADD COLUMN since_boot_ms INTEGER;
+";
+
 #[derive(Debug, Error)]
 pub enum JournalError {
     #[error("{}: {source}", path.display())]
@@ -93,7 +118,7 @@ pub enum JournalError {
 
 impl JournalError {
     /// Whether the file itself is broken, so that another attempt is of no use.
-    fn is_damage(&self) -> bool {
+    pub fn is_damage(&self) -> bool {
         match self {
             Self::Damaged(_) | Self::DatabaseValue(_) => true,
             Self::Database(error) => matches!(
@@ -132,14 +157,66 @@ impl Measured {
     }
 }
 
-/// Observation as it was read. Times are absent when they are not known.
+/// What was known about the wall clock during a reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockState {
+    Trusted,
+    /// It was set to another time and has not come back.
+    Changed,
+    /// It shows a time before the release that the node already has.
+    Behind,
+    Unreadable,
+}
+
+impl ClockState {
+    const ALL: [Self; 4] = [Self::Trusted, Self::Changed, Self::Behind, Self::Unreadable];
+}
+
+impl fmt::Display for ClockState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Trusted => "trusted",
+            Self::Changed => "changed",
+            Self::Behind => "behind",
+            Self::Unreadable => "unreadable",
+        })
+    }
+}
+
+/// Circumstances of one reading of the sources. They say nothing about the time of the
+/// measurements: those may be from before the last start of the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadAt {
+    /// Name of the current start of the machine.
+    pub boot: Name,
+    pub clock: ClockState,
+    pub since_boot: Duration,
+    /// Time of the wall clock, also when it cannot be trusted.
+    pub shown: Option<UtcInstant>,
+}
+
+/// Uninterrupted recording with one state of the clock. A restart of the program and an
+/// opening after a failure begin another one. Nothing was recorded between two periods,
+/// the reason is not known unless the boot differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Period {
+    pub boot: Name,
+    pub clock: ClockState,
+    /// Times since the start of the machine at the first and the last reading.
+    pub since_boot: (Duration, Duration),
+    /// The same readings by the wall clock.
+    pub shown: (Option<UtcInstant>, Option<UtcInstant>),
+    /// Numbers of the first and the last event.
+    pub events: Option<(u64, u64)>,
+}
+
+/// Observation as it was read. The time is absent when it is not known.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
     pub source: Name,
     pub key: Name,
     pub unit: Name,
     pub observed_at: Option<UtcInstant>,
-    pub received_at: Option<UtcInstant>,
     pub measured: Measured,
 }
 
@@ -168,6 +245,8 @@ pub struct Journal {
     dir: PathBuf,
     epoch: Name,
     min_free_bytes: u64,
+    /// The period that goes on, absent until the first reading of this process.
+    period: Option<(i64, Name, ClockState)>,
 }
 
 impl Journal {
@@ -204,6 +283,7 @@ impl Journal {
             database,
             dir,
             min_free_bytes,
+            period: None,
         })
     }
 
@@ -211,32 +291,58 @@ impl Journal {
         &self.epoch
     }
 
-    /// Writes all the observations or none of them.
-    pub fn record(&mut self, observations: &[Observation]) -> Result<Vec<Recorded>, JournalError> {
+    /// Number of the period that goes on.
+    pub fn period(&self) -> Option<i64> {
+        self.period.as_ref().map(|(id, ..)| *id)
+    }
+
+    /// Writes all the observations of one reading or none of them. A reading without
+    /// observations is worth recording too, it shows that the node was working.
+    pub fn record(
+        &mut self,
+        observations: &[Observation],
+        read_at: &ReadAt,
+    ) -> Result<Vec<Recorded>, JournalError> {
         let free = free_bytes(&self.dir).map_err(|source| JournalError::Io {
             path: self.dir.clone(),
             source,
         })?;
-        self.record_with(observations, free < self.min_free_bytes)
+        self.record_with(observations, read_at, free < self.min_free_bytes)
     }
 
     fn record_with(
         &mut self,
         observations: &[Observation],
+        read_at: &ReadAt,
         is_disk_full: bool,
     ) -> Result<Vec<Recorded>, JournalError> {
         let transaction = self.database.transaction()?;
+        let continued = match &self.period {
+            Some((id, boot, clock)) if *boot == read_at.boot && *clock == read_at.clock => {
+                Some(*id)
+            }
+            _ => None,
+        };
+        let period = record_period(&transaction, continued, read_at)?;
+        let trust = Trust::new(&select_periods(&transaction, PERIODS_FOR_TRUST)?);
         let (before, _) = numbers(&transaction)?;
         let mut last = before;
         let mut recorded = Vec::with_capacity(observations.len());
         for observation in observations {
-            let one = record_one(&transaction, observation, last + 1)?;
+            let one = record_one(&transaction, observation, &trust, read_at, period, last + 1)?;
             if let Recorded::New(_) = one {
                 last += 1;
             }
             recorded.push(one);
         }
         transaction.execute("UPDATE journal SET last = ?1", [last])?;
+        if last > before {
+            transaction.execute(
+                "UPDATE periods SET first_event = ifnull(first_event, ?1), last_event = ?2
+                 WHERE id = ?3",
+                [before + 1, last, period],
+            )?;
+        }
         transaction.execute(
             "DELETE FROM local_only WHERE id <= (SELECT max(id) FROM local_only) - ?1",
             [LOCAL_KEPT],
@@ -247,6 +353,7 @@ impl Journal {
             make_room(&transaction, last - before)?;
         }
         transaction.commit()?;
+        self.period = Some((period, read_at.boot.clone(), read_at.clock));
         Ok(recorded)
     }
 
@@ -326,6 +433,11 @@ impl Journal {
         Ok(removed)
     }
 
+    /// All periods in the order of time. An interruption lies between two of them.
+    pub fn periods(&self) -> Result<Vec<Period>, JournalError> {
+        select_periods(&self.database, -1)
+    }
+
     /// Everything that was removed before the valley server got it.
     pub fn losses(&self) -> Result<Vec<Loss>, JournalError> {
         let mut query = self
@@ -382,17 +494,18 @@ fn open_database(path: &Path) -> Result<Connection, JournalError> {
     database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     database.pragma_update(None, "synchronous", "FULL")?;
     let version: i64 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match version {
-        DATABASE_VERSION => {}
-        0 => {
-            let epoch = new_epoch()?;
-            let transaction = database.transaction()?;
+    if !(0..=DATABASE_VERSION).contains(&version) {
+        return Err(JournalError::DatabaseVersion(version));
+    }
+    if version < DATABASE_VERSION {
+        let transaction = database.transaction()?;
+        if version == 0 {
             transaction.execute_batch(SCHEMA)?;
-            transaction.execute("INSERT INTO journal VALUES (1, ?1, 0, 0)", [epoch])?;
-            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
-            transaction.commit()?;
+            transaction.execute("INSERT INTO journal VALUES (1, ?1, 0, 0)", [new_epoch()?])?;
         }
-        other => return Err(JournalError::DatabaseVersion(other)),
+        transaction.execute_batch(SCHEMA_PERIODS)?;
+        transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
+        transaction.commit()?;
     }
     // Otherwise the damage is found when the valley server asks for a broken page.
     let found: String = database.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
@@ -431,19 +544,99 @@ fn oldest(transaction: &Transaction<'_>, last: i64) -> Result<i64, JournalError>
     Ok(first.unwrap_or(last + 1))
 }
 
+/// The latest periods in the order of time, a negative number means all of them.
+fn select_periods(database: &Connection, count: i64) -> Result<Vec<Period>, JournalError> {
+    let mut query = database.prepare(
+        "SELECT boot, clock, since_boot_from_ms, since_boot_to_ms, shown_from, shown_to,
+                first_event, last_event
+         FROM periods ORDER BY id DESC LIMIT ?1",
+    )?;
+    let mut rows = query.query([count])?;
+    let mut periods = Vec::new();
+    while let Some(row) = rows.next()? {
+        let clock: String = row.get(1)?;
+        let since_boot =
+            |column| Ok::<_, JournalError>(Duration::from_millis(unsigned(row.get(column)?)?));
+        let shown = |column| {
+            let text: Option<String> = row.get(column)?;
+            text.as_deref().map(parsed).transpose()
+        };
+        let events: (Option<i64>, Option<i64>) = (row.get(6)?, row.get(7)?);
+        periods.push(Period {
+            boot: parsed(&row.get::<_, String>(0)?)?,
+            clock: ClockState::ALL
+                .into_iter()
+                .find(|state| state.to_string() == clock)
+                .ok_or(JournalError::DatabaseValue(clock))?,
+            since_boot: (since_boot(2)?, since_boot(3)?),
+            shown: (shown(4)?, shown(5)?),
+            events: match events {
+                (Some(first), Some(last)) => Some((unsigned(first)?, unsigned(last)?)),
+                _ => None,
+            },
+        });
+    }
+    periods.reverse();
+    Ok(periods)
+}
+
+/// Continues the given period or begins a new one.
+fn record_period(
+    transaction: &Transaction<'_>,
+    continued: Option<i64>,
+    read_at: &ReadAt,
+) -> Result<i64, JournalError> {
+    let since_boot = milliseconds(read_at.since_boot);
+    let shown = read_at.shown.map(|time| time.to_string());
+    if let Some(id) = continued {
+        transaction.execute(
+            "UPDATE periods SET since_boot_to_ms = ?1, shown_to = ?2 WHERE id = ?3",
+            params![since_boot, shown, id],
+        )?;
+        return Ok(id);
+    }
+    transaction.execute(
+        "INSERT INTO periods VALUES (NULL, ?1, ?2, ?3, ?3, ?4, ?4, NULL, NULL)",
+        params![
+            read_at.boot.to_string(),
+            read_at.clock.to_string(),
+            since_boot,
+            shown
+        ],
+    )?;
+    let id = transaction.last_insert_rowid();
+    transaction.execute("DELETE FROM periods WHERE id <= ?1", [id - PERIODS_KEPT])?;
+    Ok(id)
+}
+
+fn milliseconds(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
 fn record_one(
     transaction: &Transaction<'_>,
     observation: &Observation,
+    trust: &Trust,
+    read_at: &ReadAt,
+    period: i64,
     id: i64,
 ) -> Result<Recorded, JournalError> {
-    let Measured { value, qc } = observation.measured;
+    let Measured { value, mut qc } = observation.measured;
+    let is_time_known = read_at.clock == ClockState::Trusted
+        && observation
+            .observed_at
+            .is_some_and(|time| trust.covers(time));
+    if !is_time_known && matches!(qc, Quality::Ok | Quality::Suspect) {
+        qc = Quality::ClockUnknown;
+    }
+    let since_boot = milliseconds(read_at.since_boot);
     let (source, key, unit) = (
         observation.source.to_string(),
         observation.key.to_string(),
         observation.unit.to_string(),
     );
     let observed_at = observation.observed_at.map(|time| time.to_string());
-    let table = match (observation.observed_at, observation.received_at) {
+    let table = match (observation.observed_at, read_at.shown) {
         (Some(_), Some(_)) => "events",
         _ => "local_only",
     };
@@ -460,10 +653,10 @@ fn record_one(
     if is_known && observed_at.is_some() {
         return Ok(Recorded::Repeated);
     }
-    let received_at = observation.received_at.map(|time| time.to_string());
-    let (Some(_), Some(received)) = (observation.observed_at, observation.received_at) else {
+    let received_at = read_at.shown.map(|time| time.to_string());
+    let (Some(_), Some(received)) = (observation.observed_at, read_at.shown) else {
         transaction
-            .prepare("INSERT INTO local_only VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+            .prepare("INSERT INTO local_only VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
             .execute(params![
                 source,
                 key,
@@ -471,12 +664,14 @@ fn record_one(
                 observed_at,
                 received_at,
                 value,
-                qc.to_string()
+                qc.to_string(),
+                period,
+                since_boot
             ])?;
         return Ok(Recorded::LocalOnly);
     };
     transaction
-        .prepare("INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?
+        .prepare("INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")?
         .execute(params![
             id,
             source,
@@ -486,7 +681,9 @@ fn record_one(
             received_at,
             received.second().unix(),
             value,
-            qc.to_string()
+            qc.to_string(),
+            period,
+            since_boot
         ])?;
     Ok(Recorded::New(unsigned(id)?))
 }

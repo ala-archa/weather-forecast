@@ -47,22 +47,45 @@ fn at(seconds: i64) -> UtcInstant {
         .unwrap()
 }
 
-fn temperature(observed_at: UtcInstant, received_at: UtcInstant, value: f64) -> Observation {
+fn temperature(observed_at: UtcInstant, value: f64) -> Observation {
     Observation {
         source: name("hut"),
         key: name("bsbmp_temp_celsius"),
         unit: name("degC"),
         observed_at: Some(observed_at),
-        received_at: Some(received_at),
         measured: Measured::new(Some(value), Quality::Ok).unwrap(),
     }
 }
 
-/// Events measured and received every minute.
+/// Reading with a good clock.
+fn read_at(shown: UtcInstant) -> ReadAt {
+    ReadAt {
+        boot: name("boot-1"),
+        clock: ClockState::Trusted,
+        since_boot: Duration::from_secs(60),
+        shown: Some(shown),
+    }
+}
+
+/// Events measured every minute.
 fn minutes(range: std::ops::Range<i64>) -> Vec<Observation> {
     range
-        .map(|minute| temperature(at(minute * 60), at(minute * 60 + 1), minute as f64))
+        .map(|minute| temperature(at(minute * 60), minute as f64))
         .collect()
+}
+
+impl Journal {
+    /// Records with a good clock, one second after the last observation.
+    fn put(&mut self, observations: &[Observation]) -> Vec<Recorded> {
+        self.put_on(observations, false)
+    }
+
+    fn put_on(&mut self, observations: &[Observation], is_disk_full: bool) -> Vec<Recorded> {
+        let last = observations.last().unwrap().observed_at.unwrap_or(at(0));
+        let read_at = read_at(last.shifted(1).unwrap());
+        self.record_with(observations, &read_at, is_disk_full)
+            .unwrap()
+    }
 }
 
 fn ids(page: &Page) -> Vec<u64> {
@@ -96,7 +119,7 @@ fn numbers_do_not_depend_on_the_clock() {
         clock.advance(60).unwrap();
         let now = clock.read().unwrap().utc;
         times.push(now);
-        let recorded = journal.record(&[temperature(now, now, 1.0)]).unwrap();
+        let recorded = journal.put(&[temperature(now, 1.0)]);
         assert_eq!(recorded, [Recorded::New(times.len() as u64)]);
         // A restart changes nothing.
         drop(journal);
@@ -117,38 +140,44 @@ fn numbers_do_not_depend_on_the_clock() {
 fn repeated_reading_adds_nothing() {
     let root = Root::new("repeat");
     let mut journal = root.open();
+    // The clock is good since then.
+    journal.record(&[], &read_at(at(0))).unwrap();
     // The window of 15 minutes moves by one minute, as when a sensor is polled.
     for minute in 0..30 {
         let window = minutes(minute..minute + 15);
-        let recorded = journal.record(&window).unwrap();
+        let recorded = journal.put(&window);
         let new = recorded
             .iter()
             .filter(|one| matches!(one, Recorded::New(_)));
         assert_eq!(new.count(), if minute == 0 { 15 } else { 1 });
     }
     // The same measurement read later, when the clock is not trusted any more.
-    let mut later = temperature(at(60), at(7200), 1.0);
-    later.measured = Measured::new(Some(1.0), Quality::ClockUnknown).unwrap();
-    assert_eq!(journal.record(&[later]).unwrap(), [Recorded::Repeated]);
+    let changed = ReadAt {
+        clock: ClockState::Changed,
+        ..read_at(at(7200))
+    };
+    let later = [temperature(at(60), 1.0)];
+    let recorded = journal.record(&later, &changed).unwrap();
+    assert_eq!(recorded, [Recorded::Repeated]);
 
     let samples = read_all(&mut journal);
     assert_eq!(samples.len(), 44);
     let first = &samples[1];
-    assert_eq!((first.received_at, first.qc), (at(61), Quality::Ok));
+    assert_eq!(
+        (first.received_at, first.qc),
+        (at(14 * 60 + 1), Quality::Ok)
+    );
 }
 
 #[test]
 fn another_value_at_the_same_time_is_kept_once() {
     let root = Root::new("collision");
     let mut journal = root.open();
-    let both = [
-        temperature(at(0), at(1), -15.0),
-        temperature(at(0), at(1), -2.44),
-    ];
+    let both = [temperature(at(0), -15.0), temperature(at(0), -2.44)];
     let new = [Recorded::New(1), Recorded::New(2)];
-    assert_eq!(journal.record(&both).unwrap(), new);
+    assert_eq!(journal.put(&both), new);
     for _ in 0..3 {
-        assert_eq!(journal.record(&both).unwrap(), [Recorded::Repeated; 2]);
+        assert_eq!(journal.put(&both), [Recorded::Repeated; 2]);
     }
     let mut others = [
         both[0].clone(),
@@ -161,25 +190,30 @@ fn another_value_at_the_same_time_is_kept_once() {
     others[2].unit = name("K");
     others[3].measured = Measured::new(None, Quality::Missing).unwrap();
     let new = [3, 4, 5, 6].map(Recorded::New);
-    assert_eq!(journal.record(&others).unwrap(), new);
-    assert_eq!(journal.record(&others).unwrap(), [Recorded::Repeated; 4]);
+    assert_eq!(journal.put(&others), new);
+    assert_eq!(journal.put(&others), [Recorded::Repeated; 4]);
 }
 
 #[test]
 fn observation_without_a_time_gets_no_number() {
     let root = Root::new("no-time");
     let mut journal = root.open();
-    let mut unknown = [
-        temperature(at(0), at(1), 1.0),
-        temperature(at(0), at(1), 1.0),
-    ];
-    unknown[0].observed_at = None;
-    unknown[1].received_at = None;
-    assert_eq!(journal.record(&unknown).unwrap(), [Recorded::LocalOnly; 2]);
+    let mut unknown = [temperature(at(0), 1.0)];
+    let unreadable = ReadAt {
+        clock: ClockState::Unreadable,
+        shown: None,
+        ..read_at(at(0))
+    };
+    let recorded = journal.record(&unknown, &unreadable).unwrap();
+    assert_eq!(recorded, [Recorded::LocalOnly]);
+    let recorded = journal.record(&unknown, &unreadable).unwrap();
+    assert_eq!(recorded, [Recorded::Repeated]);
     // Equal values without a time may be different measurements.
-    let expected = [Recorded::LocalOnly, Recorded::Repeated];
-    assert_eq!(journal.record(&unknown).unwrap(), expected);
-    assert_eq!(journal.record(&minutes(0..1)).unwrap(), [Recorded::New(1)]);
+    unknown[0].observed_at = None;
+    for _ in 0..2 {
+        assert_eq!(journal.put(&unknown), [Recorded::LocalOnly]);
+    }
+    assert_eq!(journal.put(&minutes(0..1)), [Recorded::New(1)]);
     assert_eq!(read_all(&mut journal).len(), 1);
 }
 
@@ -211,7 +245,7 @@ fn page_follows_the_contract() {
     let mut observations = minutes(0..600);
     observations[0].observed_at = Some("2026-12-30T10:00:00.7615Z".parse().unwrap());
     observations[1].measured = Measured::new(None, Quality::Missing).unwrap();
-    journal.record(&observations).unwrap();
+    journal.put(&observations);
     let page = journal.page(None, 0).unwrap();
     assert_eq!((page.samples.len(), page.next_after), (256, 256));
     assert_eq!(read_all(&mut journal).len(), 600);
@@ -237,7 +271,7 @@ fn page_follows_the_contract() {
 fn cursor_of_another_journal_is_refused() {
     let root = Root::new("epoch");
     let mut journal = root.open();
-    journal.record(&minutes(0..3)).unwrap();
+    journal.put(&minutes(0..3));
     let old = journal.epoch().clone();
     drop(journal);
     assert_eq!(*root.open().epoch(), old);
@@ -257,7 +291,7 @@ fn cursor_of_another_journal_is_refused() {
 fn only_given_numbers_are_confirmed() {
     let root = Root::new("confirm");
     let mut journal = root.open();
-    journal.record(&minutes(0..10)).unwrap();
+    journal.put(&minutes(0..10));
     let epoch = journal.epoch().clone();
     for (through, confirmed) in [(4, 4), (4, 4), (2, 4), (10, 10)] {
         journal.confirm(&epoch, through).unwrap();
@@ -282,11 +316,11 @@ fn only_confirmed_old_events_are_removed() {
     const DAY: i64 = 86_400;
     let root = Root::new("clean");
     let mut journal = root.open();
-    let daily: Vec<_> = (0..10)
-        .map(|day| temperature(at(day * DAY), at(day * DAY), 1.0))
-        .collect();
-    journal.record(&daily).unwrap();
-    let now = at(9 * DAY);
+    let daily: Vec<_> = (0..10).map(|day| temperature(at(day * DAY), 1.0)).collect();
+    for one in daily.chunks(1) {
+        journal.put(one);
+    }
+    let now = at(9 * DAY + 1);
     assert_eq!(journal.clean_with(now, 3, 0).unwrap(), 0);
 
     let epoch = journal.epoch().clone();
@@ -315,8 +349,8 @@ fn only_confirmed_old_events_are_removed() {
     let mut journal = root.open();
     let page = journal.page(Some(&epoch), 10).unwrap();
     assert_eq!((page.oldest, page.next_after), (11, 10));
-    let late = temperature(at(99 * DAY), at(99 * DAY), 1.0);
-    assert_eq!(journal.record(&[late]).unwrap(), [Recorded::New(11)]);
+    let late = temperature(at(99 * DAY), 1.0);
+    assert_eq!(journal.put(&[late]), [Recorded::New(11)]);
     assert!(journal.losses().unwrap().is_empty());
 }
 
@@ -327,8 +361,10 @@ fn wrong_times_do_not_stop_the_cleaning() {
     let mut journal = root.open();
     // The clock was in the future for a while and in the past later.
     let days = [0, 4000, 1, 2, 40, -4000, 41, 5000];
-    let events = days.map(|day| temperature(at(day * DAY), at(day * DAY), 1.0));
-    journal.record(&events).unwrap();
+    let events = days.map(|day| temperature(at(day * DAY), 1.0));
+    for one in events.chunks(1) {
+        journal.put(one);
+    }
     let epoch = journal.epoch().clone();
     journal.confirm(&epoch, 8).unwrap();
     // The event of the past waits behind the one of the day 40.
@@ -342,30 +378,24 @@ fn loss_on_a_full_disk_is_noted() {
     let mut journal = root.open();
     let kept = ALWAYS_KEPT;
     // A few events are always written.
-    journal.record_with(&minutes(0..kept), true).unwrap();
+    journal.put_on(&minutes(0..kept), true);
     assert_eq!(read_all(&mut journal).len() as i64, kept);
     let epoch = journal.epoch().clone();
     journal.confirm(&epoch, 10).unwrap();
 
     // Confirmed events go first.
-    journal
-        .record_with(&minutes(kept..kept + 10), true)
-        .unwrap();
+    journal.put_on(&minutes(kept..kept + 10), true);
     assert!(journal.losses().unwrap().is_empty());
     for start in [kept + 10, kept + 15] {
-        journal
-            .record_with(&minutes(start..start + 5), true)
-            .unwrap();
+        journal.put_on(&minutes(start..start + 5), true);
     }
     // Repeated events need no room.
-    journal
-        .record_with(&minutes(kept..kept + 20), true)
-        .unwrap();
+    journal.put_on(&minutes(kept..kept + 20), true);
     let loss = Loss {
         first: 11,
         last: 20,
-        received_from: at(10 * 60 + 1),
-        received_to: at(19 * 60 + 1),
+        received_from: at((kept - 1) * 60 + 1),
+        received_to: at((kept - 1) * 60 + 1),
     };
     assert_eq!(journal.losses().unwrap(), [loss]);
     assert_eq!(journal.page(None, 0).unwrap().oldest, 21);
@@ -380,9 +410,7 @@ fn loss_on_a_full_disk_is_noted() {
 
     // The next loss after a confirmation is another one.
     journal.confirm(&epoch, 25).unwrap();
-    journal
-        .record_with(&minutes(kept + 20..kept + 30), true)
-        .unwrap();
+    journal.put_on(&minutes(kept + 20..kept + 30), true);
     let losses = journal.losses().unwrap();
     assert_eq!(losses.len(), 2);
     assert_eq!((losses[1].first, losses[1].last), (26, 30));
@@ -393,7 +421,7 @@ fn free_space_of_the_disk_is_checked() {
     let root = Root::new("space");
     let (mut journal, _) = Journal::open(&root.0, u64::MAX).unwrap();
     let events = minutes(0..ALWAYS_KEPT + 1);
-    journal.record(&events).unwrap();
+    journal.record(&events, &read_at(at(0))).unwrap();
     assert_eq!(journal.losses().unwrap().len(), 1);
 }
 
@@ -420,10 +448,7 @@ fn child_that_records() {
     let (mut journal, _) = Journal::open(Path::new(&root), 0).unwrap();
     let mut output = std::io::stdout();
     for minute in 0.. {
-        for recorded in journal
-            .record(&minutes(minute * 3..minute * 3 + 3))
-            .unwrap()
-        {
+        for recorded in journal.put(&minutes(minute * 3..minute * 3 + 3)) {
             let Recorded::New(id) = recorded else {
                 panic!("{recorded:?}");
             };
@@ -465,7 +490,7 @@ fn killed_process_loses_no_event() {
     assert_eq!(last % 3, 0);
     assert!(samples.iter().map(|sample| sample.id).eq(1..=last));
     let next = minutes(last as i64..last as i64 + 1);
-    assert_eq!(journal.record(&next).unwrap(), [Recorded::New(last + 1)]);
+    assert_eq!(journal.put(&next), [Recorded::New(last + 1)]);
 }
 
 #[test]
@@ -473,14 +498,14 @@ fn return_to_an_earlier_state_changes_the_epoch() {
     for is_confirmation in [false, true] {
         let root = Root::new(&format!("rollback-{is_confirmation}"));
         let mut journal = root.open();
-        journal.record(&minutes(0..3)).unwrap();
+        journal.put(&minutes(0..3));
         let old = journal.epoch().clone();
         journal.confirm(&old, 2).unwrap();
         drop(journal);
         let file = root.0.join(DIRECTORY).join(DATABASE);
         let earlier = fs::read(&file).unwrap();
         let mut journal = root.open();
-        journal.record(&minutes(3..10)).unwrap();
+        journal.put(&minutes(3..10));
         drop(journal);
         fs::write(&file, earlier).unwrap();
 
@@ -508,7 +533,7 @@ fn return_to_an_earlier_state_changes_the_epoch() {
 fn damaged_journal_is_put_aside() {
     let root = Root::new("damaged");
     let mut journal = root.open();
-    journal.record(&minutes(0..2000)).unwrap();
+    journal.put(&minutes(0..2000));
     let old = journal.epoch().clone();
     drop(journal);
     let file = root.0.join(DIRECTORY).join(DATABASE);
@@ -522,7 +547,7 @@ fn damaged_journal_is_put_aside() {
         let (mut journal, aside) = Journal::open(&root.0, 0).unwrap();
         assert_eq!(fs::read(aside.unwrap().join(DATABASE)).unwrap(), damaged);
         assert_ne!(*journal.epoch(), old);
-        assert_eq!(journal.record(&minutes(0..1)).unwrap(), [Recorded::New(1)]);
+        assert_eq!(journal.put(&minutes(0..1)), [Recorded::New(1)]);
     }
 }
 
@@ -531,11 +556,11 @@ fn last_events_stay_when_the_clock_runs_ahead() {
     let root = Root::new("ahead");
     let mut journal = root.open();
     let count = ALWAYS_KEPT + 5;
-    journal.record(&minutes(0..count)).unwrap();
+    journal.put(&minutes(0..count));
     let epoch = journal.epoch().clone();
     journal.confirm(&epoch, count as u64).unwrap();
     assert_eq!(journal.clean(at(400 * 86_400), 30).unwrap(), 5);
-    let repeated = journal.record(&minutes(count - 15..count)).unwrap();
+    let repeated = journal.put(&minutes(count - 15..count));
     assert_eq!(repeated, [Recorded::Repeated; 15]);
 }
 
@@ -543,20 +568,26 @@ fn last_events_stay_when_the_clock_runs_ahead() {
 fn failed_write_leaves_no_trace() {
     let root = Root::new("failed");
     let mut journal = root.open();
-    journal.record(&minutes(0..3)).unwrap();
+    journal.put(&minutes(0..3));
     let limit = |journal: &Journal, pages: i64| {
         let query = format!("PRAGMA max_page_count = {pages}");
         journal.database.query_row(&query, [], |_| Ok(())).unwrap();
     };
     limit(&journal, 1);
-    let refused = journal.record(&minutes(3..3000));
+    let period = journal.period();
+    let changed = ReadAt {
+        clock: ClockState::Changed,
+        ..read_at(at(0))
+    };
+    let refused = journal.record(&minutes(3..3000), &changed);
+    assert_eq!(journal.period(), period);
     assert!(
         matches!(refused, Err(JournalError::Database(_))),
         "{refused:?}"
     );
     limit(&journal, 1_000_000);
     assert_eq!(read_all(&mut journal).len(), 3);
-    assert_eq!(journal.record(&minutes(3..4)).unwrap(), [Recorded::New(4)]);
+    assert_eq!(journal.put(&minutes(3..4)), [Recorded::New(4)]);
 }
 
 #[test]
@@ -577,4 +608,286 @@ fn absent_value_is_not_a_missing_one() {
     assert!(serde_json::from_str::<Sample>(sample).is_ok());
     let without = sample.replace(r#""value":null,"#, "");
     assert!(serde_json::from_str::<Sample>(&without).is_err());
+}
+
+#[test]
+fn restart_of_the_machine_differs_from_a_new_journal() {
+    const HOUR: i64 = 3600;
+    let root = Root::new("periods");
+    let mut journal = root.open();
+    let epoch = journal.epoch().clone();
+    let reading = |boot: &str, clock, since_boot: i64, shown: i64| ReadAt {
+        boot: name(boot),
+        clock,
+        since_boot: Duration::from_secs(since_boot as u64),
+        shown: Some(at(shown)),
+    };
+    use ClockState::{Changed, Trusted};
+    let measured = |shown: i64| [temperature(at(shown), shown as f64)];
+    let record = |journal: &mut Journal, count: usize, read_at: ReadAt, shown: i64| {
+        let recorded = journal.record(&measured(shown)[..count], &read_at).unwrap();
+        assert_eq!(recorded.len(), count);
+    };
+    record(&mut journal, 1, reading("a", Trusted, 100, 0), 0);
+    record(&mut journal, 1, reading("a", Trusted, 160, 60), 60);
+    // The sensor is silent, the node is not.
+    record(&mut journal, 0, reading("a", Trusted, 220, 120), 120);
+    // The clock is moved three hours back and returns.
+    record(
+        &mut journal,
+        1,
+        reading("a", Changed, 280, 180 - 3 * HOUR),
+        180 - 3 * HOUR,
+    );
+    record(&mut journal, 1, reading("a", Trusted, 340, 240), 240);
+    // The program is started again.
+    drop(journal);
+    let mut journal = root.open();
+    record(&mut journal, 1, reading("a", Trusted, 400, 300), 300);
+    // The machine has no power for two days.
+    drop(journal);
+    let mut journal = root.open();
+    record(
+        &mut journal,
+        1,
+        reading("b", Trusted, 30, 48 * HOUR),
+        48 * HOUR,
+    );
+
+    assert_eq!(*journal.epoch(), epoch);
+    let seconds = |time: i64| Duration::from_secs(time as u64);
+    let period = |boot: &str, clock, since_boot: (i64, i64), shown: (i64, i64), events| Period {
+        boot: name(boot),
+        clock,
+        since_boot: (seconds(since_boot.0), seconds(since_boot.1)),
+        shown: (Some(at(shown.0)), Some(at(shown.1))),
+        events: Some(events),
+    };
+    let back = 180 - 3 * HOUR;
+    let expected = [
+        period("a", Trusted, (100, 220), (0, 120), (1, 2)),
+        period("a", Changed, (280, 280), (back, back), (3, 3)),
+        period("a", Trusted, (340, 340), (240, 240), (4, 4)),
+        period("a", Trusted, (400, 400), (300, 300), (5, 5)),
+        period("b", Trusted, (30, 30), (48 * HOUR, 48 * HOUR), (6, 6)),
+    ];
+    assert_eq!(journal.periods().unwrap(), expected);
+
+    // Only the event with a wrong time is marked, numbers have no holes.
+    let samples = read_all(&mut journal);
+    let qc: Vec<_> = samples.iter().map(|sample| sample.qc).collect();
+    let mut expected = [Quality::Ok; 6];
+    expected[2] = Quality::ClockUnknown;
+    assert_eq!(qc, expected);
+    assert_eq!(samples[2].value, Some(back as f64));
+    assert!(samples.iter().map(|sample| sample.id).eq(1..=6));
+
+    // The same page before and after the confirmation.
+    let page = journal.page(Some(&epoch), 0).unwrap();
+    journal.confirm(&epoch, 6).unwrap();
+    assert_eq!(journal.page(Some(&epoch), 0).unwrap(), page);
+
+    // A lost journal has another epoch on the same boot.
+    drop(journal);
+    fs::remove_dir_all(root.0.join(DIRECTORY)).unwrap();
+    let mut journal = root.open();
+    record(
+        &mut journal,
+        1,
+        reading("b", Trusted, 90, 49 * HOUR),
+        49 * HOUR,
+    );
+    assert_ne!(*journal.epoch(), epoch);
+    assert_eq!(journal.periods().unwrap()[0].boot, name("b"));
+}
+
+#[test]
+fn wrong_clock_does_not_hide_other_faults() {
+    let root = Root::new("qc-order");
+    let mut journal = root.open();
+    let changed = ReadAt {
+        clock: ClockState::Changed,
+        ..read_at(at(0))
+    };
+    let faults = [
+        (Some(1.0), Quality::Ok, Quality::ClockUnknown),
+        (Some(2.0), Quality::Suspect, Quality::ClockUnknown),
+        (Some(99.0), Quality::Invalid, Quality::Invalid),
+        (None, Quality::Missing, Quality::Missing),
+    ];
+    let observations = faults.map(|(value, qc, _)| Observation {
+        measured: Measured::new(value, qc).unwrap(),
+        ..temperature(at(0), 0.0)
+    });
+    journal.record(&observations, &changed).unwrap();
+    let written: Vec<_> = read_all(&mut journal).iter().map(|one| one.qc).collect();
+    assert_eq!(written, faults.map(|(.., expected)| expected));
+}
+
+#[test]
+fn journal_without_periods_is_continued() {
+    let root = Root::new("upgrade");
+    fs::create_dir(root.0.join(DIRECTORY)).unwrap();
+    let old = Connection::open(root.0.join(DIRECTORY).join(DATABASE)).unwrap();
+    old.execute_batch(SCHEMA).unwrap();
+    old.execute_batch(
+        "INSERT INTO journal VALUES (1, 'old', 1, 1);
+         INSERT INTO events VALUES (1, 'hut', 'bsbmp_temp_celsius', 'degC',
+             '2026-12-30T10:00:00Z', '2026-12-30T10:00:01Z', 1798624801, 0.0, 'ok');
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(old);
+    let mut journal = root.open();
+    assert_eq!(*journal.epoch(), name("old"));
+    assert_eq!(
+        journal.put(&minutes(0..2)),
+        [Recorded::Repeated, Recorded::New(2)]
+    );
+    assert_eq!(journal.periods().unwrap()[0].events, Some((2, 2)));
+}
+
+#[test]
+fn measurement_is_judged_by_the_clock_of_its_own_time() {
+    use ClockState::{Changed, Trusted, Unreadable};
+    let root = Root::new("trust");
+    let mut journal = root.open();
+    let mut read = |boot: &str, clock, since_boot: i64, shown: Option<i64>, measured: &[i64]| {
+        let read_at = ReadAt {
+            boot: name(boot),
+            clock,
+            since_boot: Duration::from_secs(since_boot as u64),
+            shown: shown.map(at),
+        };
+        let observations: Vec<_> = measured
+            .iter()
+            .map(|&time| temperature(at(time), since_boot as f64))
+            .collect();
+        journal.record(&observations, &read_at).unwrap();
+        let mut samples = read_all(&mut journal);
+        let new = samples.split_off(samples.len() - measured.len());
+        let is_good = |sample: &Sample| match sample.qc {
+            Quality::Ok => true,
+            Quality::ClockUnknown => false,
+            other => panic!("{other}"),
+        };
+        new.iter().map(is_good).collect::<Vec<_>>()
+    };
+    // Nobody has seen the clock before the first reading.
+    assert_eq!(read("a", Trusted, 1000, Some(0), &[-1, 0]), [false, true]);
+    // The clock goes two hours forward soon after a reading and comes back.
+    assert_eq!(read("a", Trusted, 1600, Some(600), &[1, 600]), [true; 2]);
+    let ahead = 7200;
+    let shown = Some(1200 + ahead);
+    assert_eq!(
+        read("a", Changed, 2200, shown, &[590, 700 + ahead]),
+        [false; 2]
+    );
+    // Both kinds of time are read late.
+    let measured = [500, 700, 1100 + ahead, 1500 + ahead, 1800];
+    let expected = [true, false, false, false, true];
+    assert_eq!(read("a", Trusted, 2800, Some(1800), &measured), expected);
+    // Even when the real time comes there, it is not known which clock it was.
+    let measured = [1100 + ahead, 1900 + ahead];
+    let shown = Some(3000 + ahead);
+    assert_eq!(
+        read("a", Trusted, 4000 + ahead, shown, &measured),
+        [false, true]
+    );
+
+    // An unreadable clock says nothing about the time in between.
+    let start = 4000 + ahead;
+    assert!(read("a", Unreadable, start + 600, None, &[]).is_empty());
+    let shown = Some(4200 + ahead);
+    let measured = [3500 + ahead, 4200 + ahead];
+    assert_eq!(
+        read("a", Trusted, start + 1200, shown, &measured),
+        [false, true]
+    );
+
+    // Another start of the machine: the time without power is not covered.
+    let day = 86_400;
+    let measured = [4100 + ahead, day, day + 60];
+    let expected = [true, false, true];
+    // The first one is from before the last reading of the earlier boot.
+    let shown = Some(day + 60);
+    let result = read(
+        "b",
+        Trusted,
+        60,
+        shown,
+        &[4200 + ahead, measured[1], measured[2]],
+    );
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn clock_is_followed_through_a_restart_of_the_program() {
+    // The second pause differs from the change of the wall clock by a minute.
+    for (shown, is_covered) in [(660, true), (720, false)] {
+        let root = Root::new(&format!("trust-restart-{shown}"));
+        let mut journal = root.open();
+        let first = ReadAt {
+            since_boot: Duration::from_secs(100),
+            ..read_at(at(0))
+        };
+        journal.record(&[], &first).unwrap();
+        drop(journal);
+        let mut journal = root.open();
+        let second = ReadAt {
+            since_boot: Duration::from_secs(760),
+            ..read_at(at(shown))
+        };
+        journal.record(&minutes(5..6), &second).unwrap();
+        let qc = read_all(&mut journal)[0].qc;
+        assert_eq!(qc == Quality::Ok, is_covered, "{shown}: {qc}");
+    }
+}
+
+#[test]
+fn event_belongs_to_the_period_of_its_reading() {
+    let root = Root::new("attribution");
+    let mut journal = root.open();
+    let second = ReadAt {
+        clock: ClockState::Unreadable,
+        since_boot: Duration::from_millis(61_500),
+        shown: None,
+        ..read_at(at(0))
+    };
+    journal.record(&minutes(0..1), &read_at(at(0))).unwrap();
+    journal.record(&minutes(1..2), &second).unwrap();
+    for (table, expected) in [("events", (1, 60_000)), ("local_only", (2, 61_500))] {
+        let query = format!("SELECT period, since_boot_ms FROM {table}");
+        let found: (i64, i64) = journal
+            .database
+            .query_row(&query, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!(found, expected, "{table}");
+    }
+}
+
+#[test]
+fn number_of_periods_is_limited() {
+    let root = Root::new("many-periods");
+    let mut journal = root.open();
+    journal.record(&[], &read_at(at(0))).unwrap();
+    journal
+        .database
+        .execute("UPDATE periods SET id = ?1", [PERIODS_KEPT])
+        .unwrap();
+    journal
+        .database
+        .execute(
+            "INSERT INTO periods SELECT 1, boot, clock, 0, 0, NULL, NULL, NULL, NULL FROM periods",
+            [],
+        )
+        .unwrap();
+    drop(journal);
+    let mut journal = root.open();
+    journal.record(&[], &read_at(at(0))).unwrap();
+    let ids: i64 = journal
+        .database
+        .query_row("SELECT min(id) FROM periods", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((journal.periods().unwrap().len(), ids), (2, PERIODS_KEPT));
 }

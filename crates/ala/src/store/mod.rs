@@ -10,7 +10,8 @@ mod snapshots;
 
 pub use self::files::{free_bytes, read_bounded};
 pub use self::journal::{
-    Journal, JournalError, Loss, Measured, MeasuredError, Observation, Recorded,
+    ClockState, Journal, JournalError, Loss, Measured, MeasuredError, Observation, Period, ReadAt,
+    Recorded,
 };
 pub use self::ledger::{Admission, Arrival, Ledger, LedgerError};
 pub use self::lock::{FileLock, LockError};

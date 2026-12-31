@@ -52,14 +52,25 @@ impl Clock for SystemClock {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| ClockError::OutOfRange)?;
         let seconds = i64::try_from(wall.as_secs()).map_err(|_| ClockError::OutOfRange)?;
-        // Unlike `Instant`, it keeps running while the machine is suspended.
-        let boot = clock_gettime(ClockId::Boottime);
-        let since_boot = Duration::try_from(boot).map_err(|_| ClockError::OutOfRange)?;
         Ok(ClockReading {
             utc: UtcInstant::from_unix(seconds, wall.subsec_nanos())?,
-            since_boot,
+            since_boot: since_boot(),
         })
     }
+}
+
+/// Time since the start of the machine, known with any wall clock. Unlike `Instant`, it
+/// keeps running while the machine is suspended.
+pub fn since_boot() -> Duration {
+    // The kernel never reports a negative time here.
+    Duration::try_from(clock_gettime(ClockId::Boottime)).unwrap_or_default()
+}
+
+/// Name of the current start of the machine, the same for all its processes.
+pub fn boot_id() -> io::Result<String> {
+    let bytes = read_bounded(Path::new("/proc/sys/kernel/random/boot_id"), 64)?;
+    let text = String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(text.trim_end().to_owned())
 }
 
 /// Clock of the lab and tests, moves only when told to.
@@ -228,6 +239,12 @@ impl ClockGuard {
     /// Current time, if the clock can still be trusted.
     pub fn now(&mut self, clock: &impl Clock) -> Result<UtcInstant, ClockError> {
         let reading = clock.read()?;
+        self.check(reading)?;
+        Ok(reading.utc)
+    }
+
+    /// Judges a reading that has just been made.
+    pub fn check(&mut self, reading: ClockReading) -> Result<(), ClockError> {
         if let Some(trusted) = self.trusted {
             let drift = drift_ns(trusted, reading);
             if drift.unsigned_abs() > u128::from(self.tolerance_s) * NANOS_PER_SECOND {
@@ -236,7 +253,7 @@ impl ClockGuard {
         }
         // Comparing with the latest reading keeps slow corrections from adding up.
         self.trusted = Some(reading);
-        Ok(reading.utc)
+        Ok(())
     }
 }
 

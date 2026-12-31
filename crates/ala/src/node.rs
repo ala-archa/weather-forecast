@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::{Clock, ClockError, ClockGuard, LabClock};
+use crate::clock::{Clock, ClockError, ClockGuard, ClockReading, LabClock};
 use crate::config::{Loaded, NodeSettings};
 use crate::domain::UtcInstant;
 use crate::store::{FileLock, Owner};
@@ -73,6 +73,14 @@ impl SharedClock {
             }
         })?;
         Ok(shared)
+    }
+
+    /// Both clocks at one moment and whether the wall clock can be trusted.
+    pub fn reading(&self) -> Result<(ClockReading, bool), ClockError> {
+        let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let reading = clock.clock.read()?;
+        let is_trusted = clock.guard.check(reading).is_ok();
+        Ok((reading, is_trusted))
     }
 
     pub fn moment(&self) -> Result<Moment, ClockError> {

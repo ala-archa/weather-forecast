@@ -1444,3 +1444,41 @@ fn journal_survives_a_restart_and_its_damage_leaves_the_map() {
     assert!(stand.log("edge").contains("journal: damaged, moved to"));
     assert_eq!(stand.status().1, Some(1));
 }
+
+#[test]
+fn journal_notes_restarts_and_changes_of_the_clock() {
+    let stand = Stand::prepared("periods");
+    stand.configure("edge", &[("poll_s: 120", "poll_s: 1")]);
+    let periods = |stand: &Stand| -> Vec<(String, String)> {
+        let log = stand.log("edge");
+        log.lines()
+            .filter_map(|line| line.strip_prefix("journal: new period, boot "))
+            .map(|line| line.split_once(", clock is ").unwrap())
+            .map(|(boot, clock)| (boot.to_owned(), clock.to_owned()))
+            .collect()
+    };
+    let wait_for = |count: usize| {
+        wait_until("a new period", || periods(&stand).len() == count);
+    };
+    stand.up();
+    stand.set_clock_back(1800);
+    wait_for(2);
+    stand.set_clock_back(-1800);
+    wait_for(3);
+    stand.down();
+    stand.up();
+    wait_for(4);
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let expected = ["trusted", "changed", "trusted", "trusted"];
+    let expected = expected.map(|clock| (boot.trim().to_owned(), clock.to_owned()));
+    assert_eq!(periods(&stand), expected);
+
+    // A clock without a battery shows an old time after a start.
+    stand.down();
+    stand.import(&format!("{SPEC}/fixtures/complete"));
+    stand.set_clock_back(24 * 3600);
+    stand.prepare();
+    stand.up();
+    wait_for(5);
+    assert_eq!(periods(&stand)[4].1, "behind");
+}
