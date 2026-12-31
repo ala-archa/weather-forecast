@@ -89,6 +89,11 @@ pub struct Scene {
     pub tile: String,
     /// The same for all versions of one flight over.
     pub datatake: String,
+    /// When the sensing of this strip of the flight began, in the words of the provider.
+    /// Two strips may share a tile and each shows its own part. The first records do not
+    /// have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<String>,
     /// Name of this version in the catalog of the provider.
     pub id: String,
     pub platform: String,
@@ -115,7 +120,11 @@ impl Picture for Scene {
     const JOURNAL: &'static str = "scenes";
 
     fn identity(&self) -> (String, String) {
-        (self.tile.clone(), self.datatake.clone())
+        let flight = match &self.strip {
+            Some(strip) => format!("{} {strip}", self.datatake),
+            None => self.datatake.clone(),
+        };
+        (self.tile.clone(), flight)
     }
 
     fn acquired_at(&self) -> UtcInstant {

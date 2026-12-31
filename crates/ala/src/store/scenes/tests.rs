@@ -39,6 +39,7 @@ fn scene(day: &str, contents: &str, time: &str) -> Scene {
     Scene {
         tile: "MGRS-43TDH".to_owned(),
         datatake: format!("GS2B_202612{day}"),
+        strip: Some("S1".to_owned()),
         id: format!("S2B_{day}_0"),
         platform: "sentinel-2b".to_owned(),
         baseline: "05.13".to_owned(),
@@ -127,6 +128,36 @@ fn last_version_is_taken_before_its_quality() {
     let latest = scenes.latest(since()).unwrap();
     assert_eq!((latest.len(), &latest[0].scene), (1, &second));
     assert_eq!(scenes.loaded(since()).unwrap().len(), 3);
+}
+
+#[test]
+fn strip_made_later_does_not_replace_another_one() {
+    let root = Root::new("strips");
+    let mut scenes = root.open();
+    let first = scene("20", "a", "20T11:00:00");
+    let mut second = Scene {
+        id: "S2B_20_1".to_owned(),
+        strip: Some("S2".to_owned()),
+        generated_at: at("20T09:00:00"),
+        ..scene("20", "b", "20T12:00:00")
+    };
+    second.rejection = Some("damaged".to_owned());
+    admit(&mut scenes, &first);
+    assert_eq!(admit(&mut scenes, &second), Admission::New(1));
+    scenes.close(hour("21T00")).unwrap();
+    assert_eq!(known(&scenes, "21T00"), [first, second]);
+}
+
+#[test]
+fn record_without_a_strip_is_still_read() {
+    let old = Scene {
+        strip: None,
+        ..scene("20", "a", "20T11:00:00")
+    };
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("strip"));
+    assert_eq!(serde_json::from_str::<Scene>(&text).unwrap(), old);
+    assert_eq!(old.identity().1, "GS2B_20261220");
 }
 
 #[test]

@@ -10,7 +10,7 @@ use ala::core::surface::{
 use ala::core::{Areas, ClassMap};
 use ala::domain::{Mode, Origin, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::{Cell, Frame, Grid};
-use ala::store::{Scene, Scenes};
+use ala::store::{Picture, Scene, Scenes};
 
 /// For the team only: read here, never copied into a program or a log.
 const PICTURES: &str = concat!(
@@ -348,6 +348,7 @@ fn journal_repeats_an_earlier_moment_with_its_versions() {
     let scene = |id: &str, made: &str, here: &str| Scene {
         tile: "MGRS-43TDH".to_owned(),
         datatake: "GS2B_20261223".to_owned(),
+        strip: None,
         id: id.to_owned(),
         platform: "sentinel-2b".to_owned(),
         baseline: "05.13".to_owned(),
@@ -381,7 +382,7 @@ fn journal_repeats_an_earlier_moment_with_its_versions() {
     let arrived = journal.arrived(closed, from).unwrap();
     assert_eq!(arrived.len(), 2);
     let sight = |one: ala::store::KnownScene| Sight {
-        picture: format!("{} {}", one.scene.tile, one.scene.datatake),
+        picture: one.scene.identity().1,
         id: one.scene.id,
         taken_at: one.scene.acquired_at,
         made_at: one.scene.generated_at,

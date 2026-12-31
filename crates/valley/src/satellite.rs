@@ -68,6 +68,8 @@ pub enum LoadError {
     Granule(#[from] ViirsError),
     #[error("the file is not in the known archive")]
     Place,
+    #[error("the strip of the flight is not named")]
+    Strip,
     #[error("size of the file is not usable")]
     Size,
     #[error("the file has no version, its parts may not belong together")]
@@ -107,6 +109,8 @@ struct Properties {
     tile: String,
     #[serde(rename = "s2:datatake_id")]
     datatake: String,
+    #[serde(rename = "s2:datastrip_id")]
+    strip: String,
     #[serde(rename = "s2:generation_time")]
     generated: UtcInstant,
     #[serde(rename = "s2:processing_baseline")]
@@ -128,6 +132,15 @@ impl Item {
     fn datatake(&self) -> &str {
         let name = self.properties.datatake.as_str();
         name.rsplit_once("_N").map_or(name, |(flight, _)| flight)
+    }
+
+    /// Start of the sensing out of `…_20260926T091209_S20260926T054637_N05.13`. The time
+    /// before it is that of the processing, every version has another one.
+    fn strip(&self) -> Option<&str> {
+        let (name, _) = self.properties.strip.rsplit_once("_N")?;
+        let (_, start) = name.rsplit_once("_S")?;
+        let is_time = !start.is_empty() && start.bytes().all(|one| one.is_ascii_alphanumeric());
+        is_time.then_some(start)
     }
 }
 
@@ -225,6 +238,7 @@ impl Loader {
         scene.id == item.id
             && scene.updated_at == item.properties.updated
             && scene.parser == self.parser()
+            && scene.strip.as_deref() == item.strip()
     }
 
     /// The kept pixels are those of one area.
@@ -277,6 +291,7 @@ impl Loader {
     /// Returns also whether the picture must not be used.
     async fn receive(&mut self, item: &Item) -> Result<(Admission, bool), LoadError> {
         let first_seen = self.now()?;
+        let strip = item.strip().ok_or(LoadError::Strip)?.to_owned();
         let mut pixels = match self.pixels(item).await {
             // The file is what it is, loading it again would not help.
             Err(LoadError::File(error @ GeoError::Wrong { .. })) => {
@@ -295,6 +310,7 @@ impl Loader {
         let scene = Scene {
             tile: properties.tile.clone(),
             datatake: item.datatake().to_owned(),
+            strip: Some(strip),
             id: item.id.clone(),
             platform: properties.platform.clone(),
             baseline: properties.baseline.clone(),

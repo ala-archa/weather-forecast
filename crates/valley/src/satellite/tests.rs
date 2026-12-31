@@ -27,7 +27,7 @@ const PICTURES: &str = concat!(
 );
 /// 31.12.2026 06:53:20 UTC.
 const NOW: i64 = 1_798_700_000;
-const SINCE: &str = "2026-12-20T00:00:00Z";
+const SINCE: &str = "2026-09-20T00:00:00Z";
 const CLEAR: &str = "S2B_43TDH_20261230_0_L2A";
 const CLOUDY: &str = "S2C_43TDH_20261228_0_L2A";
 const SIDE_PIXELS: usize = 5490;
@@ -192,10 +192,8 @@ impl Stand {
 
     /// Adds a picture of a day with its file, the catalog begins with the newest one.
     fn add(&self, day: &str, bytes: Vec<u8>) {
-        let id = format!("S2B_43TDH_202612{day}_0_L2A");
-        let path = format!("/{id}/SCL.tif");
         let item = json!({
-            "id": id,
+            "id": format!("S2B_43TDH_202612{day}_0_L2A"),
             "properties": {
                 "datetime": format!("2026-12-{day}T05:57:15.431000Z"),
                 "updated": format!("2026-12-{day}T08:47:11.507Z"),
@@ -203,10 +201,18 @@ impl Stand {
                 "grid:code": "MGRS-43TDH",
                 "s2:datatake_id": format!("GS2B_202612{day}T055249_051025_N05.13"),
                 "s2:generation_time": format!("2026-12-{day}T07:50:01.000000Z"),
+                "s2:datastrip_id": format!(
+                    "S2B_OPER_MSI_L2A_DS_2BPS_202612{day}T075001_S202612{day}T055247_N05.13"
+                ),
                 "s2:processing_baseline": "05.13",
             },
-            "assets": {"scl": {"href": self.url.join(&path).unwrap().as_str()}},
         });
+        self.put(item, bytes);
+    }
+
+    fn put(&self, mut item: Value, bytes: Vec<u8>) {
+        let path = format!("/{}/SCL.tif", item["id"].as_str().unwrap());
+        item["assets"] = json!({"scl": {"href": self.url.join(&path).unwrap().as_str()}});
         let mut site = self.site();
         site.items.insert(0, item);
         site.files.insert(path, bytes);
@@ -275,7 +281,7 @@ fn request_covers_the_whole_grid() {
     for (key, value) in [
         ("collections", "sentinel-2-l2a"),
         ("bbox", "74.5195,42.4945,74.5810,42.5399"),
-        ("datetime", "2026-12-20T00:00:00Z/.."),
+        ("datetime", "2026-09-20T00:00:00Z/.."),
     ] {
         assert!(pairs.contains(&(key.into(), value.into())), "{key}");
     }
@@ -298,6 +304,7 @@ fn only_the_needed_blocks_are_loaded() {
     };
     assert_eq!(scene.frame, frame);
     assert_eq!(scene.datatake, "GS2B_20261230T055249_051025");
+    assert_eq!(scene.strip.as_deref(), Some("20261230T055247"));
     assert_eq!(scene.etag.as_deref(), Some("\"one\""));
 
     // The beginning and four blocks, every byte of them is in the common budget.
@@ -316,6 +323,128 @@ fn only_the_needed_blocks_are_loaded() {
     let report = stand.load();
     assert_eq!((report.new, report.known), (0, 1));
     assert_eq!(stand.site().asked.len(), 7);
+}
+
+/// Entry of the real catalog for the tile 43TDH, only its file is made here.
+fn entry(id: &str, taken: &str, made: &str, updated: &str, flight: &str, strip: &str) -> Value {
+    let platform = format!("sentinel-{}", id[1..3].to_lowercase());
+    json!({
+        "id": id,
+        "properties": {
+            "datetime": taken,
+            "updated": updated,
+            "platform": platform,
+            "grid:code": "MGRS-43TDH",
+            "s2:datatake_id": flight,
+            "s2:datastrip_id": strip,
+            "s2:generation_time": made,
+            "s2:processing_baseline": "05.13",
+        },
+    })
+}
+
+/// One flight comes in two strips, each has only its part of the tile. The one that is
+/// made later is no version of the other.
+#[test]
+fn strips_of_one_flight_are_two_pictures() {
+    let stand = Stand::new("strips");
+    let mut part = cut(CLEAR);
+    // Most of the area is not in this strip.
+    let hidden = 252 * 158;
+    part[..hidden].fill(0);
+    let part = file("strip", part, 32643, 20.0);
+    let flight = "GS2C_20260926T054641_010743_N05.13";
+    stand.put(
+        entry(
+            "S2C_43TDH_20260926_0_L2A",
+            "2026-09-26T05:57:19.391000Z",
+            "2026-09-26T08:51:13.000000Z",
+            "2026-09-26T10:02:11.970Z",
+            flight,
+            "S2C_OPER_MSI_L2A_DS_2CPS_20260926T085113_S20260926T055712_N05.13",
+        ),
+        clear(),
+    );
+    stand.load();
+    let whole = stand.lines().pop();
+    stand.put(
+        entry(
+            "S2C_43TDH_20260926_1_L2A",
+            "2026-09-26T05:57:12.808000Z",
+            "2026-09-26T09:12:09.000000Z",
+            "2026-09-26T10:33:58.210Z",
+            flight,
+            "S2C_OPER_MSI_L2A_DS_2CPS_20260926T091209_S20260926T054637_N05.13",
+        ),
+        part,
+    );
+    assert_eq!(stand.load().new, 1);
+    let ids: Vec<_> = stand.latest().into_iter().map(|one| one.id).collect();
+    assert_eq!(
+        ids,
+        ["S2C_43TDH_20260926_1_L2A", "S2C_43TDH_20260926_0_L2A"]
+    );
+    assert_eq!(stand.lines().pop(), whole);
+}
+
+/// Without the name two parts of a tile could not be told from two versions.
+#[test]
+fn picture_without_the_name_of_its_strip_is_not_kept() {
+    let stand = Stand::new("nameless");
+    stand.add("30", clear());
+    stand.site().items[0]["properties"]["s2:datastrip_id"] = json!("S2B_OPER_MSI_L2A");
+    let report = stand.load();
+    assert_eq!((report.new, report.failures.len()), (0, 1));
+    assert!(report.failures[0].1.contains("strip"), "{report:?}");
+    assert!(stand.latest().is_empty());
+}
+
+/// The first records do not tell the strip, their pictures are loaded once more.
+#[test]
+fn old_record_is_completed_by_a_new_one() {
+    let stand = Stand::new("old");
+    stand.add("30", clear());
+    stand.load();
+    let mut old = stand.latest().remove(0);
+    old.strip = None;
+    fs::remove_dir_all(stand.dir.join("scenes")).unwrap();
+    let admitted = stand.scenes().admit(Origin::Live, &old, now);
+    assert_eq!(admitted.unwrap(), Admission::New(1));
+    assert_eq!(stand.load().new, 1);
+    assert_eq!(stand.load().known, 1);
+}
+
+/// The same strip made again ten hours later.
+#[test]
+fn strip_that_is_made_again_replaces_the_first() {
+    let stand = Stand::new("again");
+    let again = |number: u8, made: &str, updated: &str, strip: &str| {
+        entry(
+            &format!("S2B_43TDH_20260921_{number}_L2A"),
+            "2026-09-21T05:57:12.245000Z",
+            made,
+            updated,
+            "GS2B_20260921T054639_049838_N05.13",
+            strip,
+        )
+    };
+    let second = again(
+        1,
+        "2026-09-21T18:44:20.000000Z",
+        "2026-09-21T20:31:06.416Z",
+        "S2B_OPER_MSI_L2A_DS_2BPS_20260921T184420_S20260921T054635_N05.13",
+    );
+    let first = again(
+        0,
+        "2026-09-21T07:55:12.000000Z",
+        "2026-09-21T09:06:53.910Z",
+        "S2B_OPER_MSI_L2A_DS_2BPS_20260921T075512_S20260921T054635_N05.13",
+    );
+    stand.put(second, cloudy());
+    stand.put(first, clear());
+    assert_eq!(stand.load().new, 2);
+    let ids: Vec<_> = stand.latest().into_iter().map(|one| one.id).collect();
+    assert_eq!(ids, ["S2B_43TDH_20260921_1_L2A"]);
 }
 
 #[test]
