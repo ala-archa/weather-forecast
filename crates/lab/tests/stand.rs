@@ -4,10 +4,12 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Write};
+use std::mem::ManuallyDrop;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -251,8 +253,7 @@ impl Stand {
             self.process("lab", "supervise"),
             self.process("edge", "map"),
         );
-        let command = format!("fetch 127.0.0.1:9080 '{path}'");
-        text(&in_place_of(supervisor, map, &command))
+        text(&ask_map(supervisor, map, path))
     }
 
     /// JSON of a successful answer.
@@ -334,6 +335,50 @@ fn in_place_of(supervisor: u32, node: u32, command: &str) -> Output {
         "exec {} '{LAB}' {command}",
         entering(supervisor, node)
     ))
+}
+
+fn ask_map(supervisor: u32, map: u32, path: &str) -> Output {
+    in_place_of(supervisor, map, &format!("fetch 127.0.0.1:9080 '{path}'"))
+}
+
+/// Address where a browser reaches the public port of the map. While the node is off
+/// nobody answers there.
+fn outside(stand: &Stand) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let dir = stand.dir.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let dir = dir.clone();
+            thread::spawn(move || pass(&dir, stream.unwrap()));
+        }
+    });
+    origin
+}
+
+fn pass(dir: &Path, mut stream: TcpStream) {
+    let mut request = String::new();
+    // A browser opens connections in advance and may use none of them.
+    if BufReader::new(&stream).read_line(&mut request).is_err() {
+        return;
+    }
+    let Some(path) = request
+        .strip_prefix("GET ")
+        .and_then(|rest| rest.split(' ').next())
+    else {
+        return;
+    };
+    // It does not own the stand, so it must not stop it.
+    let stand = ManuallyDrop::new(Stand {
+        dir: dir.to_path_buf(),
+    });
+    let of = |program, command| stand.processes(program, command);
+    if let ([supervisor], [map]) = (&of("lab", "supervise")[..], &of("edge", "map")[..]) {
+        let answer = ask_map(*supervisor, *map, path);
+        if answer.status.success() {
+            let _ = stream.write_all(&answer.stdout);
+        }
+    }
 }
 
 /// Beginning of a shell command that has to run in the place of a node.
@@ -2426,4 +2471,67 @@ fn hours_and_delivery_do_not_wait_for_a_stuck_calculation() {
     stand.valley("on");
     wait_for_active(&stand, 2);
     assert_eq!(stand.issued(2)["anchor"], "2026-01-01T03:00:00Z");
+}
+
+/// J19 for the client. Started by `make check-page`, which builds the tab of departures.
+#[test]
+#[ignore = "needs Node, Chrome and the tab of departures"]
+fn phone_keeps_up_with_the_node_and_the_link() {
+    let chrome = std::env::var("CHROME").expect("CHROME is the path of the browser");
+    let stand = with_breaking_link("browser");
+    stand.up();
+    let out = stand.dir.join("browser");
+    fs::create_dir(&out).unwrap();
+    let mut browser = Command::new("node")
+        .arg(format!("{REPOSITORY}/crates/edge/web/test/stand.js"))
+        .args([outside(&stand), chrome])
+        .arg(&out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut answers = browser.stdin.take().unwrap();
+    let on = || {
+        // Certificates of the stand live for two days.
+        stand.prepare();
+        stand.up();
+    };
+    let (often, seldom) = ("fail_after_blocks: 2", "fail_after_blocks: 7");
+    for line in BufReader::new(browser.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        let Some(action) = line.strip_prefix("do: ") else {
+            println!("{line}");
+            continue;
+        };
+        match action {
+            "publish 1" => {
+                stand.down();
+                stand.publish(1);
+                stand.up();
+                wait_for_active(&stand, 1);
+            }
+            "link down" => stand.link("down"),
+            "advance 1" => stand.advance(1),
+            "advance 25" => stand.advance(25),
+            "advance 58" => stand.advance(58),
+            "off" => stand.down(),
+            "on" => on(),
+            "part of 2" => {
+                stand.down();
+                stand.publish(2);
+                stand.configure("lab", &[(seldom, often)]);
+                let left = receive_a_part(&stand, 2, 84);
+                assert!(left > 0 && left < 85, "{left}");
+                assert_eq!(numbers(&stand), [1, 2, 2]);
+            }
+            "rest of 2" => {
+                stand.link("up");
+                wait_for_active(&stand, 2);
+            }
+            _ => panic!("{action}"),
+        }
+        answers.write_all(b"done\n").unwrap();
+    }
+    assert!(browser.wait().unwrap().success());
+    println!("pictures are in {}", out.display());
 }

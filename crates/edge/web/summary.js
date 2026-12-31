@@ -1,6 +1,6 @@
 // Summary of departures from the hours of one point. Nothing here touches the page, the network or a clock.
 
-import { HOUR_MS, MISSING, SIDE, flagNames, local, number, trust } from './data.js';
+import { HOUR_MS, MISSING, SIDE, flagNames, inBishkek, local, number, trust } from './data.js';
 
 const DAY_MS = 24 * HOUR_MS;
 const [SPLIT_BY_MODEL, PROXY, SYNTHETIC, ALL_FLAGS] = [8, 16, 64, 1023];
@@ -11,13 +11,11 @@ const FIELDS = ['t2', 'wind_speed', 'gust', 'precip'];
 const within = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
 const nothing = (state) => ({ state, cards: [] });
 
-const parts = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Bishkek', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
-});
+const partsOf = inBishkek('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit' });
 
 /** Date and hour in Bishkek. */
 function civil(ms) {
-  const found = Object.fromEntries(parts.formatToParts(ms).map(({ type, value }) => [type, value]));
+  const found = partsOf(ms);
   return { date: `${found.year.padStart(4, '0')}-${found.month}-${found.day}`, hour: Number(found.hour) };
 }
 

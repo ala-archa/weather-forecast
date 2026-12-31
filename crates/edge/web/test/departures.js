@@ -270,16 +270,37 @@ await inChrome(async ({
   await picture('desktop');
   await screen(360, 740, true);
 
-  // The next hour and the next release keep the plan.
+  // The next hour and the next release keep the plan and the control that has the focus.
+  const focus = () => run('document.activeElement.id');
+  await run(`document.getElementById('card-1-hours').focus()`);
   await ask('advance 1');
   await look();
   await says(/Выпуск 1, возраст 13 ч.*с 1 янв.*, 19:00/);
   assert.equal(await run(`document.getElementById('plan-date').value`), '2026-01-02');
   assert.equal(await run(`document.querySelector('.card details').open`), true);
+  assert.equal(await focus(), 'card-1-hours');
+  await intercept('() => new Promise(() => {})');
+  await skip(130_000);
+  await blocked('Проверяем, не устарел');
+  await until('focus of the hidden card is gone', async () => await focus() === '');
+  await restore();
   await ask('import 2');
   await look();
   await says(/Выпуск 2, возраст 13 ч/);
   assert.equal((await cards()).length, 3);
+  assert.equal(await focus(), 'card-1-hours');
+  // It is not taken back from the user.
+  await tap('plan-state');
+  await run('document.activeElement.blur()');
+  await set('days', 2);
+  assert.equal(await focus(), '');
+  await run(`document.getElementById('card-1-hours').focus()`);
+  await set('days', 3);
+  assert.equal(await focus(), 'card-1-hours');
+  await run(`document.getElementById('plan-hour').focus()`);
+  await set('days', 2);
+  await set('days', 3);
+  assert.equal(await focus(), 'plan-hour');
 
   await ask('clock back');
   await look();
@@ -289,6 +310,35 @@ await inChrome(async ({
   await look();
   await back();
   assert.equal((await cards()).length, 3);
+
+  // A browser without the rules of the zone keeps the map, only the tab goes away.
+  const reload = async () => {
+    await run('delete document.body.dataset.shown');
+    await send('Page.reload');
+    await until('page', async () => (await shown()).seq === 2);
+    return [await text('time'), await text('values'), await text('release')];
+  };
+  const usual = await reload();
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `Intl.DateTimeFormat = new Proxy(Intl.DateTimeFormat, {
+    construct(made, args) {
+      if (args[1]?.timeZone === 'Asia/Bishkek') throw new RangeError('unknown zone');
+      return new made(...args);
+    },
+  })` });
+  assert.deepEqual(await reload(), usual);
+  await tap('by-departure');
+  await says(/не знает часовой пояс Бишкека/);
+  assert.deepEqual(await cards(), []);
+  assert.equal(await visible('plan'), false);
+  await fits();
+  await picture('no-zone');
+  await tap('by-hour');
+  assert.equal(await visible('values'), true);
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await reload();
+  await tap('by-departure');
+  await until('cards', async () => (await cards()).length === 3);
+
   await ask('expire');
   await look();
   await blocked('Срок прогноза истёк');

@@ -15,6 +15,11 @@ await inChrome(async ({
   })()`);
 
   await blocked('Прогноза ещё нет');
+  // The tab of departures brings its own files and asks for nothing else.
+  const start = seen.requests.map((url) => url.replace(origin, ''));
+  const tab = ['/assets/departures.css', '/assets/departures.js', '/assets/summary.js'];
+  assert.deepEqual(start.filter((url) => !url.startsWith('data:') && !tab.includes(url)).sort(),
+    ['/', '/assets/app.js', '/assets/data.js', '/assets/style.css', '/map/v1/status']);
   await fits();
   await picture('empty');
 

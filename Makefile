@@ -4,7 +4,7 @@ WINDOWS := doc/ala-archa-spec-v1.3.1-weather-windows
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline check-page page-tests geo-check spec-check plan-status lab-prepare lab-test lab-chaos lab-up lab-status lab-down
+.PHONY: check check-offline check-page page-tests page-stand geo-check spec-check plan-status lab-prepare lab-test lab-chaos lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -25,12 +25,20 @@ check-page:
 	node --test crates/edge/web/test/*.test.js
 	cargo clippy --offline --locked -p edge --all-targets --features departures -- -D warnings
 	$(MAKE) page-tests FEATURES='--features departures'
+	$(MAKE) page-stand
 	$(MAKE) page-tests
 
 page-tests:
 	cargo test --offline --locked -p edge $(FEATURES) --test page --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
 		exec cargo test --offline --locked -p edge $(FEATURES) --test page -- --include-ignored --nocapture'
+
+# The phone at the whole stand: the link and the node of the hut go away and come back.
+page-stand:
+	cargo build --offline --locked -p valley -p edge --features edge/departures
+	cargo test --offline --locked -p lab --test stand --no-run
+	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
+		exec cargo test --offline --locked -p lab --test stand -- --ignored --nocapture'
 
 # Repeats the preparation of the reference rasters. Needs Python with GDAL and NumPy.
 geo-check:

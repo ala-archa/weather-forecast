@@ -127,13 +127,29 @@ export function cellColor(layer, planes, cell) {
   return colorOf(layer, get(layer.id));
 }
 
-const parts = new Intl.DateTimeFormat('ru', {
-  timeZone: 'Asia/Bishkek', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
+const ZONE = 'Asia/Bishkek';
+
+/** Some browsers come without the rules of the zones. */
+export const HAS_ZONE = (() => {
+  try {
+    return Boolean(new Intl.DateTimeFormat('ru', { timeZone: ZONE }));
+  } catch {
+    return false;
+  }
+})();
+
+/** Parts of a moment in Bishkek. Without the zone these are 6 h ahead of UTC, as there since 2005. */
+export function inBishkek(language, options) {
+  const format = new Intl.DateTimeFormat(language, { ...options, timeZone: HAS_ZONE ? ZONE : 'UTC', hourCycle: 'h23' });
+  const shift = HAS_ZONE ? 0 : 6 * HOUR_MS;
+  return (ms) => Object.fromEntries(format.formatToParts(ms + shift).map(({ type, value }) => [type, value]));
+}
+
+const partsOf = inBishkek('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** Day and time in Bishkek. */
 export function local(ms) {
-  const found = Object.fromEntries(parts.formatToParts(ms).map(({ type, value }) => [type, value]));
+  const found = partsOf(ms);
   return { day: `${found.day} ${found.month}`, time: `${found.hour}:${found.minute}` };
 }
 
