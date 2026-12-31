@@ -5,6 +5,7 @@ mod decode;
 mod demo;
 mod ensembles;
 mod excerpt;
+mod iodc;
 pub mod isoc;
 mod label;
 mod local;
@@ -14,6 +15,7 @@ mod outing;
 mod profile;
 mod thermometer;
 mod truth;
+mod viirs;
 pub mod wis2;
 
 pub use self::checks::{LOOKBACK, Suspicions, check_jumps, check_stuck, check_temperature};
@@ -21,6 +23,7 @@ pub use self::decode::{DecodeError, Decoder};
 pub use self::demo::DemoDecoder;
 pub use self::ensembles::{ENSEMBLE_FIELDS, EnsembleFields};
 pub use self::excerpt::Excerpt;
+pub use self::iodc::{Cycle, IodcEntry, IodcError, IodcProduct, iodc_entry};
 pub use self::label::{
     HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_LIMITS, HUT_TEMPERATURE_UNIT, Label, LabelError,
     hourly_label, is_strict, label_window,
@@ -43,4 +46,8 @@ pub use self::thermometer::{AIFS, SourceRuns, Thermometer, read_source, thermome
 pub use self::truth::{
     Availability, ControlPoint, Measure, Refusal, Truth, availability, control_points,
     temperatures, water_window, waters,
+};
+pub use self::viirs::{
+    Area, Field, GranuleName, LATITUDE, LONGITUDE, Place, Product, Satellite, Sight, ViirsError,
+    Window,
 };

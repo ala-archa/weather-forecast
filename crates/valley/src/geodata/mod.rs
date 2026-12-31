@@ -4,6 +4,7 @@
 //! The only place that uses GDAL.
 
 mod compare;
+mod granule;
 mod hma;
 mod ice;
 mod outlines;
@@ -23,6 +24,7 @@ use ala::domain::Sha256Digest;
 use ala::geo::{CELLS, Grid, Heights, LonLat, PIXEL_M, SIDE, Terrain, Utm43};
 use ala::store::read_bounded;
 
+pub use self::granule::read_granule;
 pub use self::hma::prepare;
 
 use self::ice::Ice;

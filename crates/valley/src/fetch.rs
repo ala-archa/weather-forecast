@@ -16,7 +16,7 @@ use ala::wire::Moment;
 
 use crate::download::Downloader;
 use crate::nwp::{LAST_LEAD_H, Loader, Now, Report, icon, open_meteo, product, products};
-use crate::satellite;
+use crate::satellite::{self, viirs};
 
 /// Kept for indexes and repeated requests, less when the whole budget is small.
 const SERVICE_BYTES: u64 = 2_500_000_000;
@@ -32,6 +32,9 @@ pub fn fetch(
     let loaded = config.map_err(Into::into).and_then(|config| {
         if source == satellite::SOURCE {
             return load_scenes(&config, run);
+        }
+        if source == viirs::SOURCE {
+            return load_granules(&config, run);
         }
         let report = load(&config, source, run)?;
         tell(&report);
@@ -62,7 +65,7 @@ fn load(
     if product.is_none() && ![icon::SOURCE, open_meteo::SOURCE].contains(&source) {
         let known = products().map(|one| one.source).join(", ");
         let known = format!("{known}, {}, {}", icon::SOURCE, open_meteo::SOURCE);
-        let known = format!("{known} and {}", satellite::SOURCE);
+        let known = format!("{known}, {} and {}", satellite::SOURCE, viirs::SOURCE);
         return Err(format!("only the sources {known} are known yet").into());
     }
     let run = time(run)?;
@@ -155,7 +158,39 @@ fn load_scenes(config: &Loaded<ValleySettings>, since: &OsStr) -> Result<bool, B
         Ok(spent) => println!("{spent} bytes of all sources in the last 24 hours"),
         Err(error) => eprintln!("valley: traffic is not known: {error}"),
     }
-    let report = report?;
+    Ok(tell_pictures(&report?, loader.describe(since)?))
+}
+
+/// Tells whether everything has come.
+fn load_granules(config: &Loaded<ValleySettings>, since: &OsStr) -> Result<bool, Box<dyn Error>> {
+    let since = time(since)?;
+    let (_node, downloader, now) = start(config)?;
+    let (root, mode) = (&config.node.root, config.node.mode);
+    let [first, second] = viirs::ARCHIVES;
+    let mut loader = viirs::Loader::new(
+        downloader,
+        (
+            Url::parse(viirs::PASSES)?,
+            [Url::parse(first)?, Url::parse(second)?],
+        ),
+        (
+            config.project.area.grid(),
+            config.project.station.location(),
+        ),
+        (SnapshotStore::open(root, mode)?, Scenes::open(root, mode)?),
+        now,
+    )?;
+    let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
+    let report = runtime.block_on(loader.load(since));
+    match loader.spent() {
+        Ok(spent) => println!("{spent} bytes of all sources in the last 24 hours"),
+        Err(error) => eprintln!("valley: traffic is not known: {error}"),
+    }
+    Ok(tell_pictures(&report?, loader.describe(since)?))
+}
+
+/// Returns whether everything has come.
+fn tell_pictures(report: &satellite::Report, lines: Vec<String>) -> bool {
     println!(
         "{} new pictures, {} known before, {} new ones rejected",
         report.new, report.known, report.rejected
@@ -163,10 +198,10 @@ fn load_scenes(config: &Loaded<ValleySettings>, since: &OsStr) -> Result<bool, B
     for (name, reason) in &report.failures {
         eprintln!("{name}: {reason}");
     }
-    for line in loader.describe(since)? {
+    for line in lines {
         println!("{line}");
     }
-    Ok(report.failures.is_empty() && report.rejected == 0)
+    report.failures.is_empty() && report.rejected == 0
 }
 
 fn tell(report: &Report) {

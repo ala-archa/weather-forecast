@@ -3,11 +3,13 @@
 //! Every version is kept for good together with the times of its arrival. What was
 //! known at a closed cutoff never changes, however late another version comes.
 
+use std::marker::PhantomData;
 use std::path::Path;
 use std::time::Duration;
 use std::{fs, io};
 
 use rusqlite::{Connection, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -16,8 +18,6 @@ use super::ledger::{Admission, Arrival, available_s, next_ready_at};
 use crate::domain::{Mode, Origin, Sha256Digest, TimeError, UtcHour, UtcInstant, UtcSecond};
 use crate::geo::Frame;
 
-const DIRECTORY: &str = "scenes";
-const DATABASE: &str = "scenes.db";
 const DATABASE_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -63,6 +63,23 @@ pub enum SceneError {
     Time(#[from] TimeError),
 }
 
+/// What a satellite has sent, in the version of the provider. Every kind has a journal of
+/// its own, the rules of time are the same.
+pub trait Picture: Serialize + DeserializeOwned {
+    /// Name of the journal.
+    const JOURNAL: &'static str;
+
+    /// Both are the same for all versions of one picture.
+    fn identity(&self) -> (String, String);
+    fn acquired_at(&self) -> UtcInstant;
+    /// When the provider has made this version.
+    fn generated_at(&self) -> UtcInstant;
+    fn received_at(&self) -> UtcInstant;
+    /// Whether both mean the same, however and whenever they came.
+    fn holds(&self, other: &Self) -> bool;
+    fn check(&self, now: UtcInstant) -> Result<(), SceneError>;
+}
+
 /// Version of a picture, its pixels are an object with the digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scene {
@@ -92,8 +109,25 @@ pub struct Scene {
     pub rejection: Option<String>,
 }
 
-impl Scene {
-    /// Whether both mean the same, however and whenever they came.
+impl Picture for Scene {
+    const JOURNAL: &'static str = "scenes";
+
+    fn identity(&self) -> (String, String) {
+        (self.tile.clone(), self.datatake.clone())
+    }
+
+    fn acquired_at(&self) -> UtcInstant {
+        self.acquired_at
+    }
+
+    fn generated_at(&self) -> UtcInstant {
+        self.generated_at
+    }
+
+    fn received_at(&self) -> UtcInstant {
+        self.received_at
+    }
+
     fn holds(&self, other: &Self) -> bool {
         self.id == other.id
             && self.acquired_at == other.acquired_at
@@ -109,38 +143,114 @@ impl Scene {
     fn check(&self, now: UtcInstant) -> Result<(), SceneError> {
         let problem = if self.tile.is_empty() || self.datatake.is_empty() || self.id.is_empty() {
             "a name is empty"
-        } else if self.acquired_at > self.received_at {
-            "it is from the future"
-        } else if self.first_seen > self.received_at
-            || self.received_at > self.decoded_at
-            || self.decoded_at > now
-        {
-            "times of the arrival are out of order"
         } else {
-            return Ok(());
+            return check_times(
+                [self.acquired_at, self.received_at],
+                [self.first_seen, self.received_at, self.decoded_at, now],
+            );
         };
         Err(SceneError::Scene(problem))
     }
 }
 
+fn check_times(taken: [UtcInstant; 2], arrival: [UtcInstant; 4]) -> Result<(), SceneError> {
+    if !taken.is_sorted() {
+        return Err(SceneError::Scene("it is from the future"));
+    }
+    if !arrival.is_sorted() {
+        let problem = "times of the arrival are out of order";
+        return Err(SceneError::Scene(problem));
+    }
+    Ok(())
+}
+
+/// Version of one product of one granule, what is kept of it is an object with the digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Granule {
+    pub platform: String,
+    pub product: String,
+    /// Name of the file of the provider.
+    pub id: String,
+    pub scan_start: UtcInstant,
+    /// Stands for the time of every pixel.
+    pub scan_end: UtcInstant,
+    pub generated_at: UtcInstant,
+    /// Last change in the archive of the provider. It does not tell when it was available.
+    pub updated_at: UtcInstant,
+    pub uri: String,
+    pub etag: String,
+    pub size: u64,
+    pub parser: String,
+    pub first_seen: UtcInstant,
+    pub received_at: UtcInstant,
+    pub decoded_at: UtcInstant,
+    pub sha256: Sha256Digest,
+    /// Why it must not be used.
+    pub rejection: Option<String>,
+}
+
+impl Picture for Granule {
+    const JOURNAL: &'static str = "granules";
+
+    fn identity(&self) -> (String, String) {
+        let place = format!("{} {}", self.platform, self.product);
+        (place, self.scan_start.to_string())
+    }
+
+    fn acquired_at(&self) -> UtcInstant {
+        self.scan_end
+    }
+
+    fn generated_at(&self) -> UtcInstant {
+        self.generated_at
+    }
+
+    fn received_at(&self) -> UtcInstant {
+        self.received_at
+    }
+
+    fn holds(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.etag == other.etag
+            && self.size == other.size
+            && self.parser == other.parser
+            && self.sha256 == other.sha256
+            && self.rejection == other.rejection
+    }
+
+    fn check(&self, now: UtcInstant) -> Result<(), SceneError> {
+        if self.platform.is_empty() || self.product.is_empty() || self.id.is_empty() {
+            return Err(SceneError::Scene("a name is empty"));
+        }
+        if self.scan_start > self.scan_end {
+            return Err(SceneError::Scene("the scan ends before it starts"));
+        }
+        check_times(
+            [self.scan_end, self.received_at],
+            [self.first_seen, self.received_at, self.decoded_at, now],
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KnownScene {
-    pub scene: Scene,
+pub struct KnownScene<T = Scene> {
+    pub scene: T,
     pub ready_at: UtcInstant,
 }
 
 #[derive(Debug)]
-pub struct Scenes {
+pub struct Scenes<T = Scene> {
     database: Connection,
     mode: Mode,
+    kind: PhantomData<T>,
 }
 
-impl Scenes {
+impl<T: Picture> Scenes<T> {
     pub fn open(root: &Path, mode: Mode) -> Result<Self, SceneError> {
-        let dir = root.join(DIRECTORY);
+        let dir = root.join(T::JOURNAL);
         fs::create_dir_all(&dir)?;
         sync_dir(root)?;
-        let mut database = Connection::open(dir.join(DATABASE))?;
+        let mut database = Connection::open(dir.join(format!("{}.db", T::JOURNAL)))?;
         database.busy_timeout(BUSY_TIMEOUT)?;
         database.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         database.pragma_update(None, "synchronous", "FULL")?;
@@ -156,7 +266,11 @@ impl Scenes {
         }
         transaction.commit()?;
         sync_dir(&dir)?;
-        Ok(Self { database, mode })
+        Ok(Self {
+            database,
+            mode,
+            kind: PhantomData,
+        })
     }
 
     /// Registers a scene whose pixels are already stored. What any version has already
@@ -167,7 +281,7 @@ impl Scenes {
     pub fn admit(
         &mut self,
         origin: Origin,
-        scene: &Scene,
+        scene: &T,
         now: impl FnOnce() -> Option<UtcInstant>,
     ) -> Result<Admission, SceneError> {
         if !self.mode.accepts(origin) {
@@ -178,15 +292,16 @@ impl Scenes {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now().ok_or(SceneError::Clock)?;
         scene.check(now)?;
+        let (tile, datatake) = scene.identity();
         let mut known = 0;
         {
             let mut query = transaction.prepare(
                 "SELECT record FROM scenes WHERE tile = ?1 AND datatake = ?2 ORDER BY number",
             )?;
-            let mut rows = query.query([&scene.tile, &scene.datatake])?;
+            let mut rows = query.query([&tile, &datatake])?;
             while let Some(row) = rows.next()? {
                 known += 1;
-                if decoded(&row.get::<_, String>(0)?)?.holds(scene) {
+                if decoded::<T>(&row.get::<_, String>(0)?)?.holds(scene) {
                     return Ok(Admission::Repeated(known));
                 }
             }
@@ -196,7 +311,7 @@ impl Scenes {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         let arrival = Arrival {
-            received_at: scene.received_at,
+            received_at: scene.received_at(),
             stored_at: now,
         };
         let closed = closed
@@ -209,9 +324,9 @@ impl Scenes {
         transaction.execute(
             "INSERT INTO scenes VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                scene.tile,
-                scene.datatake,
-                scene.acquired_at.second().unix(),
+                tile,
+                datatake,
+                scene.acquired_at().second().unix(),
                 record,
                 ready_at.to_string(),
                 available_s(ready_at)
@@ -238,7 +353,7 @@ impl Scenes {
         &self,
         cutoff: UtcHour,
         from: UtcSecond,
-    ) -> Result<Vec<KnownScene>, SceneError> {
+    ) -> Result<Vec<KnownScene<T>>, SceneError> {
         let limit = cutoff.start();
         let closed: Option<i64> =
             self.database
@@ -247,23 +362,23 @@ impl Scenes {
             return Err(SceneError::CutoffOpen(cutoff));
         }
         let mut found = self.versions(from, limit.unix())?;
-        found.retain(|one| one.scene.acquired_at <= limit.into());
+        found.retain(|one| one.scene.acquired_at() <= limit.into());
         Ok(last_versions(found))
     }
 
     /// Pictures taken from a time on that are here by now, in their last versions.
     /// The next moment the answer is another one.
-    pub fn latest(&self, from: UtcSecond) -> Result<Vec<KnownScene>, SceneError> {
+    pub fn latest(&self, from: UtcSecond) -> Result<Vec<KnownScene<T>>, SceneError> {
         Ok(last_versions(self.versions(from, i64::MAX)?))
     }
 
     /// All versions that are here, only for a loader that has to know what is left to load.
-    pub fn loaded(&self, from: UtcSecond) -> Result<Vec<Scene>, SceneError> {
+    pub fn loaded(&self, from: UtcSecond) -> Result<Vec<T>, SceneError> {
         let found = self.versions(from, i64::MAX)?;
         Ok(found.into_iter().map(|one| one.scene).collect())
     }
 
-    fn versions(&self, from: UtcSecond, limit: i64) -> Result<Vec<KnownScene>, SceneError> {
+    fn versions(&self, from: UtcSecond, limit: i64) -> Result<Vec<KnownScene<T>>, SceneError> {
         let mut query = self.database.prepare(
             "SELECT record, ready_at FROM scenes
              WHERE acquired_s >= ?1 AND available_s <= ?2 ORDER BY number",
@@ -282,19 +397,19 @@ impl Scenes {
 
 /// Takes the versions in the order of their arrival. An old one that comes late does not
 /// replace a newer one.
-fn last_versions(found: Vec<KnownScene>) -> Vec<KnownScene> {
-    let mut last: Vec<KnownScene> = Vec::new();
+fn last_versions<T: Picture>(found: Vec<KnownScene<T>>) -> Vec<KnownScene<T>> {
+    let mut last: Vec<KnownScene<T>> = Vec::new();
     for one in found {
-        let same = last.iter_mut().find(|other| {
-            other.scene.tile == one.scene.tile && other.scene.datatake == one.scene.datatake
-        });
+        let identity = one.scene.identity();
+        let mut others = last.iter_mut();
+        let same = others.find(|other| other.scene.identity() == identity);
         match same {
-            Some(other) if other.scene.generated_at <= one.scene.generated_at => *other = one,
+            Some(other) if other.scene.generated_at() <= one.scene.generated_at() => *other = one,
             Some(_) => {}
             None => last.push(one),
         }
     }
-    last.sort_by_key(|one| one.scene.acquired_at);
+    last.sort_by_key(|one| one.scene.acquired_at());
     last
 }
 
@@ -303,7 +418,7 @@ fn instant(text: &str) -> Result<UtcInstant, SceneError> {
         .map_err(|_| SceneError::DatabaseValue(text.to_owned()))
 }
 
-fn decoded(text: &str) -> Result<Scene, SceneError> {
+fn decoded<T: Picture>(text: &str) -> Result<T, SceneError> {
     serde_json::from_str(text).map_err(|error| SceneError::DatabaseValue(error.to_string()))
 }
 

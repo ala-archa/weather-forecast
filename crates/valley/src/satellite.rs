@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod tests;
+pub mod viirs;
 
 use std::collections::BTreeMap;
 
@@ -15,6 +16,7 @@ use url::Url;
 use ala::core::{Areas, ClassError, ClassMap, Ground, GroundState};
 use ala::domain::{Origin, UtcInstant, UtcSecond};
 use ala::geo::{CELLS, Frame, Grid};
+use ala::ingest::ViirsError;
 use ala::store::{
     Admission, Channel, KnownScene, Purpose, Scene, SceneError, Scenes, SnapshotStore, StoreError,
     TrafficError,
@@ -59,6 +61,10 @@ pub enum LoadError {
     TooMany(u64),
     #[error("the catalog has {matched} pictures and gives {given}")]
     Incomplete { matched: u64, given: usize },
+    #[error("archive of the granules: {0}")]
+    Listing(&'static str),
+    #[error(transparent)]
+    Granule(#[from] ViirsError),
     #[error("the file is not in the known archive")]
     Place,
     #[error("size of the file is not usable")]

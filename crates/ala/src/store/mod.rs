@@ -32,7 +32,7 @@ pub use self::owner::{Owner, OwnerError};
 pub use self::releases::{
     CheckedActive, Installed, ReleaseError, ReleaseReader, ReleaseStore, StoreState, StoredRelease,
 };
-pub use self::scenes::{KnownScene, Scene, SceneError, Scenes};
+pub use self::scenes::{Granule, KnownScene, Picture, Scene, SceneError, Scenes};
 pub use self::snapshots::{SnapshotStore, StoreError};
 pub use self::stations::{
     Gone, KnownSample, KnownSeries, StationAnswer, Stations, StationsError, Taken,
