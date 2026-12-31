@@ -384,6 +384,10 @@ impl Valley {
         self
     }
 
+    fn poll(&mut self) -> Report {
+        block_on(self.poller.poll())
+    }
+
     fn load(&mut self, from: i64, to: i64) -> Report {
         block_on(self.poller.load((second(from), second(to))))
     }
@@ -455,6 +459,71 @@ fn repeated_import_changes_nothing() {
     );
     let found = density(samples);
     assert_eq!((found.samples, found.without_repeats), (4, 3));
+}
+
+/// The panel gets short questions about the topics in use, and nobody asks for the
+/// useless ones.
+#[test]
+fn every_topic_in_use_is_asked_once() {
+    let panel = Panel::new(Box::new(|asked| ok(&regular(asked))));
+    let mut valley = Valley::new("topics", &panel);
+    let report = valley.at(DAY + 12 * HOUR).poll();
+    assert!(report.is_complete(), "{report:?}");
+    let asked = panel.asked();
+    let topics: Vec<_> = asked.iter().map(|one| one.topic.as_str()).collect();
+    assert_eq!(
+        topics,
+        [
+            "KG/adygene/brndsn/d/ws1/helix",
+            "KG/adygene/brndsn/d/ws1/wind",
+            "KG/baitik/brndsn/d/ws1/helix",
+            "KG/baitik/brndsn/d/ws1/wind",
+            "KG/bigalaarcha/sdstd/d/ws/s1000",
+            "KG/golubina/brndsn/d/ws1/helix",
+            "KG/golubina/brndsn/d/ws1/wind",
+            "KG/tatyr/brndsn/d/ws1/helix",
+        ]
+    );
+    let end = DAY + 12 * HOUR - MINUTE;
+    assert!(
+        asked
+            .iter()
+            .all(|one| (one.from, one.to) == (end - 2 * HOUR, end))
+    );
+    assert!(
+        asked
+            .iter()
+            .all(|one| one.fields.iter().all(|field| field != "data_Rain"))
+    );
+}
+
+/// After a break the last hours come first, the missed ones after them.
+#[test]
+fn missed_time_is_loaded_after_the_last_hours() {
+    let panel = Panel::new(Box::new(|asked| ok(&regular(asked))));
+    let mut valley = Valley::new("holes", &panel);
+    valley.at(DAY).poll();
+    panel.asked();
+    let report = valley.at(DAY + 10 * HOUR).poll();
+    assert!(report.is_complete());
+    let asked = panel.asked();
+    let end = DAY + 10 * HOUR - MINUTE;
+    assert_eq!(asked.len(), 16);
+    assert!(asked[..8].iter().all(|one| one.to == end));
+    let missed = (DAY - MINUTE, end - 2 * HOUR);
+    assert!(asked[8..].iter().all(|one| (one.from, one.to) == missed));
+    // Nothing is left for the next one.
+    valley.at(DAY + 10 * HOUR + 10 * MINUTE).poll();
+    assert_eq!(panel.asked().len(), 8);
+
+    // A long break is asked for in parts, and not all of them at once.
+    let report = valley.at(DAY + 60 * 24 * HOUR).poll();
+    assert!(!report.is_complete());
+    let asked = panel.asked();
+    assert_eq!(asked.len(), 28);
+    assert!(asked.iter().all(|one| one.to - one.from <= 7 * 24 * HOUR));
+    assert!(asked[8..].is_sorted_by_key(|one| std::cmp::Reverse(one.to)));
+    assert_eq!(report.waiting, 8 * 9 - 20);
 }
 
 /// A wrong answer for one topic keeps its hole and does not touch the others.
@@ -617,6 +686,19 @@ fn too_many_rows_divide_the_window() {
     assert_eq!(panel.asked().len(), 8 * 6);
     let window = (second(DAY - 25 * HOUR), second(DAY - HOUR));
     assert!(report.failures.iter().all(|one| one.window == window));
+}
+
+/// Another question to a panel that refuses access would only annoy its owners.
+#[test]
+fn refused_access_ends_the_poll() {
+    let panel = Panel::new(Box::new(|_| (403, String::new())));
+    let mut valley = Valley::new("access", &panel);
+    let report = valley.at(DAY).poll();
+    assert!(matches!(report.stopped, Some(PollError::Download(_))));
+    assert_eq!(panel.asked().len(), 1);
+    // Also the next time.
+    valley.at(DAY + HOUR).poll();
+    assert!(panel.asked().is_empty());
 }
 
 #[test]

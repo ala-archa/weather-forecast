@@ -1,4 +1,4 @@
-//! Loads a given time from the network.
+//! Polls the network: first what is new, then the holes of the past.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +6,9 @@ use hyper::body::Bytes;
 use thiserror::Error;
 use url::Url;
 
-use ala::domain::{Origin, Sha256Digest, SourceId, StationSeries, TimeError, UtcInstant};
+use ala::domain::{
+    Origin, Sha256Digest, SourceId, StationSeries, TimeError, UtcInstant, UtcSecond,
+};
 use ala::ingest::isoc::{ISOC, STREAMS, Stream};
 use ala::store::{
     Channel, Gone, KnownSeries, Purpose, SnapshotStore, StationAnswer, StationWindow, Stations,
@@ -22,11 +24,15 @@ const PATH: &str = "/api/ds/query";
 const HEADERS: &[(&str, &str)] = &[("x-grafana-org-id", "3")];
 /// A week of the densest topic takes a tenth of it.
 const ANSWER_MAX_BYTES: u64 = 4_000_000;
+/// Read again every time, messages may come late.
+const OVERLAP_S: i64 = 2 * 3600;
 /// Rows that come between the two results of one answer would contradict each other.
 const SETTLE_S: i64 = 60;
 const LONGEST_S: i64 = 7 * 24 * 3600;
 /// Windows with too many rows are not divided any further.
 const SHORTEST_S: i64 = 3600;
+/// Of one poll, the rest is left to the next one.
+const HOLES_MAX: usize = 20;
 /// The first answer that looks incomplete is not believed.
 const ATTEMPTS: u32 = 2;
 
@@ -78,12 +84,14 @@ impl From<StationsError> for WindowError {
 pub struct Report {
     pub taken: Taken,
     pub failures: Vec<Failure>,
+    /// Holes that this poll had no turn for.
+    pub waiting: usize,
     pub stopped: Option<PollError>,
 }
 
 impl Report {
     pub fn is_complete(&self) -> bool {
-        self.failures.is_empty() && self.stopped.is_none()
+        self.failures.is_empty() && self.waiting == 0 && self.stopped.is_none()
     }
 }
 
@@ -124,6 +132,48 @@ impl Poller {
             now,
             streams: STREAMS,
         })
+    }
+
+    /// Asks for the last hours of every topic, then for what earlier polls have missed,
+    /// the newest first.
+    pub async fn poll(&mut self) -> Report {
+        let mut report = Report::default();
+        if let Err(error) = self.poll_all(&mut report).await {
+            report.stopped = Some(error);
+        }
+        report
+    }
+
+    async fn poll_all(&mut self, report: &mut Report) -> Result<(), PollError> {
+        let end = self.now()?.second().unix() - SETTLE_S;
+        let last = (
+            UtcSecond::from_unix(end - OVERLAP_S)?,
+            UtcSecond::from_unix(end)?,
+        );
+        let topics = topics(self.streams, last);
+        let mut holes = Vec::new();
+        for (channel, fields) in &topics {
+            // Before the first poll nothing was missed.
+            let known_from = self.known_from(channel, fields)?;
+            if let Some(from) = known_from.filter(|from| *from < last.0) {
+                let found = self
+                    .stations
+                    .holes(&self.source, channel, fields, (from, last.0))
+                    .map_err(PollError::Stations)?;
+                let found = found.into_iter().flat_map(parts);
+                holes.extend(found.map(|window| question(channel, fields, window)));
+            }
+        }
+        for (channel, fields) in &topics {
+            self.take(question(channel, fields, last), report).await?;
+        }
+        holes.sort_by_key(|hole| std::cmp::Reverse(hole.window.1));
+        report.waiting = holes.len();
+        for hole in holes.into_iter().take(HOLES_MAX) {
+            self.take(hole, report).await?;
+            report.waiting -= 1;
+        }
+        Ok(())
     }
 
     /// Asks for a given time of all topics, also for those that are not in use any more.
@@ -176,6 +226,16 @@ impl Poller {
 
     fn now(&self) -> Result<UtcInstant, PollError> {
         (self.now)().ok_or(PollError::Clock)
+    }
+
+    fn known_from(
+        &self,
+        channel: &str,
+        fields: &BTreeSet<String>,
+    ) -> Result<Option<UtcSecond>, PollError> {
+        self.stations
+            .covered_from(&self.source, channel, fields)
+            .map_err(PollError::Stations)
     }
 
     /// A failure of one topic does not concern the others.

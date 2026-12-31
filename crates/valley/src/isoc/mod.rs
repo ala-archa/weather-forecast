@@ -21,12 +21,14 @@ use ala::store::{KnownSample, KnownSeries, SnapshotStore, StationWindow, Station
 use self::poll::{HOST, Poller, Report};
 use crate::fetch::downloader;
 
+/// Shown after a poll without a given time.
+const SHOWN_S: i64 = 24 * 3600;
 const NANOS_PER_MINUTE: f64 = 60e9;
 
-/// Loads a given time, while the server is stopped.
+/// Polls the network once or loads a given time, while the server is stopped.
 pub fn fetch(
     config: Result<Loaded<ValleySettings>, ConfigError>,
-    window: (&OsStr, &OsStr),
+    window: Option<(&OsStr, &OsStr)>,
 ) -> ExitCode {
     let fetched = config
         .map_err(Into::into)
@@ -41,8 +43,13 @@ pub fn fetch(
     }
 }
 
-fn run(config: &Loaded<ValleySettings>, window: (&OsStr, &OsStr)) -> Result<bool, Box<dyn Error>> {
-    let window = (time(window.0)?, time(window.1)?);
+fn run(
+    config: &Loaded<ValleySettings>,
+    window: Option<(&OsStr, &OsStr)>,
+) -> Result<bool, Box<dyn Error>> {
+    let window = window
+        .map(|(from, to)| Ok::<_, Box<dyn Error>>((time(from)?, time(to)?)))
+        .transpose()?;
     let mode = config.node.mode;
     if !mode.accepts(Origin::Live) {
         return Err(format!("{mode} mode does not accept real data").into());
@@ -60,9 +67,16 @@ fn run(config: &Loaded<ValleySettings>, window: (&OsStr, &OsStr)) -> Result<bool
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let report = runtime.block_on(poller.load(window));
+    let (report, shown) = match window {
+        Some(window) => (runtime.block_on(poller.load(window)), window),
+        None => {
+            let report = runtime.block_on(poller.poll());
+            let now = node.now()?.second();
+            (report, (now.checked_add(-SHOWN_S)?, now))
+        }
+    };
     tell(&report);
-    for line in summary(&poller.loaded(window)?, window) {
+    for line in summary(&poller.loaded(shown)?, shown) {
         println!("{line}");
     }
     Ok(report.is_complete())
@@ -81,6 +95,9 @@ fn tell(report: &Report) {
     for one in &report.failures {
         let (from, to) = one.window;
         eprintln!("{} from {from} to {to}: {}", one.channel, one.reason);
+    }
+    if report.waiting > 0 {
+        eprintln!("{} windows of the past are left", report.waiting);
     }
     if let Some(error) = &report.stopped {
         eprintln!("stopped: {error}");

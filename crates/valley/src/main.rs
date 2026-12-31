@@ -70,11 +70,14 @@ fn main() -> ExitCode {
             let config = load_valley_in_lab(Path::new(project), Path::new(node), Path::new(lab));
             import(config, Path::new(release))
         }
+        [command, project, node, source] if command == "fetch" && source == isoc::ISOC => {
+            isoc::fetch(load_valley(Path::new(project), Path::new(node)), None)
+        }
         [command, project, node, source, from, to]
             if command == "fetch" && source == isoc::ISOC =>
         {
             let config = load_valley(Path::new(project), Path::new(node));
-            isoc::fetch(config, (from, to))
+            isoc::fetch(config, Some((from, to)))
         }
         [command, project, node, source, run] if command == "fetch" => fetch::fetch(
             load_valley(Path::new(project), Path::new(node)),
@@ -97,7 +100,7 @@ fn usage() -> ExitCode {
     eprintln!("       valley check-config <project.yaml> <valley.yaml>");
     eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
     eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
-    eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc <from> <to>");
+    eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc [<from> <to>]");
     eprintln!(
         "       valley run --lab <lab.yaml> <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
