@@ -48,6 +48,9 @@ run() {
     fi
 }
 
+for dir in target "$out/t-clean" "$out/t-page"; do
+    CARGO_TARGET_DIR=$dir sh tools/trim-build.sh
+done
 rm -f "$out/failed"
 # It is `make check` without any network, running both would only build everything twice.
 run offline make check-offline &

@@ -63,6 +63,9 @@ def main():
         copy.mkdir(parents=True, exist_ok=True)
         subprocess.run(["rsync", "-rlpc", "--delete", "--exclude=/target", "--exclude=/var",
                         "--exclude=/.git", "--exclude=/.claude", "./", f"{copy}/"], check=True)
+        trimmed = shell("sh tools/trim-build.sh", copy)
+        if trimmed[0] != 0:
+            raise SystemExit(f"the old builds are not removed: {trimmed[1][-2000:]}")
         built = shell(task["build"], copy, BUILD_TIMEOUT_S)
         if built[0] != 0:
             raise SystemExit(f"the untouched copy does not build: {built[1][-2000:]}")
