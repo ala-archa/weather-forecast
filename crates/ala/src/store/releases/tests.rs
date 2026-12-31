@@ -8,6 +8,7 @@ use std::thread;
 use super::*;
 use crate::domain::{Flags, Mode};
 use crate::geo::Grid;
+use crate::wire::BLOCK_BYTES;
 use crate::wire::{Draft, Hour, HourField, Packed, SourceRun, Static, StaticField};
 
 const HOURS: u32 = 72;
@@ -501,9 +502,13 @@ fn foreign_or_lost_database_is_refused() {
             .unwrap();
     };
     version(DATABASE_VERSION + 1);
-    assert!(matches!(open(), Err(ReleaseError::DatabaseVersion(3))));
+    assert!(
+        matches!(open(), Err(ReleaseError::DatabaseVersion(found)) if found == DATABASE_VERSION + 1)
+    );
     let result = ReleaseReader::new(&root.0).active();
-    assert!(matches!(result, Err(ReleaseError::DatabaseVersion(3))));
+    assert!(
+        matches!(result, Err(ReleaseError::DatabaseVersion(found)) if found == DATABASE_VERSION + 1)
+    );
     version(DATABASE_VERSION);
     assert_eq!(root.active(), Some(1));
 
@@ -528,7 +533,7 @@ fn announced_release_takes_its_number_only() {
     Sample::new(1).install(&mut store).unwrap();
     let three = Sample::new(3).manifest;
     let missing = store.register(&three, now(), PLENTY).unwrap();
-    assert_eq!(missing, Missing::everything(&three));
+    assert_eq!(missing, Missing::except(&three, |_| false));
     assert_eq!(missing.missing.len(), HOURS as usize + 1);
     assert_eq!(numbers_of(&store), (1, 3, 3));
     assert_eq!(root.active(), Some(1));
@@ -616,12 +621,29 @@ fn refused_announcement_changes_nothing() {
 }
 
 #[test]
+fn release_announced_to_the_second_version_is_continued() {
+    let root = Root::new("upgrade-pending");
+    let (manifest, hour) = large(1);
+    root.open().register(&manifest, now(), PLENTY).unwrap();
+    let database = Connection::open(root.0.join(DATABASE)).unwrap();
+    database
+        .execute_batch("DROP TABLE blocks; PRAGMA user_version = 2;")
+        .unwrap();
+    drop(database);
+    fs::remove_dir_all(root.0.join(PENDING)).unwrap();
+    let mut store = root.open();
+    put(&mut store, 1, first_hour(2), part(&hour, 2)).unwrap();
+    assert_eq!(missing_parts(&store), [0, 1, 3]);
+}
+
+#[test]
 fn database_of_the_first_version_is_upgraded() {
     let root = Root::new("upgrade");
     Sample::new(4).install(&mut root.open()).unwrap();
+    fs::remove_dir_all(root.0.join(PENDING)).unwrap();
     let database = Connection::open(root.0.join(DATABASE)).unwrap();
     database
-        .execute_batch("DROP TABLE pending; PRAGMA user_version = 1;")
+        .execute_batch("DROP TABLE blocks; DROP TABLE pending; PRAGMA user_version = 1;")
         .unwrap();
     drop(database);
     // The map may read it before the writer starts.
@@ -633,4 +655,246 @@ fn database_of_the_first_version_is_upgraded() {
         .unwrap();
     assert_eq!(numbers_of(&store), (4, 5, 5));
     assert_eq!(root.active(), Some(4));
+}
+
+/// Valid frame that is not compressed, to have several blocks.
+fn plain_frame(raw: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0xa0];
+    frame.extend(u32::try_from(raw.len()).unwrap().to_le_bytes());
+    let parts: Vec<_> = raw.chunks(1 << 17).collect();
+    for (number, part) in parts.iter().enumerate() {
+        let last = u32::from(number + 1 == parts.len());
+        let header = last | u32::try_from(part.len()).unwrap() << 3;
+        frame.extend(&header.to_le_bytes()[..3]);
+        frame.extend(*part);
+    }
+    frame
+}
+
+/// Release whose first hour is stored as the given bytes.
+fn with_first_hour(seq: u32, bytes: Vec<u8>) -> (Manifest, Vec<u8>) {
+    let sample = Sample::new(seq);
+    let mut objects = sample.manifest.objects().to_vec();
+    objects[1].bytes = u32::try_from(bytes.len()).unwrap();
+    objects[1].sha256 = Sha256Digest::of(&bytes);
+    let release = sample.manifest.release().clone();
+    (Manifest::build(release, objects).unwrap(), bytes)
+}
+
+fn large(seq: u32) -> (Manifest, Vec<u8>) {
+    with_first_hour(seq, plain_frame(Hour::missing().as_bytes()))
+}
+
+fn first_hour(block: u32) -> BlockId {
+    let object = ObjectId::hour(0).unwrap();
+    BlockId { object, block }
+}
+
+fn part(bytes: &[u8], block: u32) -> &[u8] {
+    bytes
+        .chunks(BLOCK_BYTES as usize)
+        .nth(block as usize)
+        .unwrap()
+}
+
+fn put(store: &mut ReleaseStore, seq: u32, id: BlockId, bytes: &[u8]) -> Result<(), ReleaseError> {
+    let seq = Seq::try_from(u64::from(seq)).unwrap();
+    store.put_block(seq, id, Sha256Digest::of(bytes), bytes, now(), PLENTY)
+}
+
+/// Missing blocks of the first hour.
+fn missing_parts(store: &ReleaseStore) -> Vec<u32> {
+    let seq = store.state().unwrap().pending.unwrap();
+    let missing = store.missing(seq).unwrap().missing;
+    let of_hour = missing
+        .into_iter()
+        .find(|entry| entry.id == first_hour(0).object);
+    of_hour.map_or(Vec::new(), |entry| entry.blocks)
+}
+
+#[test]
+fn blocks_are_received_in_any_order() {
+    let root = Root::new("blocks");
+    let mut store = root.open();
+    Sample::new(1).install(&mut store).unwrap();
+    let (manifest, hour) = large(2);
+    store.register(&manifest, now(), PLENTY).unwrap();
+    assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    for (block, left) in [
+        (3, &[0, 1, 2][..]),
+        (0, &[1, 2]),
+        (0, &[1, 2]),
+        (2, &[1]),
+        (1, &[]),
+        (1, &[]),
+    ] {
+        put(&mut store, 2, first_hour(block), part(&hour, block)).unwrap();
+        assert_eq!(missing_parts(&store), left, "{block}");
+        assert_eq!(store.register(&manifest, now(), 0).unwrap().missing, {
+            store.missing(manifest.release().seq).unwrap().missing
+        });
+    }
+    // An object of one block, and nothing else has changed.
+    let terrain = BlockId {
+        object: ObjectId::Static,
+        block: 0,
+    };
+    put(&mut store, 2, terrain, &Sample::new(2).terrain.bytes).unwrap();
+    let missing = store.missing(manifest.release().seq).unwrap().missing;
+    assert_eq!(missing.len(), HOURS as usize - 1);
+    assert_eq!(numbers_of(&store), (1, 2, 2));
+    assert_eq!(root.active(), Some(1));
+
+    // A newer release starts from nothing and leaves nothing of the old one.
+    let (manifest, _) = large(3);
+    store.register(&manifest, now(), PLENTY).unwrap();
+    assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    assert!(!root.0.join("pending/2").exists());
+    // Its blocks are not counted as space that may be taken again.
+    let has_no_room_for = |store: &mut ReleaseStore, seq: u32| {
+        let next = Sample::new(seq).manifest;
+        let needed: u64 = next
+            .objects()
+            .iter()
+            .map(|entry| u64::from(entry.bytes))
+            .sum();
+        let result = store.register(&next, now(), needed - 1);
+        assert!(
+            matches!(result, Err(ReleaseError::NoSpace { .. })),
+            "{seq}: {result:?}"
+        );
+    };
+    has_no_room_for(&mut store, 4);
+    assert!(matches!(
+        put(&mut store, 2, terrain, b""),
+        Err(ReleaseError::Gone(_))
+    ));
+    assert!(matches!(
+        put(&mut store, 1, terrain, b""),
+        Err(ReleaseError::Complete(_))
+    ));
+    assert!(matches!(
+        put(&mut store, 4, terrain, b""),
+        Err(ReleaseError::Unknown(_))
+    ));
+    put(&mut store, 3, terrain, &Sample::new(3).terrain.bytes).unwrap();
+    Sample::new(4).install(&mut store).unwrap();
+    assert!(!root.0.join("pending/3").exists());
+    has_no_room_for(&mut store, 5);
+}
+
+#[test]
+fn wrong_block_is_refused_and_changes_nothing() {
+    let root = Root::new("wrong-block");
+    let mut store = root.open();
+    let (manifest, hour) = large(1);
+    store.register(&manifest, now(), PLENTY).unwrap();
+    put(&mut store, 1, first_hour(1), part(&hour, 1)).unwrap();
+    let seq = manifest.release().seq;
+    let (first, last) = (part(&hour, 0), part(&hour, 3));
+
+    for (id, bytes) in [
+        (first_hour(0), &first[1..]),
+        (first_hour(0), &[]),
+        (first_hour(3), first),
+        (first_hour(3), &last[1..]),
+    ] {
+        let result = put(&mut store, 1, id, bytes);
+        assert!(matches!(result, Err(ReleaseError::BlockLength { .. })));
+    }
+    let absent = ObjectId::hour(HOURS).unwrap();
+    for id in [
+        first_hour(4),
+        first_hour(u32::MAX),
+        BlockId {
+            object: absent,
+            block: 0,
+        },
+    ] {
+        assert!(matches!(
+            put(&mut store, 1, id, first),
+            Err(ReleaseError::NoBlock(_))
+        ));
+    }
+    let digest = Sha256Digest::of(b"other");
+    let result = store.put_block(seq, first_hour(0), digest, first, now(), PLENTY);
+    assert!(matches!(result, Err(ReleaseError::BlockDigest(_))));
+    let mut other = part(&hour, 1).to_vec();
+    other[7] ^= 1;
+    let result = put(&mut store, 1, first_hour(1), &other);
+    assert!(matches!(result, Err(ReleaseError::BlockConflict(_))));
+
+    let digest = Sha256Digest::of(first);
+    let free = first.len() as u64 - 1;
+    let result = store.put_block(seq, first_hour(0), digest, first, now(), free);
+    assert!(matches!(result, Err(ReleaseError::NoSpace { .. })));
+    let late = "2026-01-04T10:00:00Z".parse().unwrap();
+    let result = store.put_block(seq, first_hour(0), digest, first, late, PLENTY);
+    assert!(matches!(result, Err(ReleaseError::NotAdmitted(_))));
+    assert_eq!(missing_parts(&store), [0, 2, 3]);
+    store
+        .put_block(seq, first_hour(0), digest, first, now(), free + 1)
+        .unwrap();
+    assert_eq!(missing_parts(&store), [2, 3]);
+
+    // Blocks of the replaced release make room for the next one.
+    let (next, _) = large(2);
+    let needed: u64 = next
+        .objects()
+        .iter()
+        .map(|entry| u64::from(entry.bytes))
+        .sum();
+    let held = 2 * u64::from(BLOCK_BYTES);
+    let result = store.register(&next, now(), needed - held - 1);
+    assert!(matches!(result, Err(ReleaseError::NoSpace { .. })));
+    store.register(&next, now(), needed - held).unwrap();
+}
+
+#[test]
+fn bad_object_is_dropped_whole() {
+    let root = Root::new("bad-object");
+    let mut store = root.open();
+    let (manifest, hour) = large(1);
+    store.register(&manifest, now(), PLENTY).unwrap();
+    let send = |store: &mut ReleaseStore, bytes: &[u8]| {
+        for block in 0..3 {
+            put(store, 1, first_hour(block), part(bytes, block)).unwrap();
+        }
+        put(store, 1, first_hour(3), part(bytes, 3))
+    };
+    // Every block has its digest, but the object does not.
+    let mut other = hour.clone();
+    other[300_000] ^= 1;
+    let result = send(&mut store, &other);
+    let source = ObjectError::Digest;
+    assert!(
+        matches!(&result, Err(ReleaseError::BadObject { source: found, .. })
+            if found.to_string() == source.to_string()),
+        "{result:?}"
+    );
+    assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    assert_eq!(fs::read_dir(root.0.join("pending/1")).unwrap().count(), 0);
+
+    // A block that was damaged or lost on the disk is found in the same way.
+    for damage in [
+        |path: &Path| fs::write(path, b"other").unwrap(),
+        |path: &Path| fs::remove_file(path).unwrap(),
+    ] {
+        put(&mut store, 1, first_hour(0), part(&hour, 0)).unwrap();
+        damage(&root.0.join("pending/1/h000.0"));
+        let result = send(&mut store, &hour);
+        assert!(matches!(result, Err(ReleaseError::BadObject { .. })));
+        assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    }
+    send(&mut store, &hour).unwrap();
+    assert!(missing_parts(&store).is_empty());
+
+    // The manifest agrees with the bytes, but they are not one frame.
+    let sample = Sample::new(2);
+    let twice = [&sample.hour.bytes[..], &sample.hour.bytes].concat();
+    let (manifest, bytes) = with_first_hour(2, twice);
+    store.register(&manifest, now(), PLENTY).unwrap();
+    let error = put(&mut store, 2, first_hour(0), &bytes).unwrap_err();
+    assert!(error.to_string().contains("follow the frame"), "{error}");
+    assert_eq!(missing_parts(&store), [0]);
 }

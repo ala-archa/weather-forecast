@@ -585,6 +585,9 @@ fn private_call(stand: &Stand, request: &str, body: &[u8]) -> (u16, serde_json::
     let answer = private_exchange(stand, "valley", CHECKED, request, body);
     let answer = answer.split_once("HTTP/1.1 ").expect(&answer).1;
     let code = answer[..3].parse().unwrap();
+    if code == 204 {
+        return (code, serde_json::Value::Null);
+    }
     let body = answer.split_once("\r\n\r\n").unwrap().1;
     // The client writes its own messages after the body.
     let mut values = serde_json::Deserializer::from_str(body).into_iter();
@@ -821,4 +824,105 @@ fn announced_release_keeps_its_number() {
     assert_eq!(numbers(), [0, 6, 6]);
     stand.set_clock_back(-1800);
     assert_eq!(put(7, &numbered(7)).0, 200);
+}
+
+#[test]
+fn blocks_reach_the_node_one_by_one() {
+    let stand = Stand::prepared("blocks");
+    stand.up();
+    let release = format!("{SPEC}/fixtures/complete");
+    let manifest = fs::read(format!("{release}/manifest.json")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let seq = parsed["seq"].as_u64().unwrap();
+    let object = |name: &str| fs::read(format!("{release}/{name}.zst")).unwrap();
+    let request = |seq: u64, name: &str, block: &str, digest: &str| {
+        format!(
+            "PUT /sync/v1/releases/{seq}/objects/{name}/blocks/{block} HTTP/1.1\r\n\
+             X-Block-SHA256: {digest}\r\nX-Rest:"
+        )
+    };
+    let digest = |bytes: &[u8]| ala::domain::Sha256Digest::of(bytes).to_string();
+    let put = |name: &str, block: &str, digest: &str, bytes: &[u8]| {
+        private_call(&stand, &request(seq, name, block, digest), bytes)
+    };
+    let missing = || {
+        let (code, answer) = private_call(&stand, &format!("GET /sync/v1/releases/{seq}"), b"");
+        assert_eq!(code, 200);
+        answer["missing"].as_array().unwrap().len()
+    };
+    let refusal = |code: u16, error: &str| (code, serde_json::json!({ "error": error }));
+    let done = (204, serde_json::Value::Null);
+
+    let hour = object("h005");
+    let sha = digest(&hour);
+    assert_eq!(
+        put("h005", "0", &sha, &hour),
+        refusal(404, "release_unknown")
+    );
+    let announce = format!("PUT /sync/v1/releases/{seq}");
+    assert_eq!(private_call(&stand, &announce, &manifest).0, 200);
+    assert_eq!(put("h005", "0", &sha, &hour), done);
+    assert_eq!(put("h005", "0", &sha, &hour), done);
+    let terrain = object("static");
+    assert_eq!(put("static", "0", &digest(&terrain), &terrain), done);
+    assert_eq!(missing(), 83);
+
+    let other = object("h006");
+    let mut changed = other.clone();
+    changed[100] ^= 1;
+    let long = vec![0; 262_145];
+    let upper = digest(&other).to_uppercase();
+    for (name, block, sha, bytes, code, error) in [
+        ("h006", "0", digest(&other), &changed, 422, "block_digest"),
+        (
+            "h006",
+            "0",
+            digest(&changed),
+            &changed,
+            422,
+            "object_digest",
+        ),
+        ("h006", "0", digest(b""), &vec![], 422, "block_length"),
+        (
+            "h006",
+            "0",
+            digest(&other[1..]),
+            &other[1..].to_vec(),
+            422,
+            "block_length",
+        ),
+        ("h006", "0", digest(&long), &long, 413, "too_large"),
+        ("h006", "1", digest(&other), &other, 422, "block_unknown"),
+        ("h006", "-1", digest(&other), &other, 400, "bad_request"),
+        ("h084", "0", digest(&other), &other, 400, "bad_request"),
+        (
+            "..%2Fstate",
+            "0",
+            digest(&other),
+            &other,
+            400,
+            "bad_request",
+        ),
+        ("h006", "0", upper, &other, 400, "bad_request"),
+        ("h006", "0", String::new(), &other, 400, "bad_request"),
+    ] {
+        assert_eq!(
+            put(name, block, &sha, bytes),
+            refusal(code, error),
+            "{name}/{block}"
+        );
+    }
+    assert_eq!(missing(), 83);
+    stand.set_clock_back(1800);
+    let sha = digest(&other);
+    assert_eq!(
+        put("h006", "0", &sha, &other),
+        refusal(503, "clock_unknown")
+    );
+    assert_eq!(missing(), 83);
+    stand.set_clock_back(-1800);
+    assert_eq!(put("h006", "0", &sha, &other), done);
+    assert_eq!(missing(), 82);
+    // Only a whole release may become visible.
+    assert_eq!(stand.status().0, "empty");
 }

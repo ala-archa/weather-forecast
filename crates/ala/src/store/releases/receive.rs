@@ -1,0 +1,220 @@
+//! Blocks of the announced release.
+//!
+//! A block counts from the moment the database knows it, its file is durable by then.
+//! The last block of an object is accepted only when the whole object is good, so a
+//! release without missing blocks has only good objects.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+use rusqlite::{Connection, params};
+
+use super::super::files::{read_bounded, sync_dir, write_atomic};
+use super::{Name, ReleaseError, ReleaseStore, at, pending_manifest, remove_dir, row_of};
+use super::{stored_names, to_sql};
+use crate::domain::{Seq, Sha256Digest, UtcInstant};
+use crate::wire::{BlockId, Manifest, ObjectEntry, ObjectError};
+
+/// Version 3: blocks of the pending release that have been received.
+pub(super) const SCHEMA_BLOCKS: &str = "
+    CREATE TABLE blocks (
+        seq INTEGER NOT NULL,
+        object TEXT NOT NULL,
+        block INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        PRIMARY KEY (seq, object, block)
+    ) STRICT;
+";
+/// Forgets blocks of releases that are not awaited any longer.
+pub(super) const DELETE_OLD_BLOCKS: &str =
+    "DELETE FROM blocks WHERE seq NOT IN (SELECT seq FROM pending)";
+
+type Received = HashMap<BlockId, Sha256Digest>;
+
+impl ReleaseStore {
+    /// Exact size that a block must have, for a check before it is read.
+    pub fn block_bytes(&self, seq: Seq, id: BlockId) -> Result<u32, ReleaseError> {
+        Ok(find(&self.awaited(seq)?, id)?.1)
+    }
+
+    /// Keeps one block of the announced release. The same block again changes nothing.
+    ///
+    /// The caller must trust its clock, `free` is the space that releases may still take.
+    pub fn put_block(
+        &mut self,
+        seq: Seq,
+        id: BlockId,
+        sha256: Sha256Digest,
+        bytes: &[u8],
+        now: UtcInstant,
+        free: u64,
+    ) -> Result<(), ReleaseError> {
+        let manifest = self.awaited(seq)?;
+        manifest.admit(&self.expected, now, self.clock_error_s)?;
+        let (entry, expected) = find(&manifest, id)?;
+        if u32::try_from(bytes.len()) != Ok(expected) {
+            let actual = bytes.len();
+            return Err(ReleaseError::BlockLength {
+                id,
+                expected,
+                actual,
+            });
+        }
+        if Sha256Digest::of(bytes) != sha256 {
+            return Err(ReleaseError::BlockDigest(id));
+        }
+        let received = self.received(seq)?;
+        match received.get(&id) {
+            Some(known) if *known == sha256 => return Ok(()),
+            Some(_) => return Err(ReleaseError::BlockConflict(id)),
+            None => {}
+        }
+        let needed = u64::from(expected);
+        if needed > free {
+            return Err(ReleaseError::NoSpace { seq, needed, free });
+        }
+        let is_last = entry
+            .blocks()
+            .all(|other| other == id || received.contains_key(&other));
+        if is_last && let Err(source) = self.check_object(seq, entry, id, bytes)? {
+            self.forget_object(seq, entry)?;
+            let id = entry.id;
+            return Err(ReleaseError::BadObject { id, source });
+        }
+
+        let dir = self.pending_dir(seq);
+        write_atomic(&dir, &id.to_string(), bytes).map_err(at(&dir))?;
+        self.database.execute(
+            "INSERT INTO blocks (seq, object, block, bytes, sha256) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                to_sql(seq)?,
+                id.object.to_string(),
+                id.block,
+                expected,
+                sha256.to_string()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Manifest of the release that blocks are accepted for.
+    fn awaited(&self, seq: Seq) -> Result<Manifest, ReleaseError> {
+        if let Some(pending) = pending_manifest(&self.database)?
+            && pending.release().seq == seq
+        {
+            return Ok(pending);
+        }
+        if row_of(&self.database, seq)?.is_some() {
+            return Err(ReleaseError::Complete(seq));
+        }
+        Err(self.absent(seq)?)
+    }
+
+    pub(super) fn received(&self, seq: Seq) -> Result<Received, ReleaseError> {
+        let mut query = self
+            .database
+            .prepare("SELECT object, block, sha256 FROM blocks WHERE seq = ?1")?;
+        let rows = query.query_map([to_sql(seq)?], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (object, block, sha256) = row?;
+            let wrong = |text: &str| ReleaseError::DatabaseValue(text.to_owned());
+            let object = object.parse().map_err(|_| wrong(&object))?;
+            let sha256 = sha256.parse().map_err(|_| wrong(&sha256))?;
+            Ok((BlockId { object, block }, sha256))
+        })
+        .collect()
+    }
+
+    /// Joins the stored blocks with the last one and checks the result.
+    fn check_object(
+        &self,
+        seq: Seq,
+        entry: &ObjectEntry,
+        last: BlockId,
+        bytes: &[u8],
+    ) -> Result<Result<(), ObjectError>, ReleaseError> {
+        let dir = self.pending_dir(seq);
+        let mut whole = Vec::with_capacity(entry.bytes as usize);
+        for id in entry.blocks() {
+            if id == last {
+                whole.extend_from_slice(bytes);
+                continue;
+            }
+            let path = dir.join(id.to_string());
+            let limit = entry.block_bytes(id.block).unwrap_or(0);
+            match read_bounded(&path, u64::from(limit)) {
+                Ok(stored) => whole.extend(stored),
+                // Damaged on the disk, the object will not have its digest.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::FileTooLarge
+                    ) => {}
+                Err(error) => return Err(at(&path)(error)),
+            }
+        }
+        Ok(entry.unpack(&whole).map(|_| ()))
+    }
+
+    /// All blocks of the object have to be sent again.
+    fn forget_object(&self, seq: Seq, entry: &ObjectEntry) -> Result<(), ReleaseError> {
+        self.database.execute(
+            "DELETE FROM blocks WHERE seq = ?1 AND object = ?2",
+            params![to_sql(seq)?, entry.id.to_string()],
+        )?;
+        for id in entry.blocks() {
+            // The database does not know the file any longer, it will be replaced.
+            let _ = fs::remove_file(self.pending_dir(seq).join(id.to_string()));
+        }
+        Ok(())
+    }
+
+    fn pending_dir(&self, seq: Seq) -> PathBuf {
+        self.pending.join(seq.to_string())
+    }
+
+    /// Makes a durable place for blocks before the release is announced.
+    pub(super) fn create_pending(&self, seq: Seq) -> Result<(), ReleaseError> {
+        let dir = self.pending_dir(seq);
+        fs::create_dir_all(&dir).map_err(at(&dir))?;
+        sync_dir(&self.pending).map_err(at(&self.pending))
+    }
+
+    /// Removes files of releases that are not awaited any longer.
+    pub(super) fn remove_old_blocks(&self) -> Result<(), ReleaseError> {
+        let pending = self.state()?.pending;
+        for (path, name) in stored_names(&self.pending)? {
+            if !matches!(name, Name::Release(seq) if Some(seq) == pending) {
+                remove_dir(&path).map_err(at(&path))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn find(manifest: &Manifest, id: BlockId) -> Result<(&ObjectEntry, u32), ReleaseError> {
+    manifest
+        .objects()
+        .iter()
+        .find(|entry| entry.id == id.object)
+        .and_then(|entry| Some((entry, entry.block_bytes(id.block)?)))
+        .ok_or(ReleaseError::NoBlock(id))
+}
+
+/// Space taken by blocks that a newer release makes useless.
+pub(super) fn received_bytes(database: &Connection) -> Result<u64, ReleaseError> {
+    let bytes: i64 =
+        database.query_row("SELECT coalesce(sum(bytes), 0) FROM blocks", [], |row| {
+            row.get(0)
+        })?;
+    u64::try_from(bytes).map_err(|_| ReleaseError::DatabaseValue(bytes.to_string()))
+}

@@ -11,20 +11,23 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
+use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, received_bytes};
 use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
 use crate::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use crate::wire::{
-    AdmissionError, Expected, MANIFEST_MAX_BYTES, Manifest, Missing, Object, ObjectEntry, ObjectId,
-    VerifiedRelease, VerifyError,
+    AdmissionError, BlockId, Expected, MANIFEST_MAX_BYTES, Manifest, Missing, Object, ObjectEntry,
+    ObjectError, ObjectId, VerifiedRelease, VerifyError,
 };
 
+mod receive;
 #[cfg(test)]
 mod tests;
 
 const DATABASE: &str = "state.db";
 const RELEASES: &str = "releases";
+const PENDING: &str = "pending";
 const MANIFEST: &str = "manifest.json";
-const DATABASE_VERSION: i64 = 2;
+const DATABASE_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Attempts to read a manifest while new releases replace each other.
 const READ_ATTEMPTS: u32 = 5;
@@ -65,7 +68,7 @@ pub enum ReleaseError {
     DatabaseValue(String),
     #[error(transparent)]
     NotAdmitted(#[from] AdmissionError),
-    #[error("release {0} is already active with other contents")]
+    #[error("release {0} is known with other contents")]
     Conflict(Seq),
     #[error("release {seq} is not newer than the last accepted number {high_water}")]
     OldNumber { seq: Seq, high_water: u64 },
@@ -73,6 +76,22 @@ pub enum ReleaseError {
     NoSpace { seq: Seq, needed: u64, free: u64 },
     #[error("release {0} has not been announced")]
     Unknown(Seq),
+    #[error("release {0} is installed already")]
+    Complete(Seq),
+    #[error("release has no block {0}")]
+    NoBlock(BlockId),
+    #[error("block {id} has {actual} bytes instead of {expected}")]
+    BlockLength {
+        id: BlockId,
+        expected: u32,
+        actual: usize,
+    },
+    #[error("SHA-256 of block {0} does not match")]
+    BlockDigest(BlockId),
+    #[error("block {0} has been received with other contents")]
+    BlockConflict(BlockId),
+    #[error("object {id} is dropped, all its blocks are needed again: {source}")]
+    BadObject { id: ObjectId, source: ObjectError },
     #[error("release starts at {anchor}, earlier than the active one at {active}")]
     OldAnchor { anchor: UtcHour, active: UtcHour },
     #[error("release is not valid: {0}")]
@@ -115,6 +134,7 @@ enum Step {
 #[derive(Debug)]
 pub struct ReleaseStore {
     releases: PathBuf,
+    pending: PathBuf,
     expected: Expected,
     clock_error_s: u32,
     keep: u32,
@@ -139,17 +159,25 @@ impl ReleaseStore {
         keep: u32,
     ) -> Result<Self, ReleaseError> {
         let releases = root.join(RELEASES);
-        fs::create_dir_all(&releases).map_err(at(&releases))?;
+        let pending = root.join(PENDING);
+        for dir in [&releases, &pending] {
+            fs::create_dir_all(dir).map_err(at(dir))?;
+        }
         sync_dir(root).map_err(at(root))?;
         let database = open_database(&root.join(DATABASE), &releases)?;
         let store = Self {
             releases,
+            pending,
             expected,
             clock_error_s,
             keep: keep.max(1),
             database,
         };
         store.remove_unknown()?;
+        store.remove_old_blocks()?;
+        if let Some(seq) = store.state()?.pending {
+            store.create_pending(seq)?;
+        }
         Ok(store)
     }
 
@@ -203,6 +231,7 @@ impl ReleaseStore {
             // The release is active already, the next start repeats a failed removal.
             let _ = self.remove(old, &mut on_step);
         }
+        let _ = self.remove_old_blocks();
         Ok(Installed::New)
     }
 
@@ -241,9 +270,12 @@ impl ReleaseStore {
                 .iter()
                 .map(|entry| u64::from(entry.bytes))
                 .sum();
+            // Its place will be free, a nearly full disk must not keep an old release.
+            let free = free.saturating_add(received_bytes(&self.database)?);
             if needed > free {
                 return Err(ReleaseError::NoSpace { seq, needed, free });
             }
+            self.create_pending(seq)?;
             let number = to_sql(seq)?;
             let transaction = self
                 .database
@@ -253,9 +285,12 @@ impl ReleaseStore {
                 params![number, manifest.body()],
             )?;
             transaction.execute("UPDATE state SET high_water = ?1", [number])?;
+            transaction.execute(DELETE_OLD_BLOCKS, [])?;
             transaction.commit()?;
+            // The release is announced already, the next start repeats a failed removal.
+            let _ = self.remove_old_blocks();
         }
-        Ok(Missing::everything(manifest))
+        self.missing_of(manifest)
     }
 
     /// What is still needed of a release that was announced or installed before.
@@ -263,15 +298,26 @@ impl ReleaseStore {
         if let Some(pending) = pending_manifest(&self.database)?
             && pending.release().seq == seq
         {
-            return Ok(Missing::everything(&pending));
+            return self.missing_of(&pending);
         }
         if let Some(row) = row_of(&self.database, seq)? {
             return Ok(Missing::nothing(seq, row.manifest_sha256));
         }
-        if seq.get() <= self.state()?.high_water {
-            return Err(ReleaseError::Gone(seq));
-        }
-        Err(ReleaseError::Unknown(seq))
+        Err(self.absent(seq)?)
+    }
+
+    fn missing_of(&self, manifest: &Manifest) -> Result<Missing, ReleaseError> {
+        let received = self.received(manifest.release().seq)?;
+        Ok(Missing::except(manifest, |id| received.contains_key(&id)))
+    }
+
+    /// Why a release is neither pending nor installed.
+    fn absent(&self, seq: Seq) -> Result<ReleaseError, ReleaseError> {
+        Ok(if seq.get() <= self.state()?.high_water {
+            ReleaseError::Gone(seq)
+        } else {
+            ReleaseError::Unknown(seq)
+        })
     }
 
     /// Whether this very release is active. Its number with other contents is an error.
@@ -353,6 +399,7 @@ impl ReleaseStore {
         transaction.execute("UPDATE state SET active = ?1, high_water = ?1", [seq])?;
         // Older or the same, there is nothing more to receive.
         transaction.execute("DELETE FROM pending WHERE seq <= ?1", [seq])?;
+        transaction.execute(DELETE_OLD_BLOCKS, [])?;
         let removed = {
             let mut query = transaction
                 .prepare("SELECT seq FROM releases ORDER BY seq DESC LIMIT -1 OFFSET ?1")?;
@@ -561,7 +608,7 @@ fn open_database(path: &Path, releases: &Path) -> Result<Connection, ReleaseErro
     }
     if version < DATABASE_VERSION {
         let transaction = database.transaction()?;
-        for (since, schema) in (0..).zip([SCHEMA, SCHEMA_PENDING]) {
+        for (since, schema) in (0..).zip([SCHEMA, SCHEMA_PENDING, SCHEMA_BLOCKS]) {
             if version <= since {
                 transaction.execute_batch(schema)?;
             }

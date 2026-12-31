@@ -1,17 +1,20 @@
 //! Private API of the valley server, the only way to change what the node holds.
 
 use std::error::Error;
+use std::future::poll_fn;
+use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
-use axum::http::StatusCode;
-use axum::response::Response;
-use axum::routing::get;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, put};
 use rustls::time_provider::TimeProvider;
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -19,11 +22,12 @@ use tokio::runtime::{self, Runtime};
 use tokio::time;
 
 use ala::config::{EdgeSettings, Loaded};
-use ala::domain::{Seq, StreamId, UtcInstant};
+use ala::domain::{Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::node::log;
 use ala::store::{ReleaseError, ReleaseStore, free_bytes};
 use ala::wire::{
-    AdmissionError, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing, Moment, SyncStatus,
+    AdmissionError, BLOCK_BYTES, BlockId, MANIFEST_MAX_BYTES, Manifest, ManifestError, Missing,
+    Moment, ObjectError, ObjectId, SyncStatus,
 };
 
 use crate::clock::SharedClock;
@@ -42,6 +46,7 @@ const CERTIFICATE_PERIOD: Duration = Duration::from_secs(24 * 3600);
 
 /// For the body of one request.
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const BLOCK_DIGEST_HEADER: &str = "x-block-sha256";
 
 const BAD_REQUEST: Refusal = Refusal::new(StatusCode::BAD_REQUEST, "bad_request");
 const TOO_LARGE: Refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
@@ -53,6 +58,11 @@ const GONE: Refusal = Refusal::new(StatusCode::GONE, "release_gone");
 // The valley server has to choose another number.
 const CONFLICT: Refusal = Refusal::new(StatusCode::CONFLICT, "digest_conflict");
 const OLD_NUMBER: Refusal = Refusal::new(StatusCode::CONFLICT, "old_number");
+const COMPLETE: Refusal = Refusal::new(StatusCode::CONFLICT, "release_complete");
+const BLOCK_CONFLICT: Refusal = Refusal::new(StatusCode::CONFLICT, "block_conflict");
+// Damaged on the way, or on the disk. It may be sent again.
+const BLOCK_DIGEST: Refusal = unprocessable("block_digest");
+const OBJECT_DIGEST: Refusal = unprocessable("object_digest");
 // Sending the same release again is of no use.
 const INVALID: Refusal = unprocessable("manifest_invalid");
 const OTHER_NUMBER: Refusal = unprocessable("seq_mismatch");
@@ -60,6 +70,10 @@ const FOREIGN: Refusal = unprocessable("release_foreign");
 const FUTURE: Refusal = unprocessable("release_from_future");
 const EXPIRED: Refusal = unprocessable("release_expired");
 const OLD_ANCHOR: Refusal = unprocessable("old_anchor");
+
+const NO_BLOCK: Refusal = unprocessable("block_unknown");
+const BLOCK_LENGTH: Refusal = unprocessable("block_length");
+const OBJECT_INVALID: Refusal = unprocessable("object_invalid");
 
 const fn unprocessable(error: &'static str) -> Refusal {
     Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, error)
@@ -116,6 +130,10 @@ fn router(sync: Arc<Sync>) -> Router {
                 .put(register)
                 .layer(DefaultBodyLimit::max(MANIFEST_MAX_BYTES)),
         )
+        .route(
+            "/sync/v1/releases/{seq}/objects/{object}/blocks/{block}",
+            put(put_block).layer(DefaultBodyLimit::max(BLOCK_BYTES as usize)),
+        )
         .fallback(async || Refusal::NOT_FOUND)
         .method_not_allowed_fallback(async || Refusal::METHOD)
         .with_state(sync)
@@ -142,6 +160,58 @@ async fn register(
     let seq = number(seq)?;
     let body = body(request).await?;
     json(&blocking(move || sync.register(seq, body.into())).await?)
+}
+
+async fn put_block(
+    State(sync): State<Arc<Sync>>,
+    path: Result<Path<(u64, ObjectId, u32)>, PathRejection>,
+    headers: HeaderMap,
+    request: Request,
+) -> Result<Response, Refusal> {
+    let size = request.body().size_hint().exact();
+    if size.is_some_and(|size| size > u64::from(BLOCK_BYTES)) {
+        return Err(TOO_LARGE);
+    }
+    let known = async {
+        let Path((seq, object, block)) = path.map_err(|_| BAD_REQUEST)?;
+        let seq = Seq::try_from(seq).map_err(|_| BAD_REQUEST)?;
+        let id = BlockId { object, block };
+        let sha256 = one_digest(&headers).ok_or(BAD_REQUEST)?;
+        let sync = Arc::clone(&sync);
+        let expected = blocking(move || sync.block_bytes(seq, id)).await?;
+        if size.is_some_and(|size| size != u64::from(expected)) {
+            return Err(BLOCK_LENGTH);
+        }
+        Ok((seq, id, sha256))
+    };
+    let (seq, id, sha256) = match known.await {
+        Ok(known) => known,
+        Err(refusal) => {
+            // Otherwise the connection breaks before the client reads the reason.
+            let _ = time::timeout(BODY_TIMEOUT, skip(request.into_body())).await;
+            return Err(refusal);
+        }
+    };
+    let bytes = body(request).await?;
+    blocking(move || sync.put_block(seq, id, sha256, &bytes)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn one_digest(headers: &HeaderMap) -> Option<Sha256Digest> {
+    let mut values = headers.get_all(BLOCK_DIGEST_HEADER).iter();
+    let digest = values.next()?.to_str().ok()?.parse().ok()?;
+    values.next().is_none().then_some(digest)
+}
+
+/// Reads a body without keeping it, not more than one block.
+async fn skip(mut body: Body) {
+    let mut left = BLOCK_BYTES as usize;
+    while let Some(Ok(frame)) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await {
+        match left.checked_sub(frame.data_ref().map_or(0, Bytes::len)) {
+            Some(rest) => left = rest,
+            None => return,
+        }
+    }
 }
 
 fn number(seq: Result<Path<u64>, PathRejection>) -> Result<Seq, Refusal> {
@@ -172,6 +242,16 @@ fn refuse(error: &ReleaseError) -> Refusal {
         ReleaseError::OldNumber { .. } => OLD_NUMBER,
         ReleaseError::OldAnchor { .. } => OLD_ANCHOR,
         ReleaseError::NoSpace { .. } => NO_SPACE,
+        ReleaseError::Io { source, .. } if source.kind() == io::ErrorKind::StorageFull => NO_SPACE,
+        ReleaseError::Complete(_) => COMPLETE,
+        ReleaseError::NoBlock(_) => NO_BLOCK,
+        ReleaseError::BlockLength { .. } => BLOCK_LENGTH,
+        ReleaseError::BlockDigest(_) => BLOCK_DIGEST,
+        ReleaseError::BlockConflict(_) => BLOCK_CONFLICT,
+        ReleaseError::BadObject { source, .. } => match source {
+            ObjectError::Length { .. } | ObjectError::Digest => OBJECT_DIGEST,
+            _ => OBJECT_INVALID,
+        },
         ReleaseError::Unknown(_) => UNKNOWN,
         ReleaseError::Gone(_) => GONE,
         ReleaseError::NotAdmitted(error) => match error {
@@ -206,6 +286,35 @@ impl Sync {
         }
     }
 
+    /// Space that releases may still take.
+    fn free(&self) -> Result<u64, Refusal> {
+        let free = free_bytes(&self.root).map_err(|error| {
+            log("sync", format_args!("free space is not known: {error}"));
+            Refusal::INTERNAL
+        })?;
+        Ok(free.saturating_sub(self.reserve))
+    }
+
+    /// Refuses a useless block before it is read.
+    fn block_bytes(&self, seq: Seq, id: BlockId) -> Result<u32, Refusal> {
+        self.now()?;
+        let expected = self.store().block_bytes(seq, id);
+        expected.map_err(|error| refuse(&error))
+    }
+
+    fn put_block(
+        &self,
+        seq: Seq,
+        id: BlockId,
+        sha256: Sha256Digest,
+        bytes: &[u8],
+    ) -> Result<(), Refusal> {
+        let mut store = self.store();
+        store
+            .put_block(seq, id, sha256, bytes, self.now()?, self.free()?)
+            .map_err(|error| refuse(&error))
+    }
+
     fn register(&self, seq: Seq, body: Vec<u8>) -> Result<Missing, Refusal> {
         let manifest = Manifest::parse(body).map_err(|error| {
             log("sync", format_args!("manifest {seq} refused: {error}"));
@@ -218,11 +327,7 @@ impl Sync {
         if manifest.release().seq != seq {
             return Err(OTHER_NUMBER);
         }
-        let free = free_bytes(&self.root).map_err(|error| {
-            log("sync", format_args!("free space is not known: {error}"));
-            Refusal::INTERNAL
-        })?;
-        let free = free.saturating_sub(self.reserve);
+        let free = self.free()?;
         let mut store = self.store();
         let before = store.state().map_err(|error| refuse(&error))?;
         let missing = store
