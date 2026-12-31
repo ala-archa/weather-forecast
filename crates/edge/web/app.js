@@ -26,6 +26,16 @@ let turn = 0;
 class Moved extends Error {}
 class Refused extends Error {}
 
+/** For the tab of departures. Without it nobody listens. */
+const tell = () => document.dispatchEvent(new Event('forecast'));
+
+/** What the screen shows, null while it is behind the chosen point, the release or the hour. */
+export function reading() {
+  const { status, cell } = state;
+  const current = view && view.cell === cell && view.first === status.first_offset && view.status.seq === status.seq;
+  return current ? { ...view, elapsed: since(view.start) } : null;
+}
+
 const mark = () => ({ wall: Date.now(), steady: performance.now() });
 /** The steady clock may stand while the device sleeps, the wall clock may be set back. */
 const since = ({ wall, steady }) => Math.max(Date.now() - wall, performance.now() - steady);
@@ -53,10 +63,11 @@ function block(reason) {
   el('warning').hidden = true;
   for (const id of ['release', 'sources', 'warning']) el(id).textContent = '';
   delete document.body.dataset.shown;
+  tell();
 }
 
 /** Asks the node what may be shown now. Choosing a point or an hour never delays it. */
-async function refresh(reload = false) {
+export async function refresh(reload = false) {
   const mine = ++check;
   checking = true;
   try {
@@ -96,6 +107,7 @@ async function ask(mine, reload) {
 /** Shows what is chosen, with the release and the hours of the last status. */
 async function show() {
   const mine = ++turn;
+  tell();
   const { seq, first_offset: first, usable_hours: count } = state.status;
   if (state.manifest?.seq !== seq || !state.planes) {
     const [described, bytes] = await Promise.all([get(`/releases/${seq}`), get(`/releases/${seq}/static`)]);
@@ -124,7 +136,7 @@ async function load(mine) {
   if (mine !== turn) return;
   state.planes = { ...terrain, ...Object.fromEntries(layer.fields.map((field, i) => [field, planes[i]])) };
   state.series = point.series;
-  view = { status, start, manifest };
+  view = { status, start, manifest, point, cell, first };
   const banner = bannerOf(manifest.kind);
   el('banner').hidden = !banner;
   el('banner').textContent = banner ?? '';
@@ -173,6 +185,7 @@ function showStatus() {
   const stale = status.state === 'stale';
   el('warning').hidden = !stale;
   put('warning', stale ? `ПРОГНОЗ УСТАРЕЛ · ему ${age} ч, новых выпусков нет · погода могла измениться` : '');
+  tell();
 }
 
 /** The page watches the time by itself, even when the node does not answer. */
@@ -387,7 +400,7 @@ function move(right, down) {
   choose({ cell: row * SIDE + col });
 }
 
-function pickHour(offset) {
+export function pickHour(offset) {
   if (!state.status) return;
   const { first_offset: first, usable_hours: count } = state.status;
   choose({ offset: Math.min(first + count - 1, Math.max(first, offset)) });

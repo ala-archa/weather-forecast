@@ -4,7 +4,7 @@ WINDOWS := doc/ala-archa-spec-v1.3.1-weather-windows
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline check-page geo-check spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
+.PHONY: check check-offline check-page page-tests geo-check spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -19,12 +19,18 @@ check-offline:
 	CARGO_NET_OFFLINE=true unshare -rn sh -c 'ip link set lo up && exec $(MAKE) check'
 
 # Opens the page of the map in a real Chrome: make check-page CHROME=<path>. Needs Node.
+# The build with the tab of departures goes first, the usual one stays in the target directory.
 check-page:
 	@command -v "$(CHROME)" >/dev/null || { echo 'set CHROME to the path of the browser' >&2; exit 1; }
-	node --test crates/edge/web/test/data.test.js
-	cargo test --offline --locked -p edge --test page --no-run
+	node --test crates/edge/web/test/*.test.js
+	cargo clippy --offline --locked -p edge --all-targets --features departures -- -D warnings
+	$(MAKE) page-tests FEATURES='--features departures'
+	$(MAKE) page-tests
+
+page-tests:
+	cargo test --offline --locked -p edge $(FEATURES) --test page --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
-		exec cargo test --quiet --offline --locked -p edge --test page -- --ignored --nocapture'
+		exec cargo test --quiet --offline --locked -p edge $(FEATURES) --test page -- --include-ignored --nocapture'
 
 # Repeats the preparation of the reference rasters. Needs Python with GDAL and NumPy.
 geo-check:

@@ -1,0 +1,154 @@
+// Tab that compares departures at the same hour of several dates. It shows the hours that the map
+// has already read and asks the node for nothing.
+
+import { pickHour, reading } from './app.js';
+import { HOUR_MS, local } from './data.js';
+import { span, summarize, tomorrow } from './summary.js';
+
+const el = (id) => document.getElementById(id);
+const field = (name) => el(`plan-${name}`);
+const MESSAGES = {
+  invalid_plan: 'Проверьте дату выхода: такого дня нет, или последняя из дат позже 9999 года.',
+};
+
+const TABS = ['by-hour', 'by-departure'];
+/** Dates whose parts are unfolded, by the place of the card. */
+const unfolded = new Set();
+/** What the cards were drawn from. They are drawn anew only when it changes. */
+let drawn = '';
+let dated = false;
+
+const isOpen = () => el('by-departure').getAttribute('aria-selected') === 'true';
+
+function openTab(id) {
+  for (const tab of TABS) {
+    el(tab).setAttribute('aria-selected', tab === id);
+    el(tab).tabIndex = tab === id ? 0 : -1;
+  }
+  el('hours').hidden = isOpen();
+  el('departures').hidden = !isOpen();
+  update();
+  el(id).focus();
+}
+
+function fill(name, options, chosen) {
+  field(name).replaceChildren(...options.map(([value, text]) => new Option(text, value, false, value === chosen)));
+}
+
+const count = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+/** The boundary stays when the new length still has room for it. */
+function fillSplit(chosen) {
+  const length = Number(field('length').value);
+  const options = count(1, length - 1).map((hours) => [hours, `через ${hours} ч`]);
+  fill('split', [[0, 'не делить'], ...options], chosen < length ? chosen : 0);
+}
+
+function readPlan() {
+  const [hour, length, split, reserve, days] = ['hour', 'length', 'split', 'reserve', 'days']
+    .map((name) => Number(field(name).value));
+  return { date: field('date').value, hour, length, split: split || null, reserve, days };
+}
+
+function node(tag, content, className = '') {
+  const made = document.createElement(tag);
+  made.className = className;
+  made.append(...[content].flat());
+  return made;
+}
+
+/** Leaves for the hourly view of the same point. */
+function hourButton(start, text) {
+  const { day, time } = local(start);
+  const button = node('button', `${text} ${day}, ${time}`);
+  button.onclick = () => {
+    const now = reading();
+    if (!now) return;
+    openTab('by-hour');
+    pickHour((start - Date.parse(now.manifest.anchor)) / HOUR_MS);
+  };
+  return button;
+}
+
+function periodNodes(period) {
+  return [hourButton(period.start, 'По часам с')];
+}
+
+function cardNode({ date, main, current, stages, reserve }, place, plan) {
+  const { day } = local(Date.parse(`${date}T00:00:00Z`));
+  const card = node('article', node('h3', `${day} ${date.slice(0, 4)}, старт ${String(plan.hour).padStart(2, '0')}:00`), 'card');
+  if (!main) {
+    card.append(node('p', `Прогноз не покрывает все ${plan.length} ч выхода, сводки нет.`));
+    return card;
+  }
+  if (current) card.append(node('p', 'Текущий час уже начался или начинается, показан час целиком.', 'caution'));
+  card.append(node('h4', `Выход ${span(main)}`), ...periodNodes(main));
+  if (stages.length > 0) {
+    const parts = stages.flatMap((stage, i) => [node('h4', `Часть ${i + 1}: ${span(stage)}`), ...periodNodes(stage)]);
+    const details = node('details', [node('summary', 'Две части выхода'), ...parts]);
+    details.open = unfolded.has(place);
+    details.ontoggle = () => unfolded[details.open ? 'add' : 'delete'](place);
+    card.append(details);
+  }
+  if (plan.reserve > 0) {
+    card.append(node('h4', `Если задержитесь${reserve ? `: ${span(reserve)}` : ` на ${plan.reserve} ч`}`));
+    card.append(...(reserve ? periodNodes(reserve) : [node('p', 'Прогноз не покрывает запас времени.')]));
+  }
+  return card;
+}
+
+/** Changes a text only when it differs, screen readers announce every change. */
+function put(target, text) {
+  if (target.textContent !== text) target.textContent = text;
+}
+
+function update() {
+  const now = reading();
+  // Offered once, by the clock of the node. After that the date belongs to the user.
+  if (now && !dated) {
+    field('date').value = tomorrow(Date.parse(now.status.now) + now.elapsed);
+    dated = true;
+  }
+  if (!isOpen()) {
+    el('cards').hidden = true;
+    return;
+  }
+  const plan = readPlan();
+  const found = now ? summarize(now, plan) : { state: 'reading', cards: [] };
+  const { state, cards } = found;
+  el('cards').hidden = cards.length === 0;
+  put(el('departure-place'), now && now.point.z_m !== null ? `Точка, рельеф ${now.point.z_m} м` : 'Точка');
+  if (cards.length === 0) {
+    put(field('state'), MESSAGES[state] ?? 'Читаем прогноз для точки…');
+  } else {
+    const [from, to] = [0, now.point.series.length].map((i) => local(Date.parse(now.point.series[0].start) + i * HOUR_MS));
+    put(field('state'), `Выпуск ${now.manifest.seq}. Часы прогноза: с ${from.day}, ${from.time} до ${to.day}, ${to.time}.`);
+  }
+  const source = JSON.stringify([plan, found]);
+  if (source === drawn) return;
+  drawn = source;
+  el('cards').replaceChildren(...cards.map((card, place) => cardNode(card, place, plan)));
+}
+
+const hours = el('values').closest('section');
+hours.id = 'hours';
+hours.setAttribute('role', 'tabpanel');
+hours.setAttribute('aria-labelledby', 'by-hour');
+hours.removeAttribute('aria-label');
+
+fill('hour', count(0, 23).map((hour) => [hour, `${String(hour).padStart(2, '0')}:00`]), 6);
+fill('length', count(1, 24).map((length) => [length, `${length} ч`]), 12);
+fillSplit(6);
+fill('reserve', [[0, 'без запаса'], [3, '3 ч'], [6, '6 ч']], 6);
+fill('days', [[1, '1'], [2, '2'], [3, '3']], 3);
+
+for (const id of TABS) {
+  el(id).onclick = () => openTab(id);
+  el(id).onkeydown = ({ key }) => {
+    if (key === 'ArrowLeft' || key === 'ArrowRight') openTab(TABS.find((other) => other !== id));
+  };
+}
+field('length').addEventListener('change', () => fillSplit(Number(field('split').value)));
+el('plan').addEventListener('change', update);
+document.addEventListener('forecast', update);
+update();

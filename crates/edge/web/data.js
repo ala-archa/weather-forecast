@@ -4,7 +4,7 @@ export const SIDE = 167;
 export const CELLS = SIDE * SIDE;
 export const MISSING = -32768;
 export const STATION = 17 * SIDE + 25;
-const HOUR_MS = 3600_000;
+export const HOUR_MS = 3600_000;
 
 /** Stored number = value × multiplier, the same as in contracts/fields.yaml. */
 export const MULTIPLIERS = {
@@ -154,7 +154,7 @@ export function moveOffset(offset, oldAnchor, newAnchor, first, count) {
 
 const NONE = 'нет данных';
 // The space does not break, a number stays with its unit.
-const number = (value, unit, digits = 0) =>
+export const number = (value, unit, digits = 0) =>
   value === null ? NONE : `${value.toFixed(digits).replace('-', '−').replace('.', ',')}\u00a0${unit}`;
 const POINTS = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ'];
 

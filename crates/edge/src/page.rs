@@ -18,15 +18,32 @@ const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
-const INDEX: &[u8] = include_bytes!("../web/index.html");
+const INDEX: &str = include_str!("../web/index.html");
+/// The tab goes before the section that it shares the place with.
+#[cfg(feature = "departures")]
+const DEPARTURES: [&str; 2] = [
+    r#"<section aria-label="Час и точка">"#,
+    include_str!("../web/departures.html"),
+];
 
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route(
             "/",
-            get(async |headers: HeaderMap| file(HTML, INDEX, &headers)),
+            get(async |headers: HeaderMap| file(HTML, index().as_bytes(), &headers)),
         )
         .route("/assets/{name}", get(asset))
+}
+
+#[cfg(not(feature = "departures"))]
+fn index() -> &'static str {
+    INDEX
+}
+
+#[cfg(feature = "departures")]
+fn index() -> String {
+    let [place, tab] = DEPARTURES;
+    INDEX.replacen(place, &format!("{tab}{place}"), 1)
 }
 
 async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Result<impl IntoResponse, Refusal> {
@@ -34,6 +51,12 @@ async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Result<impl Into
         "app.js" => (SCRIPT, include_bytes!("../web/app.js")),
         "data.js" => (SCRIPT, include_bytes!("../web/data.js")),
         "style.css" => (CSS, include_bytes!("../web/style.css")),
+        #[cfg(feature = "departures")]
+        "departures.js" => (SCRIPT, include_bytes!("../web/departures.js")),
+        #[cfg(feature = "departures")]
+        "summary.js" => (SCRIPT, include_bytes!("../web/summary.js")),
+        #[cfg(feature = "departures")]
+        "departures.css" => (CSS, include_bytes!("../web/departures.css")),
         _ => return Err(Refusal::NOT_FOUND),
     };
     Ok(file(content_type, body, &headers))

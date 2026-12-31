@@ -12,13 +12,31 @@ use common::map::Map;
 use common::{fixtures, renumbered};
 
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/web");
-const FILES: [(&str, &str, &str); 4] = [
-    ("/", "index.html", "text/html; charset=utf-8"),
+const FILES: [(&str, &str, &str); 3] = [
     ("/assets/style.css", "style.css", "text/css; charset=utf-8"),
     ("/assets/app.js", "app.js", "text/javascript; charset=utf-8"),
     (
         "/assets/data.js",
         "data.js",
+        "text/javascript; charset=utf-8",
+    ),
+];
+
+/// Files of the tab that is built in only with the feature.
+const DEPARTURES: [(&str, &str, &str); 3] = [
+    (
+        "/assets/departures.css",
+        "departures.css",
+        "text/css; charset=utf-8",
+    ),
+    (
+        "/assets/departures.js",
+        "departures.js",
+        "text/javascript; charset=utf-8",
+    ),
+    (
+        "/assets/summary.js",
+        "summary.js",
         "text/javascript; charset=utf-8",
     ),
 ];
@@ -31,10 +49,15 @@ fn source(name: &str) -> String {
 fn page_is_served_with_a_strict_policy() {
     let map = Map::start("page-files");
     let mut total = 0;
-    for (path, name, content_type) in FILES {
+    let mut files = vec![("/", index(), "text/html; charset=utf-8")];
+    let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
+    for (path, name, content_type) in FILES.iter().chain(tab) {
+        files.push((path, source(name), content_type));
+    }
+    for (path, content, content_type) in files {
         let answer = map.request("GET", path);
         assert_eq!(answer.code, 200);
-        assert_eq!(answer.body, source(name), "{path}");
+        assert_eq!(answer.body, content, "{path}");
         assert_eq!(answer.headers["content-type"], content_type);
         assert_eq!(answer.headers["cache-control"], "no-cache");
         let policy = &answer.headers["content-security-policy"];
@@ -56,9 +79,39 @@ fn page_is_served_with_a_strict_policy() {
     }
 }
 
+/// The page as it has to be served by this build.
+fn index() -> String {
+    let index = source("index.html");
+    if !cfg!(feature = "departures") {
+        return index;
+    }
+    let place = "<section aria-label=\"Час и точка\">";
+    let (before, after) = index.split_once(place).unwrap();
+    [before, &source("departures.html"), place, after].concat()
+}
+
+#[test]
+fn tab_of_departures_is_only_in_its_own_build() {
+    let program = fs::read(env!("CARGO_BIN_EXE_edge")).unwrap();
+    let holds = |text: &str| {
+        program
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    };
+    assert!(holds("Час и точка"));
+    assert_eq!(holds("По времени выхода"), cfg!(feature = "departures"));
+    if !cfg!(feature = "departures") {
+        let map = Map::start("page-without-tab");
+        for (path, _, _) in DEPARTURES {
+            assert_eq!(map.refusal("GET", path), (404, "not_found".to_owned()));
+        }
+    }
+}
+
 #[test]
 fn page_refers_to_nothing_outside() {
-    for (_, name, _) in FILES {
+    let html = [("", "index.html", ""), ("", "departures.html", "")];
+    for (_, name, _) in FILES.into_iter().chain(DEPARTURES).chain(html) {
         let text = source(name);
         for sign in ["://", "url(", "@import", "src=\"//", "href=\"//"] {
             assert!(!text.contains(sign), "{sign} in {name}");
@@ -91,12 +144,23 @@ fn every_field_of_the_contract_can_be_chosen() {
 #[test]
 #[ignore = "needs Node and Chrome"]
 fn page_works_in_a_browser() {
+    in_chrome("browser");
+}
+
+#[cfg(feature = "departures")]
+#[test]
+#[ignore = "needs Node and Chrome"]
+fn departures_work_in_a_browser() {
+    in_chrome("departures");
+}
+
+fn in_chrome(script: &str) {
     let chrome = std::env::var("CHROME").expect("CHROME is the path of the browser");
-    let map = Map::start("page-browser");
+    let map = Map::start(&format!("page-{script}"));
     let out = map.edge.dir.join("browser");
     fs::create_dir(&out).unwrap();
     let mut browser = Command::new("node")
-        .arg(format!("{WEB}/test/browser.js"))
+        .arg(format!("{WEB}/test/{script}.js"))
         .args([map.origin(), chrome])
         .arg(&out)
         .stdin(Stdio::piped())
@@ -122,6 +186,7 @@ fn page_works_in_a_browser() {
             }
             "clock back" => map.set_clock_back(7200),
             "clock forward" => map.set_clock_back(-7200),
+            "advance 1" => map.advance(3600),
             "advance 3" => map.advance(3 * 3600),
             "expire" => map.advance(78 * 3600),
             _ => panic!("{action}"),
