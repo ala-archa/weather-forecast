@@ -3,7 +3,7 @@ ADDENDUM := doc/ala-archa-spec-v1.2-temperature-addendum
 
 LAB := cargo run --quiet --offline --locked -p lab --
 
-.PHONY: check check-offline spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
+.PHONY: check check-offline check-page spec-check plan-status lab-prepare lab-test lab-up lab-status lab-down
 
 check:
 	rustc --version
@@ -14,6 +14,14 @@ check:
 # Runs in a network namespace with nothing but loopback, so any network access fails.
 check-offline:
 	CARGO_NET_OFFLINE=true unshare -rn sh -c 'ip link set lo up && exec $(MAKE) check'
+
+# Opens the page of the map in a real Chrome: make check-page CHROME=<path>. Needs Node.
+check-page:
+	@command -v "$(CHROME)" >/dev/null || { echo 'set CHROME to the path of the browser' >&2; exit 1; }
+	node --test crates/edge/web/test/data.test.js
+	cargo test --offline --locked -p edge --test page --no-run
+	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
+		exec cargo test --quiet --offline --locked -p edge --test page -- --ignored --nocapture'
 
 # Verifies both pristine spec bundles, build output stays outside of them.
 spec-check:

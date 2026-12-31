@@ -95,6 +95,10 @@ impl Map {
         }
     }
 
+    pub fn origin(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
     pub fn request(&self, method: &str, path: &str) -> Answer {
         self.request_with(method, path, "")
     }

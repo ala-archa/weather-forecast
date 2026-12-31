@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ала-Арча · прогноз</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/app.js"></script>
+<body>
+<p id="banner" role="alert" hidden></p>
+<main>
+  <header>
+    <h1>Ала-Арча</h1>
+    <p id="release" aria-live="polite">Загрузка…</p>
+  </header>
+  <p id="blocked" role="alert" hidden></p>
+  <div id="forecast" hidden>
+    <section aria-label="Карта">
+      <label class="wide">Слой <select id="layer"></select></label>
+      <canvas id="map" width="668" height="668" tabindex="0" role="application"
+        aria-label="Карта участка, север сверху. Стрелки двигают точку, с Shift на десять ячеек"></canvas>
+      <div id="legend"></div>
+      <p id="note" class="small"></p>
+      <div class="buttons">
+        <button id="west" aria-label="Точку на ячейку западнее">←</button>
+        <button id="north" aria-label="Точку на ячейку севернее">↑</button>
+        <button id="south" aria-label="Точку на ячейку южнее">↓</button>
+        <button id="east" aria-label="Точку на ячейку восточнее">→</button>
+        <button id="station">Станция</button>
+      </div>
+      <label class="check"><input id="ice" type="checkbox" checked> Ледники, контуры 1994 и 2002 годов</label>
+    </section>
+    <section aria-label="Час и точка">
+      <div class="buttons">
+        <button id="back" aria-label="Предыдущий час">−1 ч</button>
+        <strong id="time" aria-live="polite"></strong>
+        <button id="next" aria-label="Следующий час">+1 ч</button>
+      </div>
+      <input id="hour" type="range" aria-label="Час прогноза">
+      <h2 id="place"></h2>
+      <dl id="values"></dl>
+      <h3>Температура, °C</h3>
+      <canvas id="plot" width="690" height="200" role="img" aria-label="Температура в точке по часам. Нажатие выбирает час"></canvas>
+    </section>
+  </div>
+  <footer class="small">
+    <p>Оценка по рельефу, шаг сетки 30 м. Время Бишкека.</p>
+    <p id="credits"></p>
+  </footer>
+</main>
+</body>
+</html>

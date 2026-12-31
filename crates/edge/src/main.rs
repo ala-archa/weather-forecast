@@ -2,6 +2,7 @@
 
 mod http;
 mod map;
+mod page;
 mod series;
 
 use std::convert::Infallible;

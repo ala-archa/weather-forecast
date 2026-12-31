@@ -28,6 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```sh
 make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
+make check-page CHROME=<путь>  # страница карты в настоящем Chrome, нужен Node
 make spec-check     # целостность ТЗ и дополнения, эталонные расчёты
 make plan-status    # какие шаги PLAN.md и STEPS.md доступны
 make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки

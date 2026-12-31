@@ -119,7 +119,6 @@ fn only_reading_of_known_paths_is_allowed() {
     }
     assert_eq!(map.request("POST", STATUS).headers["allow"], "GET,HEAD");
     for path in [
-        "/",
         "/map/v1",
         "/map/v1/status/",
         "/map/v1/../../etc/passwd",

@@ -29,6 +29,7 @@ use ala::wire::{
 };
 
 use crate::http::{BINARY, JSON, Limits, Refusal, Tag, Tagged, changing_json, serve};
+use crate::page;
 use crate::series::{Cache, Series};
 
 const LIMITS: Limits = Limits {
@@ -83,6 +84,7 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
 
 fn router(map: Arc<Map>) -> Router {
     Router::new()
+        .merge(page::routes())
         .route("/map/v1/status", get(status))
         .route("/map/v1/releases/{seq}", get(manifest))
         .route("/map/v1/releases/{seq}/static", get(terrain))
