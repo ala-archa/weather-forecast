@@ -56,11 +56,12 @@ make geo-check      # эталонная подготовка растров, н
 make plan-status    # какие задачи PLAN.md, STEPS.md и WINDOWS.md доступны
 make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки
 make lab-test       # чтение всех фикстур без сети
-make lab-up         # оба узла и карта в изолированной сети, состояние в var/lab
+make lab-up         # оба узла и карта в изолированной сети, состояние в var/lab. Карта пуста до первого advance на час, дальше выпуски считаются сами
 make lab-status     # и lab-down: остановка с сохранением состояния
 cargo run -p lab -- advance config 3600  # сдвинуть время стенда на час
 cargo run -p lab -- link config down     # разорвать связь между узлами, up — восстановить
-# Поставить выпуск в очередь долины на остановленном стенде, дальше он доставится сам
+cargo run -p lab -- valley config off    # выключить только сервер долины, on — включить
+# Поставить выпуск в очередь долины на остановленном стенде, дальше он доставится сам. Номер должен быть больше уже посчитанных
 cargo run -p valley -- import --lab config/lab.yaml config/project.yaml config/valley.yaml <каталог с manifest.json>
 # То же прямо на узел хижины, без доставки
 cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
