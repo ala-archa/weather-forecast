@@ -7,7 +7,7 @@ import { rowsOf, span, summarize } from '../summary.js';
 import { inChrome } from './chrome.js';
 
 await inChrome(async ({
-  ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, tap, text, until,
+  ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, shown, tap, text, until,
 }) => {
   const set = (name, value) => run(`(() => {
     const field = document.getElementById('plan-${name}');
@@ -18,6 +18,7 @@ await inChrome(async ({
   const rows = (place) => run(`[...document.querySelectorAll('.card')][${place}].querySelector('dl').innerText`);
   const says = (sign) => until(sign, async () => sign.test(await text('plan-state')));
   const visible = (id) => run(`document.getElementById('${id}').offsetHeight > 0`);
+  const back = () => until('forecast', async () => (await text('blocked')) === '');
   const click = (card, sign) => run(`[...document.querySelectorAll('.card')][${card}]
     .querySelectorAll('button').values().find((button) => button.textContent.startsWith('${sign}')).click()`);
   /** Answers of the node go through \`change(path, answer)\` of the page until the next call. */
@@ -26,6 +27,7 @@ await inChrome(async ({
     const change = ${change};
     window.fetch = async (path, options) => change(path, () => window.answer(path, options));
   })()`);
+  const restore = () => run('window.fetch = window.answer');
 
   // The zone of the phone must not matter.
   await send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' });
@@ -35,6 +37,7 @@ await inChrome(async ({
   await look();
   await becomes({ seq: 1, hour: 3 });
   await tap('by-departure');
+  assert.match((await cards())[0], /Прогноз начинает устаревать, ему 3 ч/);
   await tap('by-hour');
   for (let i = 0; i < 3; i += 1) await ask('advance 3');
   await look();
@@ -45,7 +48,7 @@ await inChrome(async ({
   // The tab asks the node for nothing, it is opened by touch and by keys.
   let before = seen.requests.length;
   await tap('by-departure');
-  await says(/Выпуск 1.*с 1 янв.*, 18:00 до 4 янв.*, 18:00/);
+  await says(/Выпуск 1, возраст 12 ч.*с 1 янв.*, 18:00 до 4 янв.*, 18:00/);
   assert.equal(await visible('hours'), false);
   await press('ArrowLeft');
   assert.equal(await visible('hours'), true);
@@ -75,6 +78,7 @@ await inChrome(async ({
         for (const [name, value] of rowsOf(period)) assert.ok(drawn[i].includes(name + value), name);
       }
       assert.match(drawn[i], /Грозы в этой сводке не оцениваются/);
+      assert.match(drawn[i], /ПРОГНОЗ УСТАРЕЛ, ему 12 ч/);
     });
   };
   await matches(STATION);
@@ -123,6 +127,29 @@ await inChrome(async ({
   await tap('by-departure');
   await matches(STATION);
 
+  // Another point: the old numbers go away at once, a late answer does not bring them back.
+  await intercept(`async (path, ask) => {
+    const answer = await ask();
+    if (path.includes('/point')) await new Promise((done) => { (window.held ??= []).push(done); });
+    return answer;
+  }`);
+  await tap('south');
+  await until('first held answer', () => run('window.held?.length === 1'));
+  await says(/Читаем прогноз/);
+  assert.deepEqual(await cards(), []);
+  await tap('south');
+  await until('second held answer', () => run('window.held.length === 2'));
+  await run('window.held[1]()');
+  await becomes({ cell: STATION + 2 * SIDE });
+  await matches(STATION + 2 * SIDE);
+  await run('window.held[0]()');
+  await restore();
+  await tap('east');
+  await becomes({ cell: STATION + 2 * SIDE + 1 });
+  await matches(STATION + 2 * SIDE + 1);
+  await tap('station');
+  await becomes({ cell: STATION });
+
   // One hour with impossible values and gaps is explained in the card and in its own row.
   const alter = (values) => intercept(`async (path, ask) => {
     const answer = await ask();
@@ -152,11 +179,122 @@ await inChrome(async ({
   assert.doesNotMatch(await text('hours'), /Ошибочные значения/);
   await tap('by-departure');
 
+  await alter('(point) => { point.z_m = null; }');
+  await reread();
+  await says(/нет высоты рельефа/);
+  assert.deepEqual(await cards(), []);
+
+  // Hours of another release are not shown. Nothing repeats by itself, the button reads anew.
+  await alter('(point) => { point.seq = 7; }');
+  await reread();
+  await says(/не сходятся/);
+  assert.deepEqual(await cards(), []);
+  const points = () => seen.requests.filter((url) => url.includes('/point')).length;
+  before = points();
+  await new Promise((done) => { setTimeout(done, 2500); });
+  assert.equal(points(), before);
+  await restore();
+  await tap('plan-retry');
+  await matches(STATION);
+  assert.equal(await visible('plan-retry'), false);
+
+  // 410 and 422: the status is read again, the second refusal ends the attempts.
+  const asks = () => seen.requests.filter((url) => url.endsWith('/status')).length;
+  for (const code of [410, 422]) {
+    await intercept(`async (path, ask) => {
+      if (!path.includes('/point') || window.refused === ${code}) return ask();
+      window.refused = ${code};
+      return new Response('{"error":"moved"}', { status: ${code} });
+    }`);
+    before = asks();
+    await tap('south');
+    await becomes({ cell: STATION + SIDE });
+    assert.ok(asks() > before);
+    await matches(STATION + SIDE);
+    await restore();
+    await tap('station');
+    await becomes({ cell: STATION });
+  }
+  await intercept(`async (path, ask) => path.includes('/point') ? new Response('{"error":"gone"}', { status: 410 }) : ask()`);
+  before = points();
+  const refusals = asks();
+  await tap('south');
+  await blocked('Узел не может отдать прогноз');
+  assert.deepEqual(await cards(), []);
+  assert.ok(asks() - refusals <= 3, 'the page repeats without a pause');
+  await restore();
+  await look();
+  await back();
+  await tap('station');
+  await becomes({ cell: STATION });
+  await matches(STATION);
+
+  // The node is gone before it answers: its late answer brings nothing back.
+  await intercept(`async (path, ask) => {
+    if (path.endsWith('/status')) throw new TypeError('no connection');
+    const answer = await ask();
+    if (path.includes('/point')) await new Promise((done) => { window.late = done; });
+    return answer;
+  }`);
+  await tap('south');
+  await until('held answer', () => run('Boolean(window.late)'));
+  await look();
+  await blocked('Нет связи');
+  await run('window.late()');
+  await new Promise((done) => { setTimeout(done, 300); });
+  await blocked('Нет связи');
+  assert.deepEqual(await cards(), []);
+  await restore();
+  await look();
+  await back();
+  await matches(STATION + SIDE);
+  await tap('station');
+  await becomes({ cell: STATION });
+
+  // The hour of the status ends on the page before the node confirms the next one.
+  const skip = (ms) => run(`Date.now = ((real) => () => real() + ${ms})(Date.now)`);
+  await intercept('() => new Promise(() => {})');
+  await look();
+  await skip(110_000);
+  assert.equal((await cards()).length, 3);
+  await skip(20_000);
+  await blocked('Проверяем, не устарел');
+  assert.deepEqual(await cards(), []);
+  await restore();
+  await look();
+  await back();
+  await matches(STATION);
+
   await screen(1280, 800, false);
   await fits();
   await picture('desktop');
   await screen(360, 740, true);
 
+  // The next hour and the next release keep the plan.
+  await ask('advance 1');
+  await look();
+  await says(/Выпуск 1, возраст 13 ч.*с 1 янв.*, 19:00/);
+  assert.equal(await run(`document.getElementById('plan-date').value`), '2026-01-02');
+  assert.equal(await run(`document.querySelector('.card details').open`), true);
+  await ask('import 2');
+  await look();
+  await says(/Выпуск 2, возраст 13 ч/);
+  assert.equal((await cards()).length, 3);
+
+  await ask('clock back');
+  await look();
+  await blocked('Часы узла недостоверны');
+  assert.deepEqual(await cards(), []);
+  await ask('clock forward');
+  await look();
+  await back();
+  assert.equal((await cards()).length, 3);
+  await ask('expire');
+  await look();
+  await blocked('Срок прогноза истёк');
+  assert.deepEqual(await cards(), []);
+
   assert.deepEqual(seen.problems, []);
   assert.deepEqual(seen.requests.filter((url) => !url.startsWith(`${origin}/`) && !url.startsWith('data:')), []);
+  assert.deepEqual((await shown()).seq, 0);
 });

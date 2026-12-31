@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { SIDE } from '../data.js';
+import { SIDE, TRUST_MS } from '../data.js';
 import { checked, damageText, isValid, rowsOf, span, summarize, tomorrow } from '../summary.js';
 
 const doc = '../../../../doc/ala-archa-spec-v1.3.1-weather-windows/client/fixture.json';
@@ -52,6 +52,7 @@ test('visible hours have both ends', () => {
   assert.notEqual(cardsOf(LAST_HOUR)[0].main, null);
   assert.equal(cardsOf({ ...LAST_HOUR, hour: 18 })[0].main, null);
   const next = summarize(aged(13, '2026-01-01T13:00:00Z'), PLAN);
+  assert.equal(next.age, 13);
   assert.notEqual(next.cards[2].main, null);
 });
 
@@ -161,3 +162,35 @@ test('limits of values are those of the stored numbers', () => {
   assert.deepEqual(damaged({ t2: -3.45 }), ['t2']);
 });
 
+test('answers that do not fit together give no cards', () => {
+  const changes = [
+    ({ point }) => { point.seq += 1; },
+    ({ manifest }) => { manifest.seq += 1; },
+    ({ status }) => { status.seq += 1; },
+    ({ status }) => { status.stream = 'other'; },
+    (reading) => { reading.cell += 1; },
+    ({ point }) => { point.row += 1; },
+    ({ point }) => { point.series.pop(); },
+    ({ point }) => { point.series[1].start = point.series[0].start; },
+    ({ point }) => { point.series[0].flags = null; },
+    ({ point }) => { point.series[0].gust = -32768; },
+    ({ point }) => { point.series[0].t2 = NaN; },
+    ({ manifest }) => { manifest.kind = 'operational'; },
+    ({ status }) => { status.state = 'fresh'; },
+    ({ status }) => { status.now = '2026-01-01T13:00:00Z'; },
+  ];
+  for (const change of changes) {
+    assert.deepEqual(summarize(sample(change), PLAN), { state: 'mixed', cards: [] }, String(change));
+  }
+  assert.deepEqual(summarize(sample(({ point }) => { point.z_m = null; }), PLAN), { state: 'no_height', cards: [] });
+});
+
+test('cards end with the hour of the status', () => {
+  const last = aged(83, '2026-01-04T11:59:59Z');
+  assert.notEqual(summarize({ ...last, elapsed: 999 }, LAST_HOUR).cards[0].main, null);
+  assert.deepEqual(summarize({ ...last, elapsed: 1000 }, LAST_HOUR), { state: 'expired', cards: [] });
+  const reading = sample(({ status }) => { status.now = '2026-01-01T12:59:59Z'; });
+  assert.equal(summarize({ ...reading, elapsed: 999 }, PLAN).cards.length, 3);
+  assert.deepEqual(summarize({ ...reading, elapsed: 1000 }, PLAN), { state: 'moved', cards: [] });
+  assert.deepEqual(summarize({ ...sample(), elapsed: TRUST_MS }, PLAN), { state: 'unconfirmed', cards: [] });
+});

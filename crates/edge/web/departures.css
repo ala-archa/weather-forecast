@@ -12,6 +12,7 @@
 .card summary { display: flex; align-items: center; min-height: 44px; margin-top: 8px; color: #1b64be; font-weight: 600; cursor: pointer; }
 .card summary::before { content: "▸"; margin-right: 6px; }
 .card [open] summary::before { content: "▾"; }
+.alarm { padding: 8px; border-radius: 6px; background: #a32020; color: #fff; font-weight: 700; }
 .caution:empty { display: none; }
 .caution { padding: 8px; border-radius: 6px; background: #ffe9b0; font-weight: 600; }
 @media (min-width: 800px) {

@@ -1,9 +1,9 @@
 // Summary of departures from the hours of one point. Nothing here touches the page, the network or a clock.
 
-import { HOUR_MS, flagNames, local, number } from './data.js';
+import { HOUR_MS, MISSING, SIDE, flagNames, local, number, trust } from './data.js';
 
 const DAY_MS = 24 * HOUR_MS;
-const [SPLIT_BY_MODEL, PROXY] = [8, 16];
+const [SPLIT_BY_MODEL, PROXY, SYNTHETIC, ALL_FLAGS] = [8, 16, 64, 1023];
 const BLOCKS = [24, 6, 3, 1];
 const STORED_MAX = 32767;
 const FIELDS = ['t2', 'wind_speed', 'gust', 'precip'];
@@ -98,11 +98,31 @@ function period(series, from, length) {
   };
 }
 
+/** Whether everything comes from one release and one status and has the hours that it should. */
+function agrees({ status, manifest, point, cell }) {
+  const age = Math.floor((Date.parse(status.now) - Date.parse(manifest.anchor)) / HOUR_MS);
+  const state = age < 3 ? 'fresh' : age < 6 ? 'aging' : 'stale';
+  return manifest.schema === 1 && status.stream === manifest.stream
+    && status.seq === manifest.seq && point.seq === manifest.seq && point.row * SIDE + point.col === cell
+    && within(age, 0, manifest.hours - 1) && status.first_offset === age && status.state === state
+    && status.usable_hours === Math.min(72, manifest.hours - age) && point.series.length === status.usable_hours
+    && point.series.every((hour, i) => Date.parse(hour.start) === Date.parse(manifest.anchor) + (age + i) * HOUR_MS
+      && within(hour.flags, 0, ALL_FLAGS) && Boolean(hour.flags & SYNTHETIC) === (manifest.kind === 'synthetic')
+      && FIELDS.every((field) => hour[field] === null || (Number.isFinite(hour[field]) && hour[field] !== MISSING)));
+}
+
 /**
  * Cards of all dates of the plan, or the reason why there are none.
+ * `elapsed` is the time since the status was asked for: its hour is over for the cards at once.
  */
-export function summarize({ status, point }, plan) {
+export function summarize(reading, plan) {
   if (!isValid(plan)) return nothing('invalid_plan');
+  const { status, manifest, point, elapsed } = reading;
+  const { age, block, moved } = trust(status, manifest, elapsed);
+  if (block) return nothing(block);
+  if (moved) return nothing('moved');
+  if (!agrees(reading)) return nothing('mixed');
+  if (point.z_m === null) return nothing('no_height');
   const series = point.series.map(checked);
   const starts = series.map(({ start }) => civil(Date.parse(start)));
   const cards = Array.from({ length: plan.days }, (_, day) => {
@@ -119,7 +139,7 @@ export function summarize({ status, point }, plan) {
       reserve: main && plan.reserve ? period(series, after, plan.reserve) : null,
     };
   });
-  return { state: status.state, cards };
+  return { state: status.state, age, cards };
 }
 
 /** Both dates are told when the period goes over midnight. */

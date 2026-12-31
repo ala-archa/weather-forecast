@@ -1,14 +1,18 @@
 // Tab that compares departures at the same hour of several dates. It shows the hours that the map
 // has already read and asks the node for nothing.
 
-import { pickHour, reading } from './app.js';
-import { HOUR_MS, local } from './data.js';
+import { pickHour, reading, refresh } from './app.js';
+import { HOUR_MS, REASONS, local } from './data.js';
 import { damageText, rowsOf, span, summarize, tomorrow } from './summary.js';
 
 const el = (id) => document.getElementById(id);
 const field = (name) => el(`plan-${name}`);
 const MESSAGES = {
+  ...REASONS,
   invalid_plan: 'Проверьте дату выхода: такого дня нет, или последняя из дат позже 9999 года.',
+  moved: 'Начался новый час, проверяем прогноз…',
+  mixed: 'Часы прогноза повреждены или не сходятся между собой. Сводка скрыта.',
+  no_height: 'Для этой точки нет высоты рельефа. Сводка недоступна.',
 };
 
 const TABS = ['by-hour', 'by-departure'];
@@ -78,9 +82,11 @@ function periodNodes(period) {
   return [node('dl', rows), ...buttons];
 }
 
-function cardNode({ date, main, current, stages, reserve }, place, plan) {
+function cardNode({ date, main, current, stages, reserve }, place, plan, { state, age }) {
   const { day } = local(Date.parse(`${date}T00:00:00Z`));
   const card = node('article', node('h3', `${day} ${date.slice(0, 4)}, старт ${String(plan.hour).padStart(2, '0')}:00`), 'card');
+  if (state === 'stale') card.append(node('p', `ПРОГНОЗ УСТАРЕЛ, ему ${age} ч`, 'alarm'));
+  if (state === 'aging') card.append(node('p', `Прогноз начинает устаревать, ему ${age} ч`, 'caution'));
   if (!main) {
     card.append(node('p', `Прогноз не покрывает все ${plan.length} ч выхода, сводки нет.`));
     return card;
@@ -121,19 +127,20 @@ function update() {
   }
   const plan = readPlan();
   const found = now ? summarize(now, plan) : { state: 'reading', cards: [] };
-  const { state, cards } = found;
+  const { state, age, cards } = found;
   el('cards').hidden = cards.length === 0;
+  field('retry').hidden = state !== 'mixed';
   put(el('departure-place'), now && now.point.z_m !== null ? `Точка, рельеф ${now.point.z_m} м` : 'Точка');
   if (cards.length === 0) {
     put(field('state'), MESSAGES[state] ?? 'Читаем прогноз для точки…');
   } else {
     const [from, to] = [0, now.point.series.length].map((i) => local(Date.parse(now.point.series[0].start) + i * HOUR_MS));
-    put(field('state'), `Выпуск ${now.manifest.seq}. Часы прогноза: с ${from.day}, ${from.time} до ${to.day}, ${to.time}.`);
+    put(field('state'), `Выпуск ${now.manifest.seq}, возраст ${age} ч. Часы прогноза: с ${from.day}, ${from.time} до ${to.day}, ${to.time}.`);
   }
   const source = JSON.stringify([plan, found]);
   if (source === drawn) return;
   drawn = source;
-  el('cards').replaceChildren(...cards.map((card, place) => cardNode(card, place, plan)));
+  el('cards').replaceChildren(...cards.map((card, place) => cardNode(card, place, plan, found)));
 }
 
 const hours = el('values').closest('section');
@@ -158,5 +165,6 @@ for (const id of TABS) {
 }
 field('length').addEventListener('change', () => fillSplit(Number(field('split').value)));
 el('plan').addEventListener('change', update);
+field('retry').onclick = () => refresh(true);
 document.addEventListener('forecast', update);
 update();
