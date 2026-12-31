@@ -14,14 +14,17 @@ const LEARNED_AGES_H: std::ops::RangeInclusive<i64> = 96..=815;
 pub enum Learned {
     /// All hours of 30 days.
     Month,
+    /// The same hour of the day on 30 dates.
+    Hour30d,
 }
 
 impl Learned {
-    pub const ALL: [Self; 1] = [Self::Month];
+    pub const ALL: [Self; 2] = [Self::Month, Self::Hour30d];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Month => "month",
+            Self::Hour30d => "hour30d",
         }
     }
 
@@ -29,6 +32,7 @@ impl Learned {
     fn rule(self) -> (i64, usize) {
         match self {
             Self::Month => (1, 240),
+            Self::Hour30d => (24, 10),
         }
     }
 }
@@ -153,6 +157,38 @@ mod tests {
         assert_eq!(month(577..=816), (None, 239, Outcome::Insufficient));
         assert_eq!(month(0..=2000), (Some(-2.5), 720, Outcome::Applied));
         assert_eq!(month(0..=0), (None, 0, Outcome::Insufficient));
+    }
+
+    #[test]
+    fn t13_hour_of_the_day_needs_10_dates_of_its_own() {
+        let daily = |ages: std::ops::RangeInclusive<i64>| {
+            let pairs = past(ages.step_by(24), |_| -2.5);
+            judged(Learned::Hour30d, &pairs)
+        };
+        assert_eq!(daily(96..=312), (Some(-2.5), 10, Outcome::Applied));
+        assert_eq!(daily(96..=311), (None, 9, Outcome::Insufficient));
+        assert_eq!(daily(72..=2000).1, 30);
+        assert_eq!(daily(576..=792), (Some(-2.5), 10, Outcome::Applied));
+        assert_eq!(daily(792..=2000).1, 1);
+        // Neither other hours nor a repeated one make up for a date.
+        assert_eq!(daily(97..=815).1, 0);
+        let mut pairs = past((96..=311).step_by(24), |_| -2.5);
+        pairs.extend(past(793..=815, |_| -2.5));
+        pairs.push(pairs[0]);
+        assert_eq!(judged(Learned::Hour30d, &pairs).1, 9);
+        assert_eq!(judged(Learned::Month, &pairs).1, 9 + 23);
+    }
+
+    #[test]
+    fn t13_medians_do_not_depend_on_each_other() {
+        // The hour of the target is 3 degrees too cold, all others are 1 degree too warm.
+        let of_age = |age: i64| if age % 24 == 0 { -3.0 } else { 1.0 };
+        let pairs = past(96..=815, of_age);
+        let of = |way| judged(way, &pairs).0;
+        assert_eq!(
+            (of(Learned::Month), of(Learned::Hour30d)),
+            (Some(1.0), Some(-3.0))
+        );
     }
 
     #[test]

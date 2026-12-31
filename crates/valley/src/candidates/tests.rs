@@ -222,7 +222,7 @@ fn t10_mix_without_one_member_disappears_alone() {
     assert_eq!(
         (count, whole.freeze("06:08:00")),
         (
-            64,
+            71,
             Count {
                 new: count,
                 late: 0

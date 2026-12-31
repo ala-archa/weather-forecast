@@ -737,8 +737,8 @@ fn candidates_are_compared_with_the_forecast() {
     }
     valley.close(10);
     let report = valley.replay("operational", [6, 7, 10], "report");
-    // The control, three families and 64 candidates.
-    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 68);
+    // The control, three families and 71 candidates.
+    assert_eq!(report.manifest()["methods"].as_array().unwrap().len(), 75);
     let codes = |method: &str| {
         let target = hour(8).to_string();
         let cells = [("method", method), ("target", &target)];
@@ -1263,9 +1263,65 @@ fn learned_correction_needs_the_past_of_its_own_series() {
             );
             assert_eq!(change, 0.0);
         }
+        // The past of 240 hours has 10 dates, the flawed hour is another one.
+        let daily = frozen(&valley, 6, "baseline-1/hour30d");
+        let details: Value = serde_json::from_str(&daily.hours[1].details).unwrap();
+        assert_eq!(details["correction"]["errors"]["count"], 10, "{name}");
+        // It starts from the uncorrected temperature too.
+        let change = daily.hours[1].temperature.clone().unwrap() - base[1];
+        assert!((change - 2.5).abs() < 1e-9, "{name}: {change}");
         // The hour of the cutoff is never ahead, and the second lead has no past at all.
         for lead in [0, 2] {
             assert_eq!(of(lead), ("insufficient".to_owned(), Some(0), 0.0));
         }
     }
+}
+
+/// Every correction stands beside the uncorrected series and beside those before it.
+#[test]
+fn corrections_of_a_series_are_compared_with_each_other() {
+    let mut valley = with_past("compared", Flaw::None);
+    let base = temperatures_of(&valley, 6, "baseline-1");
+    valley.measure(minute(7, 1), base[1] + 1.0, Quality::Ok, minute(7, 2));
+    valley.close(8);
+    let report = valley.replay("operational", [6, 6, 8], "report");
+    let cells = [
+        ("series", "baseline-1"),
+        ("sample", "all"),
+        ("period", "all"),
+        ("lead_from", "1"),
+        ("lead_to", "6"),
+    ];
+    let columns = [
+        "method",
+        "control",
+        "bias",
+        "bias_control",
+        "n_applied",
+        "n_raw_return",
+    ];
+    let found = report.rows("corrections.csv", &cells, &columns);
+    let row = |method, control, bias, common| {
+        let applied = if method == "short" {
+            ["0", "1"]
+        } else {
+            ["1", "0"]
+        };
+        [method, control, bias, common, applied[0], applied[1]]
+    };
+    let (raw, warmer) = ("-1.000000", "1.500000");
+    assert_eq!(
+        found,
+        [
+            row("month", "static", warmer, raw),
+            row("hour30d", "static", warmer, raw),
+            row("hour30d", "month", warmer, warmer),
+            row("short", "static", raw, raw),
+            row("short", "month", raw, warmer),
+            row("short", "hour30d", raw, warmer),
+        ]
+    );
+    // Without a corrected hour nothing is left of the short one.
+    let cells = [("sample", "applied"), ("method", "short")];
+    assert!(report.rows("corrections.csv", &cells, &columns).is_empty());
 }
