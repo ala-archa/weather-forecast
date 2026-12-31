@@ -19,7 +19,7 @@ const SINCE: &str = "2026-12-30T00:00:00Z";
 /// 31.12.2026 06:53:20 UTC.
 const NOW: i64 = 1_798_700_000;
 /// A scan that has the hut and the next one.
-const SCAN: &str = "s202612300728220_e202612300729465_c202612300749020";
+const SCAN: &str = "s202612300728221_e202612300729465_c202612300749020";
 const NEXT: &str = "s202612300729477_e202612300731104_c202612300749030";
 
 fn now() -> Option<UtcInstant> {
@@ -266,6 +266,9 @@ async fn granules_above_the_hut_are_kept_with_their_values() {
     let window = store.object(height.unwrap().sha256).unwrap();
     let window: Window = serde_json::from_slice(&window).unwrap();
     assert!(window.fields[LATITUDE.name].len() > 1000);
+    // Ten heights have an error that is not a number.
+    let known = |field: &str| window.fields[field].iter().filter(|one| **one != -999.0);
+    assert_eq!(known("CldTopHght").count(), known("ZcError").count() + 10);
 }
 
 #[tokio::test]
@@ -324,6 +327,12 @@ async fn absent_product_and_absent_pass_are_told() {
     let (report, _) = stand.load().await;
     assert_eq!((report.new, report.failures.len()), (5, 1));
     assert!(report.failures[0].0.contains("CloudBase"));
+
+    let stand = Stand::new("night");
+    stand.site().files.remove(&path(Product::SnowCover, SCAN));
+    let (report, _) = stand.load().await;
+    assert_eq!((report.new, report.failures.len()), (5, 0));
+    assert_eq!(report.absent.len(), 1);
 
     let stand = Stand::new("early");
     stand.site().files.clear();

@@ -186,17 +186,16 @@ impl Loader {
             for product in Product::ALL.into_iter().filter(|one| *one != PROBE) {
                 let title = format!("{satellite} {product} at {start}");
                 let listed = self
-                    .list(
-                        archive,
-                        product,
-                        satellite,
-                        start.second(),
-                        &stamp(start.second()),
-                    )
+                    .list(archive, product, satellite, start.second(), &stamp(start))
                     .await?;
                 let same = listed.iter().find(|one| one.name.start == start);
                 let done = match same {
                     Some(listed) => self.keep(archive, listed, report).await.map(|_| ()),
+                    // It needs the light of the day.
+                    None if product == Product::SnowCover => {
+                        report.absent.push(title);
+                        continue;
+                    }
                     None => Err(LoadError::Listing("it is not there yet")),
                 };
                 if let Err(error) = done {

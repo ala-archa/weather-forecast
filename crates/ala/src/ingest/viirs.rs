@@ -341,7 +341,8 @@ impl Field {
     }
 }
 
-/// Values of a granule near the area, exactly as they are in the file.
+/// Values of a granule near the area as they are in the file. NaN becomes the mark of an
+/// absent value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Window {
     pub place: Place,

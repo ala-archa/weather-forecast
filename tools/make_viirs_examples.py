@@ -66,6 +66,9 @@ def make(path, product, shift):
             data[patch] = LON + 0.009 * steps[None, :]
         else:
             data[patch] = value
+        if name == "ZcError":
+            # The archive has heights without a known error, they are not marked as absent.
+            data[320, 2015:2025] = np.nan
         array.Write(data.reshape([one.GetSize() for one in sizes]))
         del array
     del group, file

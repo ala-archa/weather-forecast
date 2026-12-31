@@ -156,6 +156,8 @@ pub struct Report {
     pub rejected: usize,
     /// Pictures that are not here, with the reasons.
     pub failures: Vec<(String, String)>,
+    /// Pictures that the source may do without, so they are not missed.
+    pub absent: Vec<String>,
 }
 
 pub struct Loader {

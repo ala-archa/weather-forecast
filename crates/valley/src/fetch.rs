@@ -198,6 +198,9 @@ fn tell_pictures(report: &satellite::Report, lines: Vec<String>) -> bool {
     for (name, reason) in &report.failures {
         eprintln!("{name}: {reason}");
     }
+    for name in &report.absent {
+        println!("{name}: the source has none");
+    }
     for line in lines {
         println!("{line}");
     }

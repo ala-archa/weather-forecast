@@ -105,7 +105,11 @@ fn values(
     for (one, size) in count.iter_mut().zip([place.rows, place.cols]) {
         *one = size;
     }
-    let values: Vec<f32> = array.read_as(start, count).map_err(&failed)?;
+    let mut values: Vec<f32> = array.read_as(start, count).map_err(&failed)?;
+    // The archive has heights whose error is not a number, it is as absent as the others.
+    for value in values.iter_mut().filter(|value| value.is_nan()) {
+        *value = field.fill as f32;
+    }
     if values.iter().any(|value| !value.is_finite()) {
         return refuse("a value");
     }
