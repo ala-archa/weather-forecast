@@ -63,7 +63,7 @@ const CHANGING: [&str; 16] = [
     "state",
     "streams",
 ];
-/// Lines of the configuration that the old program does not know.
+/// Lines of the configuration that came one after another. An old program may not know some.
 const NEW_KEYS: [&str; 10] = [
     "  ensemble_wind: true\n",
     "  gfs_window: false\n",
@@ -76,14 +76,8 @@ const NEW_KEYS: [&str; 10] = [
     "  departures: true\n",
     "  departure_marks:\n    min_gust_ms: 15\n    max_cold_c: -20\n    min_water_mm: 1\n",
 ];
-/// Limits of the outings that belong to one program each: of the old one and of this one.
-const WINDOW_KEYS: [(&str, &str); 2] = [
-    (
-        "experiment_id: \"window-w1\"",
-        "experiment_id: \"window-w1-hut\"",
-    ),
-    ("max_cold_c: -10\n", "max_cold_c: -20\n"),
-];
+/// Limits of the outings, a program accepts only its own.
+const WINDOW_KEYS: [&str; 2] = ["experiment_id: ", "  max_cold_c: "];
 const STANDS: usize = 5;
 const HOSTS: [&str; 5] = [
     "a.example",
@@ -265,6 +259,30 @@ fn program_from(build: &str, node: &str) -> PathBuf {
     programs(build).join(format!("weather-forecast-{node}"))
 }
 
+/// A file of the settings that the old program came with.
+fn old_settings(name: &str) -> String {
+    let file = programs("old").join(format!("config/weather-forecast-{name}.yaml"));
+    fs::read_to_string(file).unwrap()
+}
+
+/// Whether the old program goes on with a database of the next version.
+fn old_goes_on() -> bool {
+    let told = fs::read_to_string(programs("old").join("later-version")).unwrap();
+    match told.trim() {
+        "goes-on" => true,
+        "refuses" => false,
+        other => panic!("{other}"),
+    }
+}
+
+/// The only line that begins with this key.
+fn line_of<'a>(settings: &'a str, key: &str) -> &'a str {
+    let mut found = settings.lines().filter(|line| line.starts_with(key));
+    let line = found.next().unwrap_or_else(|| panic!("no {key}"));
+    assert!(found.next().is_none(), "{key}");
+    line
+}
+
 /// By another process: a program that a thread of this one still writes cannot be started.
 fn copy_program(from: &Path, to: &Path) {
     let (from, to) = (from.display(), to.display());
@@ -297,32 +315,38 @@ impl Stand {
     /// Every version has its own configuration and gives it to the next one, see
     /// deploy/install.sh. The old program refuses the keys that it does not know.
     fn forget_new_keys(&self) {
-        let files = ["project", "valley", "edge", "alone"]
-            .map(|name| format!("config/weather-forecast-{name}.yaml"));
-        for file in files.map(|name| self.dir.join(name)) {
+        for (name, example) in [
+            ("project", "project"),
+            ("valley", "valley"),
+            ("edge", "edge"),
+            ("alone", "valley"),
+        ] {
+            let file = (self.dir).join(format!("config/weather-forecast-{name}.yaml"));
             if !file.exists() {
                 continue;
             }
+            let known = old_settings(example);
             let mut settings = fs::read_to_string(&file).unwrap();
-            for key in NEW_KEYS {
+            for key in NEW_KEYS.iter().filter(|key| !known.contains(**key)) {
                 settings = settings.replace(key, "");
             }
             fs::write(file, settings).unwrap();
         }
     }
 
-    /// The old program refuses the limits of this one, and this one those of the old.
+    /// The limits that the program of the valley came with, it may refuse any others.
     fn take_window_limits(&self, valley: &str) {
         let file = self.dir.join("config/weather-forecast-window-eval.yaml");
         let mut settings = fs::read_to_string(&file).unwrap();
-        for (old, new) in WINDOW_KEYS {
-            let (from, to) = if valley == "old" {
-                (new, old)
-            } else {
-                (old, new)
-            };
-            settings = settings.replace(from, to);
-            assert!(settings.contains(to), "{to}");
+        let own = if valley == "old" {
+            old_settings("window-eval")
+        } else {
+            let name = "config/weather-forecast-window-eval.yaml";
+            fs::read_to_string(format!("{REPOSITORY}/{name}")).unwrap()
+        };
+        for key in WINDOW_KEYS {
+            let from = line_of(&settings, key).to_owned();
+            settings = settings.replace(&from, line_of(&own, key));
         }
         fs::write(file, settings).unwrap();
     }
@@ -889,6 +913,22 @@ fn state_goes_to_the_next_program_and_back() {
         assert_eq!(third.count(name, OF_THE_NEXT), 40, "{name}");
     }
 
+    if old_goes_on() {
+        stand.install("old");
+        stand.up();
+        works_alone(&stand, "old", HOSTS[2]);
+        stand.advance(1);
+        let fourth = hour_of(&stand, 6, "2026-01-02T14:00:00Z");
+        fourth.follows(&third, "old after next");
+        assert_eq!(fourth.versions, third.versions);
+        stand.install("next");
+        stand.up();
+        works_alone(&stand, "next", HOSTS[3]);
+        stand.advance(1);
+        let fifth = hour_of(&stand, 7, "2026-01-02T15:00:00Z");
+        fifth.follows(&fourth, "next again");
+        return;
+    }
     // The old one knows only its own version. It must refuse and change nothing.
     stand.install("old");
     let output = stand.lab("up", &[]);
@@ -1287,7 +1327,10 @@ fn tab_of_departures_comes_and_goes_with_the_settings_of_the_hut() {
     let mut before = hour_of(&stand, 4, "2026-01-01T14:00:00Z");
     before.follows(&first, "without the tab");
     let mut answers = None;
-    // The settings have come from the old program, which did not know the key.
+    // The settings have come from a program that did not know the key.
+    let file = stand.dir.join("config/weather-forecast-edge.yaml");
+    let settings = fs::read_to_string(&file).unwrap();
+    fs::write(&file, settings.replace("  departures: true\n", "")).unwrap();
     let line = "  min_free_mib: 512\n";
     let on = format!("{line}  departures: true\n");
     for (from, to, has_tab) in [

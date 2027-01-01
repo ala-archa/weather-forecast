@@ -6,8 +6,9 @@
 # The change of the area: the programs before it, `earlier`, know another grid. They have
 # releases and numbers of their own, and everything else goes on.
 # Four pairs of programs share one state:
-#   old   of that commit, before the databases accepted a later version. Only its grid is
-#         changed to the present one, so that the databases are what differs
+#   old   of that commit, by default one before the databases accepted a later version.
+#         Only its grid is changed to the present one, so that the databases are what
+#         differs. Its own settings tell which keys and limits it knows
 #   earlier  of the last commit with the earlier area, unpatched and with its settings
 #   new   of this tree
 #   next  of this tree with one more step of the schema of every database
@@ -19,8 +20,10 @@ here=$PWD/target/checks/rollback
 target=${CARGO_TARGET_DIR:-$PWD/target}
 mkdir -p "$here/src-old" "$here/src-next" "$here/src-earlier"
 
-# Takes the directory of the sources and that of the build.
+# Takes the directory of the sources and that of the build. The programs of another commit may
+# be left there by another name, and `take` would find them.
 build() {
+    for node in valley edge; do rm -f "$2/debug/$node" "$2/debug/weather-forecast-$node"; done
     (cd "$1" && CARGO_TARGET_DIR=$2 cargo build --quiet --offline --locked -p valley -p edge)
 }
 # Programs and settings of the earlier commits had short names.
@@ -30,6 +33,14 @@ take() {
         from=$1/debug/weather-forecast-$node
         [ -e "$from" ] || from=$1/debug/$node
         cp "$from" "$here/$2/weather-forecast-$node"
+    done
+}
+# Settings of a commit, all by the present names.
+settings() {
+    mkdir -p "$here/$2/config"
+    for file in $(git ls-tree --name-only "$1" config/ | grep '\.yaml$'); do
+        name=${file##*/}
+        git show "$1:$file" > "$here/$2/config/weather-forecast-${name#weather-forecast-}"
     done
 }
 
@@ -46,15 +57,18 @@ else
     build "$here/src-old" "$here/t-old"
     take "$here/t-old" old
 fi
+settings "$commit" old
+# Since this file the programs go on with a database of the next version.
+if git cat-file -e "$commit:crates/ala/src/store/schema.rs" 2>/dev/null; then
+    echo goes-on
+else
+    echo refuses
+fi > "$here/old/later-version"
 
 GIT_INDEX_FILE=$here/earlier.index git --work-tree="$here/src-earlier" read-tree --reset -u "$earlier"
 build "$here/src-earlier" "$here/t-earlier"
 take "$here/t-earlier" earlier
-mkdir -p "$here/earlier/config"
-for file in "$here/src-earlier/config/"*.yaml; do
-    name=$(basename "$file")
-    cp "$file" "$here/earlier/config/weather-forecast-${name#weather-forecast-}"
-done
+settings "$earlier" earlier
 
 # Contents decide what is copied. Copied times would hide a change from cargo.
 rsync -rlpc --delete --exclude=/target --exclude=/var --exclude=/.git --exclude=/.claude \
