@@ -93,10 +93,12 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
         log("map", format_args!("there is no background: {error}"));
         Basemap::blank(&place)
     });
+    let map_settings = &config.node.map;
+    let departures = (map_settings.departures).then_some(map_settings.departure_marks);
     // The page is packed once, before anybody can ask for it.
     let router = router(
         map,
-        page::routes(&place, basemap)?,
+        page::routes(&place, basemap, departures)?,
         Bytes::from(place.json()?),
     );
     let address = config.node.map.listen;

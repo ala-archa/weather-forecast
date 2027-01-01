@@ -25,7 +25,6 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "the tag is $GITHUB_REF_NAME, Cargo.toml has $version"; exit 1; }
       - run: apt-get update && apt-get install -y --no-install-recommends libgdal-dev pkg-config cmake clang
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p edge --all-targets --features departures --locked -- -D warnings
 
   deb:
     runs-on: ubuntu-24.04

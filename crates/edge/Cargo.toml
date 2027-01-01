@@ -28,10 +28,6 @@ webpki.workspace = true
 zstd.workspace = true
 zune-jpeg.workspace = true
 
-[features]
-# Tab of the page that compares dates of departure. Without it the program holds none of its files.
-departures = []
-
 [dev-dependencies]
 lab.workspace = true
 

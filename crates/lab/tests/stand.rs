@@ -3097,9 +3097,9 @@ fn hours_and_delivery_do_not_wait_for_a_stuck_calculation() {
     assert_eq!(stand.issued(2)["anchor"], "2026-01-01T03:00:00Z");
 }
 
-/// J19 for the client. Started by `make check-page`, which builds the tab of departures.
+/// J19 for the client. Started by `make check-page`.
 #[test]
-#[ignore = "needs Node, Chrome and the tab of departures"]
+#[ignore = "needs Node and Chrome"]
 fn phone_keeps_up_with_the_node_and_the_link() {
     let chrome = std::env::var("CHROME").expect("CHROME is the path of the browser");
     let stand = with_breaking_link("browser");

@@ -3,9 +3,12 @@
 import assert from 'node:assert/strict';
 
 import './place.js';
-import { SIDE, STATION } from '../data.js';
-import { rowsOf, span, summarize } from '../summary.js';
+import { PLACE, SIDE, STATION } from '../data.js';
+import { dayName, planOf, rowsOf, summarize, tableOf } from '../summary.js';
 import { inChrome } from './chrome.js';
+
+/** Those of config/weather-forecast-edge.yaml. */
+const MARKS = { gust: 15, cold: -20, water: 1 };
 
 await inChrome(async ({
   ask, becomes, blocked, fits, get, look, origin, picture, press, run, screen, seen, send, shown, step, tap, text,
@@ -18,6 +21,8 @@ await inChrome(async ({
   })()`);
   const cards = () => run(`[...document.querySelectorAll('.card')].map((card) => card.textContent)`);
   const rows = (place) => run(`[...document.querySelectorAll('.card')][${place}].querySelector('dl').innerText`);
+  const marked = (place) => run(`[...document.querySelectorAll('.card')][${place}].querySelectorAll('.over').length`);
+  const unfold = (place) => run(`document.getElementById('card-${place}-more').click()`);
   const says = (sign) => until(sign, async () => sign.test(await text('plan-state')));
   const visible = (id) => run(`document.getElementById('${id}').offsetHeight > 0`);
   const back = () => until('forecast', async () => (await text('blocked')) === '');
@@ -39,7 +44,8 @@ await inChrome(async ({
   await look();
   await becomes({ seq: 1, hour: 3 });
   await tap('by-departure');
-  assert.match((await cards())[0], /Прогноз начинает устаревать, ему 3 ч/);
+  await says(/^Прогноз начинает устаревать, ему 3 ч\.$/);
+  assert.match((await cards())[0], /^Завтра, 2 янв/);
   await tap('by-hour');
   for (let i = 0; i < 3; i += 1) await ask('advance 3');
   await look();
@@ -51,79 +57,85 @@ await inChrome(async ({
   await until('layers read ahead', () => seen.requests.some((url) => url.endsWith('/layers/12/cloud')));
   let before = seen.requests.length;
   await tap('by-departure');
-  await says(/Выпуск 1, возраст 12 ч.*с 1 янв.*, 18:00 до 4 янв.*, 18:00/);
+  await says(/^Прогноз устарел, ему 12 ч\.$/);
   assert.equal(await visible('hours'), false);
   await press('ArrowLeft');
   assert.equal(await visible('hours'), true);
   assert.equal(await visible('cards'), false);
   await press('ArrowRight');
   assert.equal(await visible('cards'), true);
-  assert.equal(await run(`document.getElementById('plan-date').value`), '2026-01-02');
-
   // The cards are the summary of what the node answers.
-  const expected = async (cell) => {
+  const expected = async (cell, [hour, back]) => {
     const [status, manifest] = [await (await get('/status')).json(), await (await get('/releases/1')).json()];
     const path = `/releases/1/point?col=${cell % SIDE}&row=${Math.floor(cell / SIDE)}&first=${status.first_offset}&count=${status.usable_hours}`;
     const point = await (await get(path)).json();
-    const plan = { date: '2026-01-02', hour: 6, length: 12, split: 6, reserve: 6, days: 3 };
-    return { point, ...summarize({ status, manifest, point, cell, elapsed: 0 }, plan) };
+    const plan = planOf(hour, back, Date.parse(status.now));
+    return { point, plan, ...summarize({ status, manifest, point, cell, elapsed: 0 }, plan) };
   };
-  const matches = async (cell) => {
-    const { point, cards: wanted } = await expected(cell);
+  const matches = async (cell, hours = [6, 18]) => {
+    const { point, plan, cards: wanted } = await expected(cell, hours);
     assert.equal(wanted.length, 3);
-    await until('cards of the cell', async () => (await text('departure-place')) === `Точка, рельеф ${point.z_m} м`
+    const place = cell === STATION ? PLACE.station.name : 'Точка на карте';
+    await until('cards of the cell', async () => (await text('plan-place')).startsWith(`${place}, ${point.z_m} м.`)
       && (await cards()).length === 3);
-    const drawn = await cards();
-    wanted.forEach(({ main, stages, reserve }, i) => {
-      for (const period of [main, ...stages, reserve].filter((one) => one !== null)) {
-        assert.deepEqual(period.damaged, []);
-        assert.ok(drawn[i].includes(span(period)));
-        for (const [name, value] of rowsOf(period)) assert.ok(drawn[i].includes(name + value), name);
-      }
-      assert.match(drawn[i], /Грозы в этой сводке не оцениваются/);
-      assert.match(drawn[i], /ПРОГНОЗ УСТАРЕЛ, ему 12 ч/);
-    });
+    const drawn = await run(`[...document.querySelectorAll('.card')].map((card) => ({
+      name: card.querySelector('h3').textContent,
+      rows: [...card.querySelectorAll('dl div')].map((row) => [...[...row.children].map((part) => part.textContent), row.className === 'over']),
+      table: [...card.querySelectorAll('tr')].map((row) => [...row.children].map((cell) => cell.textContent)),
+    }))`);
+    assert.deepEqual(drawn, wanted.map((card) => ({
+      name: dayName(card.date, plan.today),
+      rows: card.main ? rowsOf(card.main, point.series, MARKS) : [],
+      table: card.main ? tableOf(card, plan) : [],
+    })));
+    assert.match(await text('plan-state'), /^Прогноз устарел, ему 12 ч\.$/);
+    assert.match(await text('plan-note'), /▲ — температура от −20\u00a0°C и ниже, порывы от 15\u00a0м\/с или осадки от 1\u00a0мм\. Грозы не учитываются/);
   };
   await matches(STATION);
-  assert.match(await rows(0), /−3,4\u00a0°C[^]*8,6\u00a0м\/с/);
-  assert.match(await rows(1), /8,03\u00a0мм[^]*1,18\u00a0мм/);
-  assert.match((await cards())[2], /4 янв.*Прогноз не покрывает запас времени/);
+  assert.match(await rows(0), /от −3,4|от −3 до/);
+  assert.match(await rows(1), /9,2\u00a0мм воды/);
+  // Much water is the only thing out of the usual here.
+  assert.deepEqual([await marked(0), await marked(1)], [0, 1]);
+  assert.match((await cards())[2], /^Воскресенье, 4 янв.*На время задержки прогноза ещё нет/);
   assert.match(await text('banner'), /ДЕМО/);
-  assert.match(await text('departures'), /Одна точка на всё время выхода.*шаг сетки 30 м/);
   await fits();
   assert.equal(await run(`document.querySelector('.card details').open`), false);
-  await run(`document.querySelectorAll('.card summary').forEach((part) => part.click())`);
+  for (const place of [0, 1, 2]) await unfold(place);
   await fits();
-  const small = await run(`[...document.querySelectorAll('#tabs button, #departures select, #departures input, .card button, .card summary')]
+  const narrow = () => run(`[...document.querySelectorAll('.card th, .card td')].filter((cell) => cell.scrollWidth > cell.clientWidth).map((cell) => cell.textContent)`);
+  assert.deepEqual(await narrow(), []);
+  const small = await run(`[...document.querySelectorAll('#tabs button, #departures select, .card button, .card summary')]
     .filter((control) => control.offsetWidth < 44 || control.offsetHeight < 44).length`);
   assert.equal(small, 0);
   await picture('phone');
 
   // The form only cuts the same hours anew.
   await set('hour', 7);
-  assert.match((await cards())[2], /4 янв\S* 2026, старт 07:00.*Прогноз не покрывает все 12 ч/);
-  assert.equal((await cards()).length, 3);
-  await set('length', 5);
-  assert.equal(await run(`document.getElementById('plan-split').value`), '0');
-  assert.doesNotMatch((await cards())[0], /Две части/);
-  await set('length', 1);
-  assert.equal(await run(`document.getElementById('plan-split').length`), 1);
-  await set('date', '2026-01-01');
+  await set('return', 19);
+  await matches(STATION, [7, 19]);
+  assert.match((await cards())[2], /^Воскресенье, 4 янв\S*На это время прогноза ещё нет\.$/);
+  await set('hour', 20);
+  await set('return', 8);
+  assert.match((await cards())[0], /^Сегодня, 1 янв.*20–02 ч02–08 ч08–14 ч/);
+  assert.match(await run(`document.getElementById('plan-return').selectedOptions[0].textContent`), /^08:00, \+1 день$/);
+  await matches(STATION, [20, 8]);
+  await fits();
+  assert.deepEqual(await narrow(), []);
+  await set('return', 20);
+  await matches(STATION, [20, 20]);
+  await set('return', 21);
+  await matches(STATION, [20, 21]);
+  // A start at this very hour is that of tomorrow.
   await set('hour', 18);
-  await set('days', 1);
-  assert.match((await cards())[0], /Текущий час уже начался/);
-  await set('date', '9999-12-31');
-  assert.equal((await cards()).length, 1);
-  await set('days', 3);
-  await says(/Проверьте дату/);
-  assert.deepEqual(await cards(), []);
-  assert.equal(await run(`document.getElementById('plan-date').value`), '9999-12-31');
-  for (const [name, value] of [['date', '2026-01-02'], ['hour', 6], ['length', 12], ['split', 6]]) await set(name, value);
+  assert.match((await cards())[0], /^Завтра/);
+  await set('hour', 6);
+  assert.equal(await run(`document.getElementById('plan-return').value`), '21');
+  await set('return', 18);
   await matches(STATION);
   assert.deepEqual(seen.requests.slice(before).filter((url) => url.includes('/releases/')), []);
 
   // From a card to its hour. The chosen hour does not change the cards.
-  await click(1, 'По часам с');
+  await click(1, 'Смотреть по часам');
   await becomes({ hour: 48 });
   assert.equal(await visible('hours'), true);
   assert.match(await text('time'), /^3 янв.*, 06:00$/);
@@ -169,18 +181,23 @@ await inChrome(async ({
   };
   await alter(`({ series }) => Object.assign(series[14], { t2: null, gust: 0, precip: 1e307 })`);
   await reread();
-  assert.match(await rows(0), /неполные данные, 11 из 12\u00a0ч\n/);
-  assert.match(await rows(0), /неполные данные, 11 из 12\u00a0ч, есть ошибочные значения/);
-  assert.match(await rows(0), /неполные данные, есть ошибочные значения[^]*0,00\u00a0мм/);
+  assert.match(await rows(0), /Температура\s+данных не хватает\s+Ветер\s+часть данных с ошибкой\s+Осадки\s+часть данных с ошибкой/);
+  assert.equal(await marked(0), 0);
   await fits();
   await picture('damaged');
-  await click(0, 'Первый пропуск');
+  await click(0, 'Где не хватает данных');
   await becomes({ hour: 26 });
   assert.match(await text('hours'), /Ошибочные значения: порывы, осадки/);
   await tap('next');
   await becomes({ hour: 27 });
   assert.doesNotMatch(await text('hours'), /Ошибочные значения/);
   await tap('by-departure');
+
+  await alter(`({ series }) => Object.assign(series[14], { t2: -19.6, gust: 14.6 })`);
+  await reread();
+  assert.match(await rows(0), /от −20 до/);
+  assert.equal(await marked(0), 2);
+  assert.match(await run(`getComputedStyle(document.querySelector('.over dd'), '::before').content`), /▲/);
 
   await alter('(point) => { point.z_m = null; }');
   await reread();
@@ -268,16 +285,18 @@ await inChrome(async ({
   await back();
   await matches(STATION);
 
+  // The map stays in view beside the cards and never lies over them.
   await screen(1280, 800, false);
-  // The map stays in view beside the hours, but it must not lie over the cards.
-  const overlap = () => run(`(() => {
-    document.getElementById('cards').scrollIntoView();
-    const [map, cards] = ['area', 'cards'].map((id) => document.getElementById(id).getBoundingClientRect());
-    scrollTo(0, 0);
-    return map.bottom - cards.top;
-  })()`);
-  assert.ok(await overlap() <= 0);
   await fits();
+  const apart = (id) => run(`(() => {
+    document.getElementById('${id}').scrollIntoView();
+    const [map, cards] = ['area', 'cards'].map((one) => document.getElementById(one).getBoundingClientRect());
+    return [cards.left - map.right, map.top];
+  })()`);
+  for (const id of ['cards', 'card-2-hours', 'plan-note']) assert.ok((await apart(id))[0] >= 0, id);
+  const [, top] = await apart('cards');
+  assert.ok(top >= 0 && top < 200, `the map is at ${top}`);
+  await run('scrollTo(0, 0)');
   await picture('desktop');
   await screen(360, 740, true);
 
@@ -286,8 +305,8 @@ await inChrome(async ({
   await run(`document.getElementById('card-1-hours').focus()`);
   await ask('advance 1');
   await look();
-  await says(/Выпуск 1, возраст 13 ч.*с 1 янв.*, 19:00/);
-  assert.equal(await run(`document.getElementById('plan-date').value`), '2026-01-02');
+  await says(/устарел, ему 13 ч/);
+  assert.match((await cards())[0], /^Завтра, 2 янв/);
   assert.equal(await run(`document.querySelector('.card details').open`), true);
   assert.equal(await focus(), 'card-1-hours');
   await intercept('() => new Promise(() => {})');
@@ -297,20 +316,21 @@ await inChrome(async ({
   await restore();
   await ask('import 2');
   await look();
-  await says(/Выпуск 2, возраст 13 ч/);
+  await becomes({ seq: 2 });
+  await says(/устарел, ему 13 ч/);
   assert.equal((await cards()).length, 3);
   assert.equal(await focus(), 'card-1-hours');
   // It is not taken back from the user.
-  await tap('plan-state');
+  await tap('plan-note');
   await run('document.activeElement.blur()');
-  await set('days', 2);
+  await set('return', 17);
   assert.equal(await focus(), '');
   await run(`document.getElementById('card-1-hours').focus()`);
-  await set('days', 3);
+  await set('return', 18);
   assert.equal(await focus(), 'card-1-hours');
   await run(`document.getElementById('plan-hour').focus()`);
-  await set('days', 2);
-  await set('days', 3);
+  await set('return', 17);
+  await set('return', 18);
   assert.equal(await focus(), 'plan-hour');
 
   await ask('clock back');

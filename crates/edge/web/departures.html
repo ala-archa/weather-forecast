@@ -1,22 +1,20 @@
 <link rel="stylesheet" href="/assets/departures.css">
 <link rel="modulepreload" href="/assets/summary.js">
 <script type="module" src="/assets/departures.js"></script>
+<script type="application/json" id="marks-data">{marks}</script>
 <div id="tabs" role="tablist" aria-label="Вид прогноза в точке">
   <button id="by-hour" role="tab" aria-selected="true" aria-controls="hours">По часам</button>
-  <button id="by-departure" role="tab" aria-selected="false" aria-controls="departures cards" tabindex="-1">По времени выхода</button>
+  <button id="by-departure" role="tab" aria-selected="false" aria-controls="departures" tabindex="-1">На время выхода</button>
 </div>
 <section id="departures" role="tabpanel" aria-labelledby="by-departure" hidden>
-  <h2 id="departure-place"></h2>
-  <p class="small">Одна точка на всё время выхода. Оценка по рельефу, шаг сетки {cell_m} м.</p>
+  <h2>Какая погода будет, пока вы на маршруте</h2>
   <div id="plan">
-    <label>Дата выхода <input id="plan-date" type="date" min="0001-01-01" max="9999-12-31"></label>
-    <label>Старт, местное время <select id="plan-hour"></select></label>
-    <label>Длительность <select id="plan-length"></select></label>
-    <label>Граница двух частей <select id="plan-split"></select></label>
-    <label>Запас на задержку <select id="plan-reserve"></select></label>
-    <label>Сравнить дат подряд <select id="plan-days"></select></label>
+    <label>Выйдем в <select id="plan-hour"></select></label>
+    <label>Вернёмся в <select id="plan-return"></select></label>
   </div>
+  <p id="plan-place" class="small"></p>
   <p id="plan-state" role="status"></p>
   <button id="plan-retry" hidden>Прочитать заново</button>
+  <div id="cards"></div>
+  <p id="plan-note" class="small" hidden></p>
 </section>
-<section id="cards" aria-label="Сравнение дат" hidden></section>

@@ -11,7 +11,9 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::IntoResponse;
 use axum::routing::get;
 
+use ala::config::DepartureMarks;
 use ala::domain::Sha256Digest;
+use serde_json::json;
 
 use crate::basemap::Basemap;
 use crate::http::{ASK, Form, JPEG, JSON, PAGE_LEVEL, Refusal, Tag, Tagged, gzip};
@@ -31,7 +33,6 @@ const KEEP: &str = "public, max-age=31536000, immutable";
 
 const INDEX: &str = include_str!("../web/index.html");
 /// The tab goes before the section that it shares the place with.
-#[cfg(feature = "departures")]
 const DEPARTURES: [&str; 2] = [
     r#"<section id="hours" aria-label="По часам">"#,
     include_str!("../web/departures.html"),
@@ -73,15 +74,15 @@ const FILES: &[(&str, &str, &[u8])] = &[
         FONT,
         include_bytes!("../web/vendor/JetBrainsMono-Bold.woff2"),
     ),
-    #[cfg(feature = "departures")]
+];
+/// Served only together with the tab.
+const DEPARTURE_FILES: &[(&str, &str, &[u8])] = &[
     (
         "departures.js",
         SCRIPT,
         include_bytes!("../web/departures.js"),
     ),
-    #[cfg(feature = "departures")]
     ("summary.js", SCRIPT, include_bytes!("../web/summary.js")),
-    #[cfg(feature = "departures")]
     (
         "departures.css",
         CSS,
@@ -89,13 +90,16 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ),
 ];
 
+/// The tab of departures is there when its marks are.
 pub fn routes<S: Clone + Send + Sync + 'static>(
     place: &Place<'_>,
     basemap: Basemap,
+    departures: Option<DepartureMarks>,
 ) -> Result<Router<S>, Box<dyn Error>> {
-    let mut html = html(place)?;
-    let own =
-        (FILES.iter()).map(|&(name, kind, content)| (name, kind, Bytes::from_static(content)));
+    let mut html = html(place, departures)?;
+    let tab = departures.map_or(&[][..], |_| DEPARTURE_FILES);
+    let own = (FILES.iter().chain(tab))
+        .map(|&(name, kind, content)| (name, kind, Bytes::from_static(content)));
     let mut files: Vec<Source> = own.collect();
     files.push(("base.json", JSON, basemap.base));
     match basemap.relief {
@@ -113,10 +117,14 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
 
 /// The page with the names of the place. What its programs need is inside as well: they do not
 /// have to wait for one more answer, and there is none that could fail.
-fn html(place: &Place<'_>) -> Result<String, serde_json::Error> {
+fn html(
+    place: &Place<'_>,
+    departures: Option<DepartureMarks>,
+) -> Result<String, serde_json::Error> {
     // Nothing in the data may end the element that holds it.
     let data = place.json()?.replace('<', "\\u003c");
-    Ok(document()
+    let document = departures.map_or_else(|| INDEX.to_owned(), with_tab);
+    Ok(document
         .replace("{area}", &escaped(place.area.name))
         .replace("{timezone}", &escaped(place.timezone))
         .replace("{cell_m}", &place.grid.cell_m.to_string())
@@ -128,14 +136,15 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
-#[cfg(not(feature = "departures"))]
-fn document() -> String {
-    INDEX.to_owned()
-}
-
-#[cfg(feature = "departures")]
-fn document() -> String {
+fn with_tab(marks: DepartureMarks) -> String {
+    let DepartureMarks {
+        min_gust_ms,
+        max_cold_c,
+        min_water_mm,
+    } = marks;
+    let marks = json!({ "gust": min_gust_ms, "cold": max_cold_c, "water": min_water_mm });
     let [place, tab] = DEPARTURES;
+    let tab = tab.replace("{marks}", &marks.to_string());
     INDEX.replacen(place, &format!("{tab}{place}"), 1)
 }
 

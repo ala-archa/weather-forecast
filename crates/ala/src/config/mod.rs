@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-pub use self::edge::{EdgeLocal, EdgeMap, EdgeSettings, EdgeSync, LocalUrl};
+pub use self::edge::{DepartureMarks, EdgeLocal, EdgeMap, EdgeSettings, EdgeSync, LocalUrl};
 pub use self::lab::{
     EDGE_ADDRESS, EDGE_HOST, Egress, LabLimits, LabLink, LabSettings, STATION_INSTANCE, SYNC_PORT,
     VALLEY_ADDRESS,

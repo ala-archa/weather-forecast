@@ -1,9 +1,9 @@
 // Summary of departures from the hours of one point. Nothing here touches the page, the network or a clock.
 
-import { HOUR_MS, MISSING, SIDE, flagNames, inZone, local, number, trust } from './data.js';
+import { HOUR_MS, MISSING, SIDE, inZone, local, number, phaseName, trust } from './data.js';
 
 const DAY_MS = 24 * HOUR_MS;
-const [SPLIT_BY_MODEL, PROXY, SYNTHETIC, ALL_FLAGS] = [8, 16, 64, 2047];
+const [SYNTHETIC, ALL_FLAGS] = [64, 2047];
 const BLOCKS = [24, 6, 3, 1];
 const STORED_MAX = 32767;
 const FIELDS = ['t2', 'wind_speed', 'gust', 'precip'];
@@ -21,8 +21,6 @@ function civil(ms) {
 
 /** Arithmetic of the calendar alone, without any time zone. */
 const addDays = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
-
-export const tomorrow = (ms) => addDays(civil(ms).date, 1);
 
 /** All dates of the plan have to exist, from 0001 to 9999. */
 export function isValid({ date, hour, length, split, reserve, days }) {
@@ -62,8 +60,6 @@ function water(hours) {
     blocks.push({
       ...ends(block),
       mm: known ? block.reduce((sum, { precip }) => sum + Math.round(100 * precip), 0) / 100 : null,
-      damaged: block.some(({ damaged }) => damaged.includes('precip')),
-      byModel: block.some(({ flags }) => flags & SPLIT_BY_MODEL),
     });
     from += length;
   }
@@ -81,15 +77,15 @@ function period(series, from, length) {
   const hours = series.slice(from, from + length);
   const extreme = (field, best) => {
     const known = hours.map((hour) => hour[field]).filter((value) => value !== null);
-    return { count: known.length, value: known.length === length ? best(...known) : null };
+    return known.length === length ? best(...known) : null;
   };
   const gap = hours.find((hour) => FIELDS.some((field) => hour[field] === null));
   return {
     ...ends(hours),
-    flags: hours.reduce((all, { flags }) => all | flags, 0),
     damaged: FIELDS.filter((field) => hours.some(({ damaged }) => damaged.includes(field))),
     gap: gap ? Date.parse(gap.start) : null,
-    t2: extreme('t2', Math.min),
+    coldest: extreme('t2', Math.min),
+    warmest: extreme('t2', Math.max),
     wind: extreme('wind_speed', Math.max),
     gust: extreme('gust', Math.max),
     water: water(hours),
@@ -131,7 +127,6 @@ export function summarize(reading, plan) {
     return {
       date,
       main,
-      current: main !== null && from === 0,
       stages: main && plan.split
         ? [period(series, from, plan.split), period(series, from + plan.split, plan.length - plan.split)] : [],
       reserve: main && plan.reserve ? period(series, after, plan.reserve) : null,
@@ -140,33 +135,107 @@ export function summarize(reading, plan) {
   return { state: status.state, age, cards };
 }
 
-/** Both dates are told when the period goes over midnight. */
-export function span({ start, end }) {
-  const [from, to] = [local(start), local(end)];
-  return from.day === to.day
-    ? `${from.day}, ${from.time}–${to.time}` : `${from.day}, ${from.time} – ${to.day}, ${to.time}`;
+/** What is looked at after the return, in hours. */
+const DELAY = 6;
+/** Longer outings are shown in two parts. */
+const WHOLE_H = 3;
+
+/** Hours of the outing are those of the clock. The first day is today while its start is ahead. */
+export function planOf(hour, back, ms) {
+  const length = (back - hour + 23) % 24 + 1;
+  const { date: today, hour: now } = civil(ms);
+  const date = now < hour ? today : addDays(today, 1);
+  return { date, today, hour, length, split: length > WHOLE_H ? Math.ceil(length / 2) : null, reserve: DELAY, days: 3 };
 }
 
-const DAMAGED = 'есть ошибочные значения';
+export const clock = (hour) => `${String(hour % 24).padStart(2, '0')}:00`;
 
-/** Rows of a card for one period. */
-export function rowsOf({ hours, flags, damaged, t2, wind, gust, water: blocks }) {
-  const best = ({ count, value }, unit, field) => {
-    if (value !== null) return number(value, unit, 1);
-    return `неполные данные, ${count} из ${hours}\u00a0ч${damaged.includes(field) ? `, ${DAMAGED}` : ''}`;
+/** Names of the mean wind by its upper limit in m/s, after the scale of Beaufort. */
+const WINDS = [[1.6, 'почти нет'], [5.5, 'слабый'], [10.8, 'умеренный'], [17.2, 'сильный'], [Infinity, 'штормовой']];
+const TRACE_MM = 0.1;
+
+const whole = (value, unit) => number(Math.round(value), unit);
+const gapText = ({ damaged }, field) => (damaged.includes(field) ? 'часть данных с ошибкой' : 'данных не хватает');
+
+/** Water of all blocks in mm, null when a part of it is not known. */
+const waterOf = ({ water: blocks }) => (blocks.some(({ mm }) => mm === null)
+  ? null : blocks.reduce((sum, { mm }) => sum + Math.round(100 * mm), 0) / 100);
+
+/** Snow, rain or both, by the hours that have water. */
+function kindOf(series, { start, end }) {
+  const wet = series.filter((hour) => hour.precip > 0 && Date.parse(hour.start) >= start && Date.parse(hour.start) < end);
+  const kinds = new Set(wet.map(phaseName).filter((name) => ['снег', 'дождь', 'смесь'].includes(name)));
+  if (kinds.size === 0) return 'осадки';
+  return kinds.size > 1 || kinds.has('смесь') ? 'снег и дождь' : [...kinds][0];
+}
+
+/** From the coldest to the warmest hour. A single limit would read like a promise. */
+function warmthText({ coldest, warmest }) {
+  const [from, to] = [coldest, warmest].map((value) => whole(value, '').trim());
+  return from === to ? `около ${whole(coldest, '°C')}` : `от ${from} до ${whole(warmest, '°C')}`;
+}
+
+/** The mark goes by the number itself and by what is shown: −19.6 is written as −20 and has to look like it. */
+const isOver = (value, shown, limit) => value !== null && (value >= limit || shown >= limit);
+
+/** The worst of an outing in three rows: name, text and whether it is marked. */
+export function rowsOf(period, series, marks) {
+  const { coldest, wind, gust } = period;
+  const water = waterOf(period);
+  const windName = wind === null ? '' : `${WINDS.find(([limit]) => wind < limit)[1]}, `;
+  const waterText = () => {
+    if (water === 0) return 'не ожидаются';
+    return water < TRACE_MM ? 'почти нет' : `${kindOf(series, period)}, ${number(water, 'мм', 1)} воды`;
   };
   return [
-    ['Температура, минимум', best(t2, '°C', 't2')],
-    ['Ветер, максимум', best(wind, 'м/с', 'wind_speed')],
-    [flags & PROXY ? 'Порывы, максимум, приближённая оценка' : 'Порывы, максимум', best(gust, 'м/с', 'gust')],
-    ...blocks.map((block) => {
-      const sum = block.mm === null
-        ? `неполные данные${block.damaged ? `, ${DAMAGED}` : ''}` : number(block.mm, 'мм', 2);
-      return [`Вода ${span(block)}`, `${sum}${block.byModel ? ', распределено по часам моделью' : ''}`];
-    }),
-    ['Замечания', flagNames(flags).join(', ') || 'нет'],
+    ['Температура', coldest === null ? gapText(period, 't2') : warmthText(period), isOver(coldest && -coldest, -Math.round(coldest), -marks.cold)],
+    ['Ветер', gust === null ? gapText(period, 'gust') : `${windName}порывы до ${whole(gust, 'м/с')}`, isOver(gust, Math.round(gust), marks.gust)],
+    ['Осадки', water === null ? gapText(period, 'precip') : waterText(), isOver(water, Math.round(10 * water) / 10, marks.water)],
   ];
 }
+
+const hoursText = ({ start, end }) => `${local(start).time.slice(0, 2)}–${local(end).time.slice(0, 2)} ч`;
+
+/** Rows of cells, the first ones are the names of the columns and of the rows. */
+export function tableOf({ main, stages, reserve }, plan) {
+  const back = plan.hour + plan.length;
+  const late = `${clock(back).slice(0, 2)}–${clock(back + plan.reserve).slice(0, 2)} ч, если задержитесь`;
+  const parts = stages.length > 0 ? stages : [main];
+  const row = (name, text) => [name, ...[...parts, reserve].map((period) => (period ? text(period) : '—'))];
+  const known = (value, text) => (value === null ? '—' : text(value));
+  const speed = (value) => known(value, () => whole(value, 'м/с'));
+  return [
+    ['', ...parts.map(hoursText), late],
+    row('Темп. °C', ({ coldest, warmest }) => known(coldest, () => {
+      const [from, to] = [coldest, warmest].map((value) => whole(value, '').trim());
+      return from === to ? from : `${from}…${to}`;
+    })),
+    row('Ветер', ({ wind }) => speed(wind)),
+    row('Порывы', ({ gust }) => speed(gust)),
+    row('Осадки', (period) => known(waterOf(period), (mm) => {
+      if (mm === 0) return 'нет';
+      return mm < TRACE_MM ? '<0,1\u00a0мм' : number(mm, 'мм', 1);
+    })),
+  ];
+}
+
+const weekday = new Intl.DateTimeFormat('ru', { weekday: 'long', timeZone: 'UTC' });
+
+/** A date as people call it. */
+export function dayName(date, today) {
+  const noon = Date.parse(`${date}T12:00:00Z`);
+  const day = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(noon);
+  const name = { [today]: 'сегодня', [addDays(today, 1)]: 'завтра' }[date] ?? weekday.format(noon);
+  return `${name[0].toUpperCase()}${name.slice(1)}, ${day}`;
+}
+
+/** What the mark means. */
+export const noteOf = ({ cold, gust, water }) => {
+  const exact = (value) => String(value).replace('-', '−').replace('.', ',');
+  return `Ветер и порывы — самые сильные за время выхода. ▲ — температура от ${exact(cold)}\u00a0°C и ниже, `
+    + `порывы от ${exact(gust)}\u00a0м/с или осадки от ${exact(water)}\u00a0мм. Грозы не учитываются. `
+    + 'Насколько прогноз точен, написано на вкладке «По часам».';
+};
 
 const NAMES = { t2: 'температура', wind_speed: 'ветер', gust: 'порывы', precip: 'осадки' };
 

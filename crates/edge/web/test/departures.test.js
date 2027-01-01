@@ -4,10 +4,11 @@ import { test } from 'node:test';
 
 import './place.js';
 import { SIDE, TRUST_MS } from '../data.js';
-import { checked, damageText, isValid, rowsOf, span, summarize, tomorrow } from '../summary.js';
+import { checked, damageText, dayName, isValid, noteOf, planOf, rowsOf, summarize, tableOf } from '../summary.js';
 
 const doc = '../../../../doc/ala-archa-spec-v1.3.1-weather-windows/client/fixture.json';
 const fixture = readFileSync(new URL(doc, import.meta.url), 'utf8');
+const MARKS = { gust: 15, cold: -20, water: 1 };
 const PLAN = { date: '2026-01-02', hour: 6, length: 12, split: 6, reserve: 6, days: 3 };
 const ONE_HOUR = { date: '2026-01-01', hour: 18, length: 1, split: null, reserve: 0, days: 1 };
 const LAST_HOUR = { date: '2026-01-04', hour: 17, length: 1, split: null, reserve: 0, days: 1 };
@@ -28,6 +29,7 @@ function aged(hours, now) {
 }
 
 const cardsOf = (plan = {}, change = undefined) => summarize(sample(change), { ...PLAN, ...plan }).cards;
+const textsOf = (card) => rowsOf(card.main, sample().point.series, MARKS).map(([, text]) => text);
 const utc = (ms) => new Date(ms).toISOString().slice(0, 16);
 const firstHour = (values) => cardsOf(ONE_HOUR, ({ point }) => Object.assign(point.series[0], values))[0].main;
 
@@ -46,10 +48,9 @@ test('dates, parts and delay come from one series', () => {
 
 test('visible hours have both ends', () => {
   const [now] = cardsOf(ONE_HOUR);
-  assert.equal(now.current, true);
+  assert.notEqual(now.main, null);
   assert.deepEqual(now.stages, []);
   assert.equal(cardsOf({ ...ONE_HOUR, hour: 17 })[0].main, null);
-  assert.equal(cardsOf()[0].current, false);
   assert.notEqual(cardsOf(LAST_HOUR)[0].main, null);
   assert.equal(cardsOf({ ...LAST_HOUR, hour: 18 })[0].main, null);
   const next = summarize(aged(13, '2026-01-01T13:00:00Z'), PLAN);
@@ -57,13 +58,12 @@ test('visible hours have both ends', () => {
   assert.notEqual(next.cards[2].main, null);
 });
 
-test('a period over midnight tells both dates', () => {
+test('a period goes over midnight', () => {
   const [card] = cardsOf({ date: '2026-01-01', hour: 23, length: 11, split: 1, reserve: 3 });
   assert.equal(utc(card.stages[0].end), '2026-01-01T18:00');
-  assert.match(span(card.main), /^1 янв.*, 23:00 – 2 янв.*, 10:00$/);
-  assert.match(span(card.stages[0]), /^1 янв.*, 23:00 – 2 янв.*, 00:00$/);
-  assert.match(span(card.stages[1]), /^2 янв.*, 00:00–10:00$/);
+  assert.equal(utc(card.main.end), '2026-01-02T04:00');
   assert.equal(card.reserve.hours, 3);
+  assert.deepEqual(tableOf(card, { ...PLAN, hour: 23, length: 11, reserve: 3 })[0], ['', '23–00 ч', '00–10 ч', '10–13 ч, если задержитесь']);
 });
 
 test('a wrong plan has no cards at all', () => {
@@ -81,10 +81,33 @@ test('a wrong plan has no cards at all', () => {
   assert.deepEqual(cardsOf({ date: '2028-02-28' }).map(({ date }) => date), ['2028-02-28', '2028-02-29', '2028-03-01']);
 });
 
-test('tomorrow is that of Bishkek', () => {
-  assert.equal(tomorrow(Date.parse('2026-01-01T17:59:59Z')), '2026-01-02');
-  assert.equal(tomorrow(Date.parse('2026-01-01T18:00:00Z')), '2026-01-03');
-  assert.equal(tomorrow(Date.parse('2026-12-31T00:00:00Z')), '2027-01-01');
+test('the plan begins with the nearest start by the clock of the area', () => {
+  const at = (hour, back, now) => {
+    const { date, today, length, split, reserve, days } = planOf(hour, back, Date.parse(now));
+    assert.deepEqual([reserve, days], [6, 3]);
+    return [today, date, length, split];
+  };
+  // 05:59 and 06:00 in the area.
+  assert.deepEqual(at(6, 18, '2026-01-01T23:59:59Z'), ['2026-01-02', '2026-01-02', 12, 6]);
+  assert.deepEqual(at(6, 18, '2026-01-02T00:00:00Z'), ['2026-01-02', '2026-01-03', 12, 6]);
+  assert.deepEqual(at(6, 18, '2026-01-01T17:59:59Z'), ['2026-01-01', '2026-01-02', 12, 6]);
+  assert.deepEqual(at(0, 23, '2026-12-31T12:00:00Z'), ['2026-12-31', '2027-01-01', 23, 12]);
+  // The return at the same hour or before it is on the next day.
+  assert.deepEqual(at(20, 8, '2026-01-01T12:00:00Z'), ['2026-01-01', '2026-01-01', 12, 6]);
+  assert.deepEqual(at(6, 6, '2026-01-01T12:00:00Z').slice(2), [24, 12]);
+  assert.deepEqual(at(6, 7, '2026-01-01T12:00:00Z').slice(2), [1, null]);
+  assert.deepEqual(at(6, 9, '2026-01-01T12:00:00Z').slice(2), [3, null]);
+  assert.deepEqual(at(23, 3, '2026-01-01T12:00:00Z').slice(2), [4, 2]);
+  for (let hour = 0; hour < 24; hour += 1) {
+    for (let back = 0; back < 24; back += 1) assert.ok(isValid(planOf(hour, back, 0)), `${hour} ${back}`);
+  }
+});
+
+test('days have the names that people use', () => {
+  const name = (date) => dayName(date, '2026-01-01').replace(/\.$/, '');
+  assert.deepEqual(['2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04'].map(name),
+    ['Сегодня, 1 янв', 'Завтра, 2 янв', 'Суббота, 3 янв', 'Воскресенье, 4 янв']);
+  assert.match(dayName('2027-01-01', '2026-12-31'), /^Завтра, 1 янв/);
 });
 
 test('extremes and sums of the reference release', () => {
@@ -92,68 +115,122 @@ test('extremes and sums of the reference release', () => {
   const before = JSON.stringify(reading);
   const [first, second, third] = summarize(reading, PLAN).cards;
   assert.equal(JSON.stringify(reading), before);
-  assert.deepEqual(first.main.t2, { count: 12, value: -3.4 });
-  assert.ok(Math.abs(first.main.wind.value - Math.hypot(3.6, 3.3)) < 1e-12);
-  assert.equal(first.main.gust.value, 8.6);
+  assert.equal(first.main.coldest, -3.4);
+  assert.equal(first.main.warmest, Math.max(...reading.point.series.slice(12, 24).map(({ t2 }) => t2)));
+  assert.ok(Math.abs(first.main.wind - Math.hypot(3.6, 3.3)) < 1e-12);
+  assert.equal(first.main.gust, 8.6);
   assert.deepEqual(first.main.water.map(({ mm }) => mm), [0, 0]);
   assert.deepEqual(second.main.water.map(({ mm }) => mm), [8.03, 1.18]);
-  assert.equal(third.main.gust.value, 13.2);
+  assert.equal(third.main.gust, 13.2);
   const lengths = (length) => cardsOf({ length, split: null, days: 1 })[0].main.water.map(({ hours }) => hours);
   assert.deepEqual([lengths(24), lengths(11), lengths(1)], [[24], [6, 3, 1, 1], [1]]);
 });
 
 test('the hour at the end of a period is not in it', () => {
   const [card] = cardsOf({}, ({ point }) => Object.assign(point.series[24], { gust: 55, t2: -77 }));
-  assert.deepEqual([card.main.t2.value, card.main.gust.value], [-3.4, 8.6]);
-  assert.deepEqual([card.reserve.t2.value, card.reserve.gust.value], [-77, 55]);
+  assert.deepEqual([card.main.coldest, card.main.gust], [-3.4, 8.6]);
+  assert.deepEqual([card.reserve.coldest, card.reserve.gust], [-77, 55]);
 });
 
 test('a gap is told and takes away only its own numbers', () => {
-  const [card] = cardsOf({}, ({ point }) => {
-    Object.assign(point.series[12], { t2: null, precip: null, p_gust: null, flags: 64 | 16 | 8 });
-  });
-  assert.deepEqual(card.main.t2, { count: 11, value: null });
-  assert.equal(card.main.gust.value, 8.6);
-  assert.deepEqual(card.main.water.map(({ mm, damaged, byModel }) => [mm, damaged, byModel]), [[null, false, true], [0, false, false]]);
+  const [card] = cardsOf({}, ({ point }) => Object.assign(point.series[12], { t2: null, precip: null, p_gust: null }));
+  assert.deepEqual([card.main.coldest, card.main.warmest, card.main.gust], [null, null, 8.6]);
+  assert.deepEqual(card.main.water.map(({ mm }) => mm), [null, 0]);
   assert.deepEqual(card.stages[1], cardsOf()[0].stages[1]);
   assert.equal(utc(card.main.gap), '2026-01-02T00:00');
-  const rows = Object.fromEntries(rowsOf(card.main));
-  assert.equal(rows['Температура, минимум'], 'неполные данные, 11 из 12\u00a0ч');
-  assert.equal(rows['Порывы, максимум, приближённая оценка'], '8,6\u00a0м/с');
-  const [first, second] = Object.entries(rows).filter(([name]) => name.startsWith('Вода'));
-  assert.match(first[0], /^Вода 2 янв.*, 06:00–12:00$/);
-  assert.equal(first[1], 'неполные данные, распределено по часам моделью');
-  assert.equal(second[1], '0,00\u00a0мм');
-  assert.match(rows['Замечания'], /косвенная оценка/);
-});
-
-test('a wind without the relief is told in the remarks', () => {
-  const [card] = cardsOf({}, ({ point }) => { point.series[12].flags |= 1024; });
-  assert.ok(card, 'the mark is a known one');
-  assert.match(Object.fromEntries(rowsOf(card.main))['Замечания'], /рельеф в ветре учтён не полностью/);
+  assert.deepEqual(textsOf(card), ['данных не хватает', 'слабый, порывы до 9\u00a0м/с', 'данных не хватает']);
+  const table = tableOf(card, PLAN);
+  assert.deepEqual(table.map((row) => row[1]), ['06–12 ч', '—', '5\u00a0м/с', '9\u00a0м/с', '—']);
+  assert.ok(table.every((row) => row[2] !== '—'));
 });
 
 test('an impossible value is told apart from a gap', () => {
   const [card] = cardsOf({}, ({ point }) => Object.assign(point.series[12], { gust: 0, wind_speed: 4.88, precip: 1e307 }));
   const [whole] = cardsOf();
   assert.deepEqual(card.main.damaged, ['gust', 'precip']);
-  assert.deepEqual(card.main.gust, { count: 11, value: null });
-  assert.equal(card.main.wind.count, 12);
-  assert.notEqual(card.main.wind.value, null);
-  assert.deepEqual(card.main.water.map(({ mm, damaged }) => [mm, damaged]), [[null, true], [0, false]]);
-  assert.deepEqual([card.main.t2, card.stages[1], card.reserve], [whole.main.t2, whole.stages[1], whole.reserve]);
-  const texts = rowsOf(card.main).map(([, value]) => value);
-  assert.equal(texts[2], 'неполные данные, 11 из 12\u00a0ч, есть ошибочные значения');
-  assert.equal(texts[3], 'неполные данные, есть ошибочные значения');
+  assert.equal(card.main.gust, null);
+  assert.notEqual(card.main.wind, null);
+  assert.deepEqual(card.main.water.map(({ mm }) => mm), [null, 0]);
+  assert.deepEqual([card.main.coldest, card.stages[1], card.reserve], [whole.main.coldest, whole.stages[1], whole.reserve]);
+  assert.deepEqual(textsOf(card).slice(1), ['часть данных с ошибкой', 'часть данных с ошибкой']);
   assert.match(damageText({ t2: 1, wind_speed: 4.88, gust: 0, precip: 1e307 }), /порывы, осадки/);
   assert.equal(damageText({ t2: null, wind_speed: null, gust: null, precip: null }), '');
+});
+
+/** The first day with the same values in every hour, if they are not given one by one. */
+function evenDay(values, marks = MARKS) {
+  const reading = sample(({ point }) => point.series.forEach((hour, i) => {
+    Object.assign(hour, { t2: 0, wind_speed: 0, gust: 0, precip: 0, phase: 0 }, typeof values === 'function' ? values(i - 12) : values);
+  }));
+  const [card] = summarize(reading, PLAN).cards;
+  return { rows: rowsOf(card.main, reading.point.series, marks), table: tableOf(card, PLAN) };
+}
+const row = (name, values, marks) => evenDay(values, marks).rows.find(([found]) => found === name).slice(1);
+
+test('temperature is told as a range', () => {
+  assert.deepEqual(row('Температура', (i) => ({ t2: i === 3 ? -20 : -12 })), ['от −20 до −12\u00a0°C', true]);
+  assert.deepEqual(row('Температура', { t2: -11.6 }), ['около −12\u00a0°C', false]);
+  assert.deepEqual(row('Температура', (i) => ({ t2: i % 2 ? -0.4 : 3 })), ['от 0 до 3\u00a0°C', false]);
+  assert.deepEqual(row('Температура', { t2: -0.4 }), ['около 0\u00a0°C', false]);
+  assert.equal(evenDay((i) => ({ t2: i === 3 ? -20 : -12 })).table[1][1], '−20…−12');
+  assert.equal(evenDay({ t2: -0.4 }).table[1][1], '0');
+});
+
+test('a number has the mark that its look asks for', () => {
+  const cold = (t2, limit = -20) => row('Температура', { t2 }, { ...MARKS, cold: limit })[1];
+  assert.deepEqual([cold(-19.4), cold(-19.6), cold(-20), cold(-25)], [false, true, true, true]);
+  const gust = (value, limit = 15) => row('Ветер', { gust: value }, { ...MARKS, gust: limit })[1];
+  assert.deepEqual([gust(14.4), gust(14.6), gust(15)], [false, true, true]);
+  const water = (precip, limit = 1) => row('Осадки', (i) => ({ precip: i === 0 ? precip : 0, phase: 3 }), { ...MARKS, water: limit })[1];
+  assert.deepEqual([water(0), water(0.94), water(0.96), water(1)], [false, false, true, true]);
+  // A limit between the shown numbers: the value itself is over it, its look is not.
+  assert.deepEqual([cold(-7.2, -7.25), cold(-7.3, -7.25), gust(12.4, 12.5), gust(12.5, 12.5)], [false, true, false, true]);
+  for (const name of ['Температура', 'Ветер', 'Осадки']) {
+    assert.equal(row(name, { t2: null, gust: null, precip: null }, { gust: 5, cold: 0, water: 0.1 })[1], false, name);
+  }
+});
+
+test('water is told in plain words', () => {
+  const water = (phases, mm = 1.2) => row('Осадки', (i) => (i in phases ? { precip: mm, phase: phases[i] } : {}))[0];
+  assert.equal(water([]), 'не ожидаются');
+  assert.equal(water([3], 0.09), 'почти нет');
+  assert.equal(water([3], 0.1), 'снег, 0,1\u00a0мм воды');
+  assert.equal(water([3, 3]), 'снег, 2,4\u00a0мм воды');
+  assert.equal(water([1]), 'дождь, 1,2\u00a0мм воды');
+  for (const mixed of [[2], [1, 3], [2, 3]]) assert.match(water(mixed), /^снег и дождь,/);
+  // A kind that is not known is not guessed, and it does not change a known one.
+  for (const unknown of [[null], [0], [9]]) assert.match(water(unknown), /^осадки,/);
+  assert.match(water([null, 3]), /^снег,/);
+  const cells = (precip) => evenDay((i) => ({ precip: i === 0 ? precip : 0 })).table[4].slice(1);
+  assert.deepEqual(cells(0.05), ['<0,1\u00a0мм', 'нет', 'нет']);
+  assert.equal(cells(1.26)[0], '1,3\u00a0мм');
+});
+
+test('wind has a name by its mean and a number by its gusts', () => {
+  const wind = (speed) => row('Ветер', { wind_speed: speed, gust: 20 })[0];
+  assert.deepEqual([1.5, 1.6, 5.5, 10.8, 17.2].map(wind),
+    ['почти нет', 'слабый', 'умеренный', 'сильный', 'штормовой'].map((name) => `${name}, порывы до 20\u00a0м/с`));
+  assert.equal(row('Ветер', { wind_speed: null, gust: 20 })[0], 'порывы до 20\u00a0м/с');
+});
+
+test('the delay without a forecast leaves its column empty', () => {
+  const [, , third] = cardsOf();
+  assert.deepEqual(tableOf(third, PLAN).map((cells) => cells.at(-1)), ['18–00 ч, если задержитесь', '—', '—', '—', '—']);
+  const short = cardsOf({ length: 3, split: null })[0];
+  assert.deepEqual(tableOf(short, { ...PLAN, length: 3 })[0], ['', '06–09 ч', '09–15 ч, если задержитесь']);
+});
+
+test('the note names the limits of the settings', () => {
+  assert.match(noteOf(MARKS), /температура от −20\u00a0°C и ниже, порывы от 15\u00a0м\/с или осадки от 1\u00a0мм\./);
+  assert.match(noteOf({ cold: -7.25, gust: 12.5, water: 0.1 }), /от −7,25\u00a0°C.*от 12,5\u00a0м\/с.*от 0,1\u00a0мм/);
 });
 
 test('limits of values are those of the stored numbers', () => {
   for (const mm of [0, 0.01, 0.29, 327.67]) assert.equal(firstHour({ precip: mm }).water[0].mm, mm);
   for (const mm of [-0.01, 0.001, 327.68, 1e307]) {
     const [block] = firstHour({ precip: mm }).water;
-    assert.deepEqual([block.mm, block.damaged], [null, true], String(mm));
+    assert.equal(block.mm, null, String(mm));
+    assert.deepEqual(firstHour({ precip: mm }).damaged, ['precip']);
   }
   const full = cardsOf({ length: 24, split: null, days: 1 }, ({ point }) => point.series.forEach((hour) => { hour.precip = 327.67; }));
   assert.equal(full[0].main.water[0].mm, 7864.08);

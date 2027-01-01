@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ala::config::{
-    ConfigError, EvalMode, NodeSettings, load_edge, load_edge_in_lab, load_lab, load_temp_eval,
-    load_valley, load_valley_in_lab, load_window_eval,
+    ConfigError, DepartureMarks, EvalMode, NodeSettings, load_edge, load_edge_in_lab, load_lab,
+    load_temp_eval, load_valley, load_valley_in_lab, load_window_eval,
 };
 use ala::domain::Mode;
 
@@ -248,6 +248,27 @@ fn values_out_of_range() {
             "basemap_dir: maps/here",
             "map.basemap_dir",
             "absolute",
+        ),
+        (
+            "edge",
+            "min_gust_ms: 15",
+            "min_gust_ms: 4.9",
+            "map.departure_marks.min_gust_ms",
+            "outside of",
+        ),
+        (
+            "edge",
+            "max_cold_c: -20",
+            "max_cold_c: 20",
+            "map.departure_marks.max_cold_c",
+            "outside of",
+        ),
+        (
+            "edge",
+            "min_water_mm: 1",
+            "min_water_mm: 0",
+            "map.departure_marks.min_water_mm",
+            "outside of",
         ),
         (
             "project",
@@ -1509,6 +1530,27 @@ fn names_and_the_background_may_be_left_out() {
         assert_eq!(loaded.node.map.basemap_dir, None);
     }
     load_valley(&project, &original("valley")).unwrap();
+}
+
+#[test]
+fn tab_of_departures_is_off_unless_the_settings_of_the_hut_ask_for_it() {
+    let edge = load_edge(&original("project"), &original("edge")).unwrap();
+    assert!(edge.node.map.departures);
+    let usual = DepartureMarks::default();
+    assert_eq!(edge.node.map.departure_marks, usual);
+    let marks =
+        "  departure_marks:\n    min_gust_ms: 15\n    max_cold_c: -20\n    min_water_mm: 1\n";
+    let before = altered("tab", "edge", &[("  departures: true\n", ""), (marks, "")]);
+    let map = load_edge(&original("project"), &before).unwrap().node.map;
+    assert!(!map.departures);
+    assert_eq!(map.departure_marks, usual);
+    let one = altered("tab-one", "edge", &[("    min_gust_ms: 15\n", "")]);
+    let map = load_edge(&original("project"), &one).unwrap().node.map;
+    assert_eq!(map.departure_marks, usual);
+    for wrong in ["    max_gust_ms: 15\n", "    min_gust_ms: strong\n"] {
+        let file = altered("tab-wrong", "edge", &[("    min_gust_ms: 15\n", wrong)]);
+        assert!(load_edge(&original("project"), &file).is_err(), "{wrong}");
+    }
 }
 
 #[test]

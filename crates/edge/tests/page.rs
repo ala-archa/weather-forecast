@@ -29,7 +29,7 @@ const FILES: [(&str, &str); 8] = [
     ("theme.js", SCRIPT),
 ];
 
-/// Files of the tab that is built in only with the feature.
+/// Files of the tab that is there only when the settings ask for it, as those of the examples do.
 const DEPARTURES: [(&str, &str); 3] = [
     ("departures.css", CSS),
     ("departures.js", SCRIPT),
@@ -79,10 +79,9 @@ fn page_is_served_with_a_strict_policy() {
     let html = index(&map).replace("\"/assets/", &format!("\"{kept}"));
     let html = html.into_bytes();
     let mut files = vec![("/".to_owned(), html, "text/html; charset=utf-8")];
-    let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
     let own = FILES
         .iter()
-        .chain(tab)
+        .chain(&DEPARTURES)
         .map(|(name, kind)| ("", *name, *kind));
     for (place, name, content_type) in own.chain(TAKEN) {
         let content = fs::read(format!("{WEB}/{place}{name}")).unwrap();
@@ -123,17 +122,17 @@ fn index(map: &Map) -> String {
         .replace("{area}", "Ала-Арча")
         .replace("{timezone}", "Asia/Bishkek")
         .replace("{cell_m}", "30")
+        .replace("{marks}", r#"{"cold":-20.0,"gust":15.0,"water":1.0}"#)
         .replace("{place}", &place)
 }
 
+/// The tab goes before it.
+const HOURS: &str = "<section id=\"hours\" aria-label=\"По часам\">";
+
 fn document() -> String {
     let index = source("index.html");
-    if !cfg!(feature = "departures") {
-        return index;
-    }
-    let place = "<section id=\"hours\" aria-label=\"По часам\">";
-    let (before, after) = index.split_once(place).unwrap();
-    [before, &source("departures.html"), place, after].concat()
+    let (before, after) = index.split_once(HOURS).unwrap();
+    [before, &source("departures.html"), HOURS, after].concat()
 }
 
 /// Where the files lie that may be kept for ever, as the page names it.
@@ -146,8 +145,7 @@ fn kept_assets(map: &Map) -> String {
 }
 
 fn names() -> impl Iterator<Item = &'static str> {
-    let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
-    let own = FILES.iter().chain(tab).map(|(name, _)| *name);
+    let own = FILES.iter().chain(&DEPARTURES).map(|(name, _)| *name);
     own.chain(TAKEN.iter().map(|(_, name, _)| *name))
 }
 
@@ -228,23 +226,54 @@ fn page_names_only_files_that_are_there() {
     }
 }
 
+const KEY: &str = "  departures: true\n";
+const MARKS: &str = "  departure_marks:
+    min_gust_ms: 15
+    max_cold_c: -20
+    min_water_mm: 1
+";
+
+/// Settings of an earlier version do not have the key, and the page stays as it was.
 #[test]
-fn tab_of_departures_is_only_in_its_own_build() {
-    let program = fs::read(env!("CARGO_BIN_EXE_weather-forecast-edge")).unwrap();
-    let holds = |text: &str| {
-        program
-            .windows(text.len())
-            .any(|part| part == text.as_bytes())
-    };
-    assert!(holds("Час и точка"));
-    assert_eq!(holds("По времени выхода"), cfg!(feature = "departures"));
-    if !cfg!(feature = "departures") {
-        let map = Map::start("page-without-tab");
+fn page_has_the_tab_of_departures_only_when_it_is_asked_for() {
+    let mut map = Map::start("page-without-tab");
+    let usual = kept_assets(&map);
+    let off = "  departures: false\n";
+    for (from, to) in [(KEY, off), (off, ""), (MARKS, "")] {
+        map.edit("edge", from, to);
+        map.restart();
+        let html = map.request("GET", "/").body;
+        for trace in ["departure", "marks-data", "summary.js", "На время выхода"] {
+            assert!(!html.contains(trace), "{trace}");
+        }
+        assert!(html.contains(HOURS));
+        assert_ne!(kept_assets(&map), usual);
         for (name, _) in DEPARTURES {
             let path = format!("/assets/{name}");
             assert_eq!(map.refusal("GET", &path), (404, "not_found".to_owned()));
         }
     }
+}
+
+#[test]
+fn tab_of_departures_has_the_marks_of_the_settings() {
+    let mut map = Map::start("page-marks");
+    let told = |map: &Map| {
+        let html = map.request("GET", "/").body;
+        let (_, rest) = html.split_once("id=\"marks-data\">").unwrap();
+        let marks = rest.split_once("</script>").unwrap().0;
+        serde_json::from_str::<serde_json::Value>(marks).unwrap()
+    };
+    let usual = serde_json::json!({ "gust": 15.0, "cold": -20.0, "water": 1.0 });
+    assert_eq!(told(&map), usual);
+    let one = "  departure_marks:\n    max_cold_c: -7.25\n";
+    map.edit("edge", MARKS, one);
+    map.restart();
+    let wanted = serde_json::json!({ "gust": 15.0, "cold": -7.25, "water": 1.0 });
+    assert_eq!(told(&map), wanted);
+    map.edit("edge", one, "");
+    map.restart();
+    assert_eq!(told(&map), usual);
 }
 
 #[test]
@@ -315,7 +344,15 @@ fn page_works_in_a_browser() {
     in_chrome("browser", |_| {});
 }
 
-#[cfg(feature = "departures")]
+#[test]
+#[ignore = "needs Node and Chrome"]
+fn page_without_the_tab_works_in_a_browser() {
+    in_chrome_as("browser", "browser-alone", |map| {
+        map.edit("edge", KEY, "");
+        map.restart();
+    });
+}
+
 #[test]
 #[ignore = "needs Node and Chrome"]
 fn departures_work_in_a_browser() {
@@ -342,8 +379,12 @@ fn another_area_works_in_a_browser() {
 }
 
 fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
+    in_chrome_as(script, script, prepare);
+}
+
+fn in_chrome_as(script: &str, name: &str, prepare: impl FnOnce(&mut Map)) {
     let chrome = std::env::var("CHROME").expect("CHROME is the path of the browser");
-    let mut map = Map::start(&format!("page-{script}"));
+    let mut map = Map::start(&format!("page-{name}"));
     prepare(&mut map);
     let out = map.edge.dir.join("browser");
     fs::create_dir(&out).unwrap();

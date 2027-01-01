@@ -74,16 +74,7 @@ pub(super) fn check(file: &Path, raw: WindowEval) -> Result<WindowEval, Vec<Prob
     ] {
         check.equal(&format!("experiment.{field}"), value, expected);
     }
-    // Outside of these the event would be always there or never: a gust below a fresh breeze
-    // and above a hurricane, a thaw and a cold that the hut does not have, less than a gauge
-    // tells and more than half a day brings.
-    for (field, value, allowed) in [
-        ("min_gust_ms", one.min_gust_ms, 5.0..=40.0),
-        ("max_cold_c", one.max_cold_c, -40.0..=0.0),
-        ("min_water_mm", one.min_water_mm, 0.1..=50.0),
-    ] {
-        check.range(&format!("experiment.{field}"), value, allowed);
-    }
+    check_limits(&mut check, "experiment", one.limits());
     for (field, value) in [
         ("alert_cut", one.alert_cut),
         ("move_margin", one.move_margin),
@@ -97,6 +88,19 @@ pub(super) fn check(file: &Path, raw: WindowEval) -> Result<WindowEval, Vec<Prob
         "must be null or 1-64 letters, digits, '_', '.' and '-'",
     );
     check.finish(Some(raw))
+}
+
+/// Outside of these the event would be always there or never: a gust below a fresh breeze
+/// and above a hurricane, a thaw and a cold that the hut does not have, less than a gauge
+/// tells and more than half a day brings.
+pub(super) fn check_limits(check: &mut Check<'_>, section: &str, limits: EventLimits) {
+    for (field, value, allowed) in [
+        ("min_gust_ms", limits.min_gust_ms, 5.0..=40.0),
+        ("max_cold_c", limits.max_cold_c, -40.0..=0.0),
+        ("min_water_mm", limits.min_water_mm, 0.1..=50.0),
+    ] {
+        check.range(&format!("{section}.{field}"), value, allowed);
+    }
 }
 
 impl WindowExperiment {

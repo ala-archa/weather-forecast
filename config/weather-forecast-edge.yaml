@@ -15,6 +15,11 @@ map:
   cache_mib: 64
   min_free_mib: 512
   basemap_dir: null
+  departures: true
+  departure_marks:
+    min_gust_ms: 15
+    max_cold_c: -20
+    min_water_mm: 1
 local:
   prometheus_url: http://127.0.0.1:9090
   prometheus_instance: null

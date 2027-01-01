@@ -7,6 +7,8 @@ use url::{Host, Url};
 
 use super::Problem;
 use super::check::{Check, is_host_name, listeners_collide};
+use super::window_eval::check_limits;
+use crate::core::EventLimits;
 use crate::domain::{Mode, StreamId};
 
 #[derive(Debug, Clone)]
@@ -45,6 +47,31 @@ pub struct EdgeMap {
     /// Directory with the background of another area, without it there is the built-in one.
     #[serde(default)]
     pub basemap_dir: Option<PathBuf>,
+    /// Whether the page has the tab with the weather of an outing.
+    #[serde(default)]
+    pub departures: bool,
+    #[serde(default)]
+    pub departure_marks: DepartureMarks,
+}
+
+/// From these values on the tab marks a number. They belong to the page alone, the experiment
+/// of the valley has limits of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DepartureMarks {
+    pub min_gust_ms: f64,
+    pub max_cold_c: f64,
+    pub min_water_mm: f64,
+}
+
+impl Default for DepartureMarks {
+    fn default() -> Self {
+        Self {
+            min_gust_ms: 15.0,
+            max_cold_c: -20.0,
+            min_water_mm: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -189,6 +216,17 @@ fn check_map(check: &mut Check<'_>, map: &EdgeMap) {
     if let Some(dir) = &map.basemap_dir {
         check.absolute("map.basemap_dir", dir);
     }
+    let DepartureMarks {
+        min_gust_ms,
+        max_cold_c,
+        min_water_mm,
+    } = map.departure_marks;
+    let limits = EventLimits {
+        min_gust_ms,
+        max_cold_c,
+        min_water_mm,
+    };
+    check_limits(check, "map.departure_marks", limits);
 }
 
 /// Asks for an address that the node can read already.

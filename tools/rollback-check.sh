@@ -5,13 +5,12 @@
 #   sh tools/rollback-check.sh [<commit of the old program>] [<test>]
 # The change of the area: the programs before it, `earlier`, know another grid. They have
 # releases and numbers of their own, and everything else goes on.
-# Five pairs of programs share one state:
+# Four pairs of programs share one state:
 #   old   of that commit, before the databases accepted a later version. Only its grid is
 #         changed to the present one, so that the databases are what differs
 #   earlier  of the last commit with the earlier area, unpatched and with its settings
 #   new   of this tree
 #   next  of this tree with one more step of the schema of every database
-#   tab   of this tree, the page has the tab of departures
 # OLD_PROGRAMS names a directory with old programs that are built already.
 set -eu
 commit=${1:-ee1a502}
@@ -76,9 +75,6 @@ cmp -s "$here/schema.rs" "$here/src-next/$schema" || cp "$here/schema.rs" "$here
 build "$here/src-next" "$here/t-next"
 take "$here/t-next" next
 
-# The tab of departures is a feature of the hut, the server is the same.
-cargo build --quiet --offline --locked -p valley -p edge --features edge/departures
-take "$target" tab
 build . "$target"
 take "$target" new
 ROLLBACK_PROGRAMS=$here exec cargo test --offline --locked -p lab --test stand -- \

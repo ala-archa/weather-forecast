@@ -64,12 +64,14 @@ const CHANGING: [&str; 16] = [
     "streams",
 ];
 /// Lines of the configuration that the old program does not know.
-const NEW_KEYS: [&str; 5] = [
+const NEW_KEYS: [&str; 7] = [
     "clock_synced_file: null\n",
     "  frames_public: false\n",
     "  name: Ала-Арча\n",
     "  name: Хижина Рацека\n",
     "  basemap_dir: null\n",
+    "  departures: true\n",
+    "  departure_marks:\n    min_gust_ms: 15\n    max_cold_c: -20\n    min_water_mm: 1\n",
 ];
 /// Limits of the outings that belong to one program each: of the old one and of this one.
 const WINDOW_KEYS: [(&str, &str); 2] = [
@@ -1251,22 +1253,31 @@ fn nodes_of_different_versions_work_together() {
     });
 }
 
-/// The build with the tab of departures and the one without it have the same state.
+/// The map with the tab of departures and the one without it have the same state.
 #[test]
 #[ignore = "needs the programs of tools/rollback-check.sh"]
-fn tab_of_departures_comes_and_goes_with_the_program_of_the_hut() {
+fn tab_of_departures_comes_and_goes_with_the_settings_of_the_hut() {
     let stand = filled().copy("tab");
     let first = stand.read();
     stand.link("up");
-    stand.up_apart("new", "tab");
+    stand.up_apart("new", "new");
     stand.advance(1);
     let mut before = hour_of(&stand, 4, "2026-01-01T14:00:00Z");
-    before.follows(&first, "with the tab");
+    before.follows(&first, "without the tab");
     let mut answers = None;
-    for (edge, has_tab) in [("tab", true), ("new", false), ("tab", true), ("new", false)] {
-        stand.up_apart("new", edge);
+    // The settings have come from the old program, which did not know the key.
+    let line = "  min_free_mib: 512\n";
+    let on = format!("{line}  departures: true\n");
+    for (from, to, has_tab) in [
+        (line, line, false),
+        (line, &on, true),
+        (&on, line, false),
+        (line, &on, true),
+    ] {
+        stand.configure("edge", &[(from, to)]);
+        stand.up_apart("new", "new");
         stand.shows(4);
-        assert_eq!(stand.answer("/").contains("По времени выхода"), has_tab);
+        assert_eq!(stand.answer("/").contains("На время выхода"), has_tab);
         for name in ["departures.js", "summary.js", "departures.css"] {
             let answer = stand.answer(&format!("/assets/{name}"));
             let code = if has_tab { "200 OK" } else { "404 Not Found" };
@@ -1277,14 +1288,14 @@ fn tab_of_departures_comes_and_goes_with_the_program_of_the_hut() {
         }
         let found = published(&stand, 4).answers;
         let wanted = answers.get_or_insert_with(|| found.clone());
-        assert!(*wanted == found, "{edge}: the answers are not the same");
+        assert!(*wanted == found, "{to}: the answers are not the same");
         stand.down();
         let after = stand.read();
-        after.follows(&before, edge);
+        after.follows(&before, to);
         assert_eq!(after.versions, before.versions);
         before = after;
     }
     stand.up_apart("new", "new");
     stand.advance(1);
-    hour_of(&stand, 5, "2026-01-01T15:00:00Z").follows(&before, "without the tab");
+    hour_of(&stand, 5, "2026-01-01T15:00:00Z").follows(&before, "with the tab");
 }

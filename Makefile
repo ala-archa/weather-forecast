@@ -19,23 +19,20 @@ check-offline:
 	CARGO_NET_OFFLINE=true unshare -rn sh -c 'ip link set lo up && exec $(MAKE) check'
 
 # Opens the page of the map in a real Chrome: make check-page CHROME=<path>. Needs Node.
-# The build with the tab of departures goes first, the usual one stays in the target directory.
 check-page:
 	@command -v "$(CHROME)" >/dev/null || { echo 'set CHROME to the path of the browser' >&2; exit 1; }
 	node --test crates/edge/web/test/*.test.js
-	cargo clippy --offline --locked -p edge --all-targets --features departures -- -D warnings
-	$(MAKE) page-tests FEATURES='--features departures'
-	$(MAKE) page-stand
 	$(MAKE) page-tests
+	$(MAKE) page-stand
 
 page-tests:
-	cargo test --offline --locked -p edge $(FEATURES) --test page --no-run
+	cargo test --offline --locked -p edge --test page --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
-		exec cargo test --offline --locked -p edge $(FEATURES) --test page -- --include-ignored --nocapture'
+		exec cargo test --offline --locked -p edge --test page -- --include-ignored --nocapture'
 
 # The phone at the whole stand: the link and the node of the hut go away and come back.
 page-stand:
-	cargo build --offline --locked -p valley -p edge --features edge/departures
+	cargo build --offline --locked -p valley -p edge
 	cargo test --offline --locked -p lab --test stand --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
 		exec cargo test --offline --locked -p lab --test stand -- --ignored --nocapture phone'

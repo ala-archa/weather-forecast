@@ -42,9 +42,11 @@ await inChrome(async ({
   const count = (part) => seen.requests.filter((url) => url.includes(part)).length;
 
   await blocked('Прогноза ещё нет');
-  // The tab of departures brings its own files and asks for nothing else.
+  // The tab of departures brings its own files and asks for nothing else. Without it there is no trace of it.
   const start = seen.requests.map((url) => url.replace(origin, '').replace(/^(\/assets)\/[0-9a-f]{64}\//, '$1/'));
   const tab = ['/assets/departures.css', '/assets/departures.js', '/assets/summary.js'];
+  const hasTab = await run(`Boolean(document.getElementById('tabs'))`);
+  assert.equal(start.filter((url) => tab.includes(url)).length, hasTab ? 3 : 0);
   assert.deepEqual(start.filter((url) => !url.startsWith('data:') && !tab.includes(url)).sort(),
     ['/', ...['JetBrainsMono-Bold.woff2', 'JetBrainsMono-Regular.woff2', 'app.js', 'base.json', 'camera.js', 'data.js', 'leaflet.css', 'leaflet.js', 'map.js',
       'plots.js', 'relief.jpg', 'style.css', 'table.js', 'theme.js'].map((name) => `/assets/${name}`), '/map/v1/camera', '/map/v1/status']);
