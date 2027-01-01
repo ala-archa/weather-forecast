@@ -60,6 +60,16 @@ def drop_unfinished(folder, joined):
                 os.rename(f"{folder}/{part}/{step}", f"{folder}/{part}/unfinished_{step}_{int(time.time())}")
 
 
+def drop_old(folder):
+    """Leaves the start and the last two records of every processor. purgeWrite forgets those of earlier runs."""
+    for part in [d for d in os.listdir(folder) if re.fullmatch(r"processor\d+", d)]:
+        for step in sorted(int(t) for t in os.listdir(f"{folder}/{part}") if t.isdigit() and t != "0")[:-2]:
+            for place, _, files in os.walk(f"{folder}/{part}/{step}", topdown=False):
+                for name in files:
+                    os.remove(f"{place}/{name}")
+                os.rmdir(place)
+
+
 def sick(folder):
     """Why the last steps of the solver cannot be an answer, whatever the points show. None if they can."""
     with open(f"{folder}/log.run", errors="replace") as file:
@@ -105,7 +115,7 @@ def extremes(u, size, flow):
 
 
 def snapshot(folder, now, watch):
-    """Keeps the lowest layers of the joined field. Returns the wind at the watched points and the extremes."""
+    """Keeps the lowest layers of the joined field and, apart, the whole wind and k. Returns the wind at the watched points and the extremes."""
     path = f"{folder}/{now}/U"
     with open(path, "rb") as file:
         data = file.read()
@@ -114,14 +124,22 @@ def snapshot(folder, now, watch):
     with open(f"{folder}/near_{now:05d}.bin.part", "wb") as file:
         file.write(near)
     os.replace(f"{folder}/near_{now:05d}.bin.part", f"{folder}/near_{now:05d}.bin")
-    os.remove(path)
+    whole = array.array("d", data[found.end(): found.end() + int(found[1]) * 24])
+    # The wind and k of every cell, for the library: 4 bytes a number, the wind first.
+    with open(f"{folder}/{now}/k", "rb") as file:
+        data = file.read()
+    found = re.search(rb"nonuniform List<scalar>\s*(\d+)\s*\(", data)
+    energy = array.array("d", data[found.end(): found.end() + int(found[1]) * 8])
+    with open(f"{folder}/full_{now:05d}.f4.part", "wb") as file:
+        array.array("f", whole).tofile(file)
+        array.array("f", energy).tofile(file)
+    os.replace(f"{folder}/full_{now:05d}.f4.part", f"{folder}/full_{now:05d}.f4")
     # The joined step has only its clock besides, the parts stay in the directories of the processors.
     for place, _, files in os.walk(f"{folder}/{now}", topdown=False):
         for name in files:
             os.remove(f"{place}/{name}")
         os.rmdir(place)
     u = array.array("d", near)
-    whole = array.array("d", data[found.end(): found.end() + int(found[1]) * 24])
     wind = [[(1 - s) * u[3 * a + c] + s * u[3 * b + c] for c in range(3)] for a, b, s in watch["cells"]]
     return wind, extremes(whole, watch["size"], watch["flow"])
 
@@ -177,7 +195,7 @@ def one(case, cores):
                 note(f"{case} stopped with {code} at {now}, not its own failure")
                 return
             open(f"{folder}/done_{target}", "w").close()
-        if foam(case, 1, "reconstructPar -latestTime -fields '(U)'", "log.join"):
+        if foam(case, 1, "reconstructPar -latestTime -fields '(U k)'", "log.join"):
             state["result"] = "not joined"
             break
         wind, (fastest, back) = snapshot(folder, now, watch)
@@ -207,8 +225,10 @@ def one(case, cores):
         elif now >= LAST:
             state["result"] = "sways" if recent[-1] <= 0.03 and not trouble else "not settled"
         # Only the last four answers are needed.
-        for old in sorted(f for f in os.listdir(folder) if re.fullmatch(r"near_\d+\.bin", f))[:-4]:
-            os.remove(f"{folder}/{old}")
+        for kind in (r"near_\d+\.bin", r"full_\d+\.f4"):
+            for old in sorted(f for f in os.listdir(folder) if re.fullmatch(kind, f))[:-4]:
+                os.remove(f"{folder}/{old}")
+        drop_old(folder)
         with open(state_file + ".part", "w") as file:
             json.dump(state, file)
         os.replace(state_file + ".part", state_file)
