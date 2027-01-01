@@ -4,7 +4,7 @@
 # they take the longest to build.
 #   CARGO_TARGET_DIR=<dir> sh tools/trim-build.sh
 set -eu
-limit=${TRIM_GIB:-20}
+limit=${TRIM_GIB:-10}
 dir=${CARGO_TARGET_DIR:-target}/debug
 [ -d "$dir" ] || exit 0
 size=$(du -s --block-size=1G "$dir" | cut -f1)
