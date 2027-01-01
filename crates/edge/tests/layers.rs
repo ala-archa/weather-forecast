@@ -117,7 +117,13 @@ fn manifest_is_the_original_and_describes_the_area() {
     let names = |value: &Value| -> BTreeSet<String> {
         value.as_object().unwrap().keys().cloned().collect()
     };
-    assert_eq!(names(&manifest), names(&schema["properties"]));
+    let required = schema["required"].as_array().unwrap().iter();
+    let required: BTreeSet<_> = required.map(|one| one.as_str().unwrap().into()).collect();
+    assert_eq!(names(&manifest), required);
+    let mut all = required;
+    // Only a release that knows the relief around the wind has it.
+    all.insert("wind".to_owned());
+    assert_eq!(names(&schema["properties"]), all);
     let grid = &manifest["grid"];
     for (name, value) in [
         ("west", 459_531),

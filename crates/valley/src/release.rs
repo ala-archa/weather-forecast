@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-use ala::config::{ConfigError, Loaded, ProjectSettings, Terrain, ValleySettings};
-use ala::core::Thresholds;
-use ala::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
+use ala::config::{ConfigError, Loaded, ProjectSettings, ReliefWind, Terrain, ValleySettings};
+use ala::core::{Anchor, Relief, Thresholds};
+use ala::domain::{Mode, Seq, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::CELLS;
 use ala::ingest::{Arrivals, Choice, Models, RunOrigin, read_models};
 use ala::node::{Node, log};
@@ -25,13 +25,15 @@ use ala::wire::{
     Draft, Manifest, ObjectEntry, ObjectId, Packed, PlaneField, SourceRun, VerifiedRelease,
 };
 
-use self::cells::{Done, Ground, REQUIRED, Used, calculate, centres};
+use self::cells::{Done, Ground, REQUIRED, Surroundings, Used, calculate, centres};
 use crate::fetch::time;
 use crate::geodata::Geodata;
 
 /// Digits of the digest that tell one version of the ground from another.
 const VERSION_LEN: usize = 12;
 const MANIFEST: &str = "manifest.json";
+/// Larger than any library with the most directions.
+const MAX_RELIEF_BYTES: u64 = 256 << 20;
 
 /// Share of the grid in thousandths that must have a height.
 const MIN_GROUND: usize = 995;
@@ -95,8 +97,13 @@ fn make(
     let next = crate::open_outbox(config)?.state()?.high_water + 1;
 
     let ground = ground(geodata, &config.project)?;
+    let relief = relief(config)?;
+    let around = Surroundings {
+        ground: &ground,
+        relief: relief.as_ref(),
+    };
     let last = || Ok((Seq::try_from(next)?, node.now()?));
-    let built = build(config, (&store, &catalog), &ground, cutoff, new_dir, last)?;
+    let built = build(config, (&store, &catalog), around, cutoff, new_dir, last)?;
     println!("{built}");
     println!(
         "{} threads, {} of memory at most",
@@ -115,6 +122,40 @@ fn ground(geodata: &Path, project: &ProjectSettings) -> Result<Ground, Box<dyn E
     Ok(Ground::new(heights, &geodata.ice.shares)?)
 }
 
+/// The wind over the relief, when the settings name a file with it.
+fn relief(config: &Loaded<ValleySettings>) -> Result<Option<Relief>, Box<dyn Error>> {
+    let Some(wind) = &config.node.terrain.wind else {
+        return Ok(None);
+    };
+    let fail = |reason: &dyn fmt::Display| format!("{}: {reason}", wind.file.display());
+    let bytes = read_bounded(&wind.file, MAX_RELIEF_BYTES).map_err(|error| fail(&error))?;
+    let found = Sha256Digest::of(&bytes);
+    if found != wind.sha256 {
+        return Err(fail(&format_args!("its SHA-256 is {found}, not {}", wind.sha256)).into());
+    }
+    let anchor = Anchor {
+        height_m: wind.height_m,
+        from_ms: wind.from_ms,
+        full_ms: wind.full_ms,
+    };
+    let relief = Relief::read(&bytes, config.project.area.grid(), anchor);
+    let relief = relief.map_err(|error| fail(&error))?;
+    if relief.is_trial() && config.node.mode != Mode::Synthetic {
+        return Err(fail(&"it is a trial library, only for synthetic data").into());
+    }
+    log("forecast", format_args!("the wind is {}", relief_id(wind)));
+    Ok(Some(relief))
+}
+
+/// Name of the way that the wind is calculated in, any other library gives another one.
+fn relief_id(wind: &ReliefWind) -> String {
+    format!("relief-{}", short(&wind.sha256))
+}
+
+fn short(digest: &Sha256Digest) -> String {
+    digest.to_string().chars().take(VERSION_LEN).collect()
+}
+
 /// A calculated release and how long it took.
 struct Built {
     manifest: Manifest,
@@ -130,13 +171,14 @@ impl fmt::Display for Built {
         write!(
             f,
             "release {} from {}: {} hours, {} sources, {bytes} bytes, \
-             fields read in {:.1} s, calculated in {:.1} s",
+             fields read in {:.1} s, calculated in {:.1} s, wind {}",
             release.seq,
             release.anchor,
             self.manifest.hours(),
             release.sources.len(),
             self.read.as_secs_f64(),
-            self.calculated.as_secs_f64()
+            self.calculated.as_secs_f64(),
+            release.wind.as_deref().unwrap_or("without the relief")
         )
     }
 }
@@ -148,7 +190,7 @@ impl fmt::Display for Built {
 fn build(
     config: &Loaded<ValleySettings>,
     inputs: (&SnapshotStore, &Catalog),
-    ground: &Ground,
+    around: Surroundings<'_>,
     cutoff: UtcHour,
     new_dir: &Path,
     last: impl FnOnce() -> Result<(Seq, UtcInstant), Box<dyn Error>>,
@@ -166,7 +208,7 @@ fn build(
         let release = Release {
             config,
             models: &models,
-            ground,
+            around,
         };
         let manifest = release.write(cutoff, new_dir, last)?;
         Ok(Built {
@@ -244,7 +286,7 @@ fn models(
 struct Release<'a> {
     config: &'a Loaded<ValleySettings>,
     models: &'a Models,
-    ground: &'a Ground,
+    around: Surroundings<'a>,
 }
 
 impl Release<'_> {
@@ -256,18 +298,19 @@ impl Release<'_> {
         last: impl FnOnce() -> Result<(Seq, UtcInstant), Box<dyn Error>>,
     ) -> Result<Manifest, Box<dyn Error>> {
         let (project, node) = (&self.config.project, &self.config.node);
-        let known = self.ground.known();
+        let known = self.around.ground.known();
         if known * 1000 < CELLS * MIN_GROUND {
             return Err(NotReady::Ground(known).into());
         }
         let grid = project.area.grid();
         let path = |id: ObjectId| dir.join(format!("{id}.zst"));
         let keep = |packed: &Packed| fs::write(path(packed.entry.id), &packed.bytes);
-        let terrain = Packed::of_static(&self.ground.planes)?;
+        let ground = &self.around.ground.planes;
+        let terrain = Packed::of_static(ground)?;
         keep(&terrain)?;
         let mut done = calculate(
             self.models,
-            self.ground,
+            self.around,
             (grid, node.mode),
             node.threads,
             keep,
@@ -287,6 +330,20 @@ impl Release<'_> {
             }
         }
 
+        let wind = self.around.relief.and(node.terrain.wind.as_ref());
+        if wind.is_some() {
+            let full = done.iter().filter(|one| one.over_relief > 0).count();
+            let cells: usize = done.iter().map(|one| one.over_relief).sum();
+            log(
+                "forecast",
+                format_args!(
+                    "the wind is over the relief alone in {full} hours of {hours}, \
+                     in {} cells of such an hour on average",
+                    cells / full.max(1)
+                ),
+            );
+        }
+
         let (seq, generated) = last()?;
         let release = Draft {
             mode: node.mode,
@@ -296,7 +353,8 @@ impl Release<'_> {
             generated,
             grid,
             algorithm: project.forecast.algorithm.id().to_owned(),
-            terrain: version(project.area.terrain, &self.ground.planes),
+            terrain: version(project.area.terrain, ground),
+            wind: wind.map(relief_id),
             sources: sources(self.models, done.iter().map(|one| &one.used)),
         };
         let mut entries = vec![terrain.entry];
@@ -334,8 +392,7 @@ fn ready_hours(done: &[Done], cells: usize, publish: usize) -> Result<usize, Not
 
 /// Name of the ground with its version, any other height or ice gives another one.
 fn version(terrain: Terrain, planes: &ala::wire::Static) -> String {
-    let digest = Sha256Digest::of(planes.as_bytes()).to_string();
-    let version: String = digest.chars().take(VERSION_LEN).collect();
+    let version = short(&Sha256Digest::of(planes.as_bytes()));
     format!("{}-{version}", terrain.id())
 }
 
@@ -377,6 +434,7 @@ mod tests {
             known: *known,
             lost: Lost::default(),
             used: Used::default(),
+            over_relief: 0,
         };
         (0..).zip(known).map(done).collect()
     }

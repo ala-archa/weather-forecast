@@ -1363,3 +1363,51 @@ fn window_evaluation_can_not_publish() {
     }
     assert!(load_window_eval(Path::new("missing.yaml")).is_err());
 }
+
+#[test]
+fn wind_over_the_relief_is_off_until_it_is_named() {
+    let original = load_valley(&original("project"), &original("valley")).unwrap();
+    assert!(original.node.terrain.wind.is_none());
+    let digest = "ab".repeat(32);
+    let section = |change: (&str, &str)| {
+        let wind = format!(
+            "min_valid_pct: 80\n  wind:\n    file: relief.bin\n    sha256: {digest}\n    \
+             height_m: 1000\n    from_ms: 5\n    full_ms: 10"
+        );
+        assert!(wind.contains(change.0));
+        wind.replace(change.0, change.1)
+    };
+    let changed = section(("", ""));
+    let file = altered("relief", "valley", &[("min_valid_pct: 80", &changed)]);
+    let loaded = load_valley(&self::original("project"), &file).unwrap();
+    let wind = loaded.node.terrain.wind.unwrap();
+    assert_eq!(wind.file, file.with_file_name("relief.bin"));
+    assert_eq!(wind.sha256.to_string(), digest);
+    assert_eq!(
+        (wind.height_m, wind.from_ms, wind.full_ms),
+        (1000.0, 5.0, 10.0)
+    );
+    for (from, to, field, reason) in [
+        ("height_m: 1000", "height_m: 499", "height_m", "outside"),
+        ("height_m: 1000", "height_m: 1501", "height_m", "outside"),
+        ("from_ms: 5", "from_ms: -1", "from_ms", "outside"),
+        ("from_ms: 5", "from_ms: 9.5", "full_ms", "at least"),
+        ("full_ms: 10", "full_ms: 21", "full_ms", "outside"),
+        ("relief.bin", "\"\"", "file", "empty"),
+    ] {
+        let changed = section((from, to));
+        let field = format!("terrain.wind.{field}");
+        let change = [("min_valid_pct: 80", changed.as_str())];
+        assert_rejected("relief-bad", "valley", &change, &field, reason);
+    }
+    for (from, to) in [
+        ("sha256: ab", "sha256: xy"),
+        ("height_m: 1000", "height_m: .nan"),
+        ("    full_ms: 10", "    full: 10"),
+        ("\n    full_ms: 10", ""),
+    ] {
+        let changed = section((from, to));
+        let file = altered("relief-form", "valley", &[("min_valid_pct: 80", &changed)]);
+        assert!(load("valley", &file).is_err(), "{to}");
+    }
+}

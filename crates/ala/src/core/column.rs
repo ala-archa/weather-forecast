@@ -330,6 +330,16 @@ impl Column {
         })
     }
 
+    /// Wind high above the ground, only between two heights where it is known.
+    pub(super) fn free_wind(&self, height: f64) -> Result<Estimate<WindVector>, Missing> {
+        let wind = self.wind(height)?;
+        if wind.flags.contains(Flags::EXTRAPOLATED) {
+            // It would be the wind near the ground.
+            return Err(Missing::TooFar);
+        }
+        Ok(wind)
+    }
+
     /// Where the air of 0 °C is.
     pub fn freezing(&self) -> Crossing {
         Crossing::find(&self.temperature, 0.0)

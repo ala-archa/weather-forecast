@@ -3,7 +3,7 @@
 import { HOUR_MS, MISSING, SIDE, flagNames, inBishkek, local, number, trust } from './data.js';
 
 const DAY_MS = 24 * HOUR_MS;
-const [SPLIT_BY_MODEL, PROXY, SYNTHETIC, ALL_FLAGS] = [8, 16, 64, 1023];
+const [SPLIT_BY_MODEL, PROXY, SYNTHETIC, ALL_FLAGS] = [8, 16, 64, 2047];
 const BLOCKS = [24, 6, 3, 1];
 const STORED_MAX = 32767;
 const FIELDS = ['t2', 'wind_speed', 'gust', 'precip'];

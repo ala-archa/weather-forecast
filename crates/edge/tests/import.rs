@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use ala::store::FileLock;
+use ala::wire::Manifest;
 
 use common::{Edge, complete, fixtures, renumbered, text};
 
@@ -46,6 +47,24 @@ fn whole_release_is_installed_and_a_fragment_is_not() {
     let _lock = FileLock::acquire(&edge.root().join("lock")).unwrap();
     let output = edge.import(complete());
     assert!(text(&output).contains("held by another process"));
+}
+
+#[test]
+fn releases_with_and_without_the_relief_in_the_wind_follow_each_other() {
+    let edge = Edge::new("import-relief");
+    for (seq, wind) in [(1, false), (2, true), (3, false)] {
+        let dir = edge.dir.join(format!("new-{seq}"));
+        renumbered(&dir, seq);
+        let file = dir.join("manifest.json");
+        let manifest = Manifest::parse(fs::read(&file).unwrap()).unwrap();
+        let mut draft = manifest.release().clone();
+        draft.wind = wind.then(|| "relief-0123456789ab".to_owned());
+        let manifest = Manifest::build(draft, manifest.objects().to_vec()).unwrap();
+        fs::write(file, manifest.body()).unwrap();
+        let output = edge.import(&dir);
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(edge.active(), Some(seq));
+    }
 }
 
 /// Files of an unfinished release, `None` once it has its final name.

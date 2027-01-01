@@ -270,9 +270,20 @@ await inChrome(async ({
   await screen(360, 740, true);
 
   // A new release replaces the old one, the chosen hour stays.
+  // This one has the wind over the relief, and the page tells it by the manifest.
+  assert.match(await text('note'), /Форма рельефа не учтена/);
+  await run(`window.answer = window.fetch;
+    window.fetch = async (path, options) => {
+      const answer = await window.answer(path, options);
+      if (!path.endsWith('/releases/2')) return answer;
+      return new Response(JSON.stringify({ ...await answer.json(), wind: 'relief-0123456789ab' }));
+    }`);
   await ask('import 2');
   await look();
   await becomes({ seq: 2, hour, layer: 'wind', cell: STATION });
+  assert.match(await text('note'), /^Ветер рассчитан с учётом рельефа\. Измерениями у хижины не проверен/);
+  await fits();
+  await run('window.fetch = window.answer');
   assert.match(await text('banner'), /ДЕМО/);
   assert.equal(await run(`document.querySelectorAll('#banner button, #banner a').length`), 0);
 

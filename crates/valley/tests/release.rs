@@ -14,16 +14,21 @@ use ala::config::load_valley;
 use ala::core::{PointHour, PointScenarios, Thresholds, chill};
 use ala::domain::{
     Access, Ensemble, Family, FieldKey, FieldRecord, Flags, Geometry, HeightCorrection, Interval,
-    Level, Mode, Origin, Phase, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour, UtcInstant,
-    UtcSecond, WindVector,
+    Level, Mode, Origin, Phase, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour,
+    UtcInstant, UtcSecond, WindVector,
 };
-use ala::geo::{Cell, LonLat};
+use ala::geo::{CELLS, Cell, Grid, LonLat};
 use ala::ingest::{
     Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, IFS_ENSEMBLE, IFS_GRID, MODELS, Quantity, Wanted,
     read_models,
 };
 use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore};
-use ala::wire::{Expected, Hour, HourField, Object, ObjectId, StaticField};
+use ala::wire::{Expected, Hour, HourField, Manifest, Object, ObjectId, PlaneField, StaticField};
+
+#[path = "../../ala/tests/common/relief.rs"]
+mod library;
+
+use library::{Library, Parts};
 
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
 const GEODATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../geo/data");
@@ -513,6 +518,170 @@ fn nothing_is_left_when_a_main_hour_is_not_ready() {
     assert!(error.contains("has not come yet"), "{error}");
 }
 
+impl Stand {
+    /// Names a library in the settings, the file need not be there.
+    fn name_relief(&self, sha256: &str) {
+        let wind = format!(
+            "min_valid_pct: 80\n  wind: {{file: relief.bin, sha256: \"{sha256}\", height_m: 1000, \
+             from_ms: 0, full_ms: 1}}"
+        );
+        self.change("min_valid_pct: 80", &wind);
+    }
+
+    fn put_relief(&self, library: &Library) -> String {
+        let bytes = library.bytes();
+        fs::write(self.base.join("relief.bin"), &bytes).unwrap();
+        Sha256Digest::of(&bytes).to_string()
+    }
+
+    /// The files of a new release, which goes away.
+    fn released(&self) -> (Manifest, Vec<Hour>) {
+        let out = self.forecast(&self.cutoff.to_string());
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let new = self.base.join("new");
+        let manifest = fs::read(new.join("manifest.json")).unwrap();
+        let manifest = Manifest::parse(manifest).unwrap();
+        let hours = manifest.objects()[1..].iter().map(|entry| {
+            let bytes = fs::read(new.join(format!("{}.zst", entry.id))).unwrap();
+            match entry.unpack(&bytes).unwrap() {
+                Object::Hour(hour) => hour,
+                Object::Static(_) => panic!("not an hour"),
+            }
+        });
+        let hours = hours.collect();
+        fs::remove_dir_all(&new).unwrap();
+        (manifest, hours)
+    }
+}
+
+#[test]
+fn relief_changes_the_wind_of_the_release_and_nothing_else() {
+    let stand = Stand::new("relief", 8);
+    stand.model("gfs025", -6, 82);
+    stand.model("icon13", -6, 82);
+    let (before, usual) = stand.released();
+    assert_eq!(before.release().wind, None);
+    assert!(!text(before.body()).contains("\"wind\""));
+
+    let grid = stand.grid();
+    // All winds of the stand come from 250 degrees. The cells go from calm to strong.
+    let mut library = Library::even(grid, &[(0.0, 0.0, 0.0, 0); 8]);
+    for (_, cells) in &mut library.directions {
+        for (number, parts) in cells.iter_mut().enumerate() {
+            let along = number as f32 / CELLS as f32;
+            *parts = (along, 0.0, 0.01, 0);
+        }
+    }
+    let unknown = Cell::new(80, 90).unwrap();
+    library.directions[5].1[unknown.index()] = library::UNKNOWN;
+    let digest = stand.put_relief(&library);
+    stand.name_relief(&digest);
+    let (after, hours) = stand.released();
+    let wind = after.release().wind.clone().unwrap();
+    assert_eq!(wind, format!("relief-{}", &digest[..12]));
+    assert_eq!(after.objects()[0], before.objects()[0]);
+    assert_eq!(after.release().sources, before.release().sources);
+
+    let changed = [
+        HourField::U10,
+        HourField::V10,
+        HourField::Gust,
+        HourField::Chill,
+        HourField::Flags,
+    ];
+    let mut colder = 0;
+    for (one, other) in usual.iter().zip(&hours) {
+        for &field in HourField::ALL {
+            if !changed.contains(&field) {
+                let is_same =
+                    Grid::cells().all(|cell| one.get(field, cell) == other.get(field, cell));
+                assert!(is_same, "{field:?}");
+            }
+        }
+        let speed = |hour: &Hour, cell| {
+            let [u, v] = [HourField::U10, HourField::V10].map(|one| hour.get(one, cell).unwrap());
+            u.hypot(v)
+        };
+        let flags = |hour: &Hour, cell| {
+            Flags::try_from(hour.get(HourField::Flags, cell).unwrap() as i16).unwrap()
+        };
+        let [calm, strong] = [0, CELLS - 1].map(|index| Cell::from_index(index).unwrap());
+        assert_eq!(speed(other, calm), 0.0);
+        assert!(other.get(HourField::Gust, calm).unwrap() > 1.0);
+        // The same wind high above everywhere: only the library tells the cells apart.
+        let half = Cell::from_index(CELLS / 2).unwrap();
+        assert!((speed(other, strong) - 2.0 * speed(other, half)).abs() < 0.3);
+        assert!(speed(other, strong) > 1.0);
+        assert!(!flags(other, strong).contains(Flags::WITHOUT_RELIEF));
+        assert!(!flags(one, unknown).contains(Flags::WITHOUT_RELIEF));
+        assert!(flags(other, unknown).contains(Flags::WITHOUT_RELIEF));
+        for field in changed {
+            if field != HourField::Flags {
+                assert_eq!(one.get(field, unknown), other.get(field, unknown));
+            }
+        }
+        // The chill is that of the shown wind and not of the one before.
+        for cell in Grid::cells().step_by(97) {
+            let (cold, wind) = (other.get(HourField::T2, cell).unwrap(), speed(other, cell));
+            let found = other.get(HourField::Chill, cell);
+            if wind * 3.6 < 4.5 {
+                assert_eq!(found, None);
+            } else if wind * 3.6 > 5.5 && cold < -0.1 {
+                assert!(found.unwrap() < cold);
+                colder += 1;
+            }
+        }
+    }
+    assert!(colder > 100, "{colder}");
+
+    // Without the library everything is as it was, to the byte.
+    let digest = format!("sha256: \"{digest}\"");
+    let file = stand.base.join("valley.yaml");
+    let node = fs::read_to_string(&file).unwrap();
+    let kept = node.lines().filter(|line| !line.contains(&digest));
+    fs::write(&file, kept.collect::<Vec<_>>().join("\n")).unwrap();
+    let (again, _) = stand.released();
+    assert_eq!(again.objects(), before.objects());
+    assert_eq!(again.release().wind, None);
+}
+
+#[test]
+fn library_that_is_not_the_named_one_stops_the_forecast() {
+    let stand = Stand::new("relief-refusals", 1);
+    let grid = stand.grid();
+    let plain: [Parts; 4] = [(1.0, 0.0, 0.0, 0); 4];
+    let mut digest = "0".repeat(64);
+    stand.name_relief(&digest);
+    let refused = |reason: &str| {
+        let out = stand.forecast(&stand.cutoff.to_string());
+        assert!(!out.status.success());
+        let error = text(&out.stderr);
+        assert!(
+            error.contains("relief.bin: ") && error.contains(reason),
+            "{error}"
+        );
+    };
+    refused("No such");
+    let mut put = |library: &Library| {
+        let found = stand.put_relief(library);
+        stand.change(&digest, &found);
+        digest = found;
+    };
+    put(&Library::even(
+        Grid::new(grid.west() + 30, grid.north()),
+        &plain,
+    ));
+    refused("grid");
+    put(&Library {
+        is_trial: true,
+        ..Library::even(grid, &plain)
+    });
+    refused("trial");
+    // Another good library is not the one that was named.
+    stand.put_relief(&Library::even(grid, &plain));
+    refused("SHA-256");
+}
+
 /// A server without the profile of the stand, killed at the end.
 struct Server(Child);
 
@@ -524,6 +693,11 @@ impl Drop for Server {
 }
 
 impl Stand {
+    fn grid(&self) -> Grid {
+        let [project, node] = ["project.yaml", "valley.yaml"].map(|name| self.base.join(name));
+        load_valley(&project, &node).unwrap().project.area.grid()
+    }
+
     fn change(&self, from: &str, to: &str) {
         let file = self.base.join("valley.yaml");
         let node = fs::read_to_string(&file).unwrap();
@@ -597,6 +771,12 @@ fn server_does_not_start_without_what_it_needs() {
         data.join("area7_dem.tif"),
     )
     .unwrap();
+    // The server looks for the library before it starts, and not at the first release.
+    let node = fs::read(stand.base.join("valley.yaml")).unwrap();
+    stand.name_relief(&"0".repeat(64));
+    let error = stand.refusal();
+    assert!(error.contains("relief.bin: No such"), "{error}");
+    fs::write(stand.base.join("valley.yaml"), node).unwrap();
     let error = stand.refusal();
     let secret = "/run/credentials/ala/server.pem: ";
     assert!(error.contains(secret), "{error}");

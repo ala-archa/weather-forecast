@@ -5,11 +5,13 @@ use url::Url;
 
 use super::Problem;
 use super::check::{Check, has_credentials};
-use crate::domain::{Mode, StreamId};
+use crate::domain::{Mode, Sha256Digest, StreamId};
 use crate::wire::BLOCK_BYTES;
 
 /// A block has to pass in the 30 s that the node waits for it.
 pub(super) const MIN_LINK_BPS: u32 = 80_000;
+/// Between the two speeds of the wind over the relief.
+const MIN_MIXING_MS: f64 = 1.0;
 
 #[derive(Debug, Clone)]
 pub struct ValleySettings {
@@ -35,6 +37,24 @@ pub struct ValleyTerrain {
     pub geodata_dir: PathBuf,
     /// A cell where a smaller share is known takes its height from the other surface.
     pub min_valid_pct: u8,
+    /// Without it the wind knows the height of a cell, but not the shape of the ground.
+    #[serde(default)]
+    pub wind: Option<ReliefWind>,
+}
+
+/// Library of the wind over the relief and where it meets the wind of the models.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReliefWind {
+    pub file: PathBuf,
+    /// Of the whole file.
+    pub sha256: Sha256Digest,
+    /// Where the wind of the models is taken, above the plain of the calculation.
+    pub height_m: f64,
+    /// Up to this speed there the library is not used.
+    pub from_ms: f64,
+    /// From this speed on it is used alone, in between both winds are mixed.
+    pub full_ms: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -148,6 +168,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     let terrain = ValleyTerrain {
         geodata_dir: check.path("terrain.geodata_dir", &raw.terrain.geodata_dir),
         min_valid_pct: raw.terrain.min_valid_pct,
+        wind: raw.terrain.wind.map(|wind| check_wind(&mut check, wind)),
     };
     check.range("terrain.min_valid_pct", terrain.min_valid_pct, 1..=100);
     check_network(&mut check, &raw.network);
@@ -169,6 +190,22 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
             link,
         });
     check.finish(settings)
+}
+
+fn check_wind(check: &mut Check<'_>, wind: ReliefWind) -> ReliefWind {
+    check.range("terrain.wind.height_m", wind.height_m, 500.0..=1500.0);
+    check.range("terrain.wind.from_ms", wind.from_ms, 0.0..=10.0);
+    check.range("terrain.wind.full_ms", wind.full_ms, 0.0..=20.0);
+    // Without a distance between them the wind would jump.
+    check.ensure(
+        wind.full_ms - wind.from_ms >= MIN_MIXING_MS,
+        "terrain.wind.full_ms",
+        format_args!("must be at least {MIN_MIXING_MS} above from_ms"),
+    );
+    ReliefWind {
+        file: check.path("terrain.wind.file", &wind.file),
+        ..wind
+    }
 }
 
 fn check_network(check: &mut Check<'_>, network: &ValleyNetwork) {

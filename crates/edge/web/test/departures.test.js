@@ -126,6 +126,12 @@ test('a gap is told and takes away only its own numbers', () => {
   assert.match(rows['Замечания'], /косвенная оценка/);
 });
 
+test('a wind without the relief is told in the remarks', () => {
+  const [card] = cardsOf({}, ({ point }) => { point.series[12].flags |= 1024; });
+  assert.ok(card, 'the mark is a known one');
+  assert.match(Object.fromEntries(rowsOf(card.main))['Замечания'], /рельеф в ветре учтён не полностью/);
+});
+
 test('an impossible value is told apart from a gap', () => {
   const [card] = cardsOf({}, ({ point }) => Object.assign(point.series[12], { gust: 0, wind_speed: 4.88, precip: 1e307 }));
   const [whole] = cardsOf();
@@ -173,6 +179,7 @@ test('answers that do not fit together give no cards', () => {
     ({ point }) => { point.series.pop(); },
     ({ point }) => { point.series[1].start = point.series[0].start; },
     ({ point }) => { point.series[0].flags = null; },
+    ({ point }) => { point.series[0].flags |= 2048; },
     ({ point }) => { point.series[0].gust = -32768; },
     ({ point }) => { point.series[0].t2 = NaN; },
     ({ manifest }) => { manifest.kind = 'operational'; },

@@ -98,7 +98,10 @@ impl Flags {
     pub const MISSING_INPUT: Self = Self(128);
     pub const PHASE_UNCERTAIN: Self = Self(256);
     pub const FALLBACK_DEM: Self = Self(512);
-    const KNOWN: i16 = 1023;
+    /// The wind does not know the shape of the ground, or not fully, though it is used in
+    /// other cells or hours of the release.
+    pub const WITHOUT_RELIEF: Self = Self(1024);
+    const KNOWN: i16 = 2047;
 
     pub fn code(self) -> i16 {
         self.0
@@ -170,6 +173,7 @@ mod tests {
             Flags::MISSING_INPUT,
             Flags::PHASE_UNCERTAIN,
             Flags::FALLBACK_DEM,
+            Flags::WITHOUT_RELIEF,
         ];
         let mut union = Flags::NONE;
         for (bit, flag) in all.into_iter().enumerate() {
@@ -179,7 +183,7 @@ mod tests {
             assert!(union.contains(flag));
         }
         assert_eq!(Flags::try_from(union.code()), Ok(union));
-        for code in [-1, 1024, i16::MAX, i16::MIN] {
+        for code in [-1, 2048, i16::MAX, i16::MIN] {
             assert_eq!(Flags::try_from(code), Err(CodeError(code)));
         }
     }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { CHARTS, rangeOf, runsOf } from '../plots.js';
 import {
-  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cellColor, cellValue, colorOf, credits, decode, describe,
+  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cautionOf, cellColor, cellValue, colorOf, credits, decode, describe,
   flagNames, frameOf, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, sourcesText, trust, valueAt,
   waterText, windText,
 } from '../data.js';
@@ -118,7 +118,7 @@ test('remarks of the hour are told apart from the limits of the method', () => {
   assert.deepEqual(passingNames(1 | 2 | 4 | 8 | 32 | 64 | 128), ['мало источников', 'не хватает входных данных']);
   assert.equal(lastingTexts(1 | 2 | 8 | 64).length, 2);
   // Every remark is told in one of the two places.
-  for (let bit = 0; bit < 10; bit += 1) {
+  for (let bit = 0; bit < 11; bit += 1) {
     if (bit !== 6) assert.equal(passingNames(1 << bit).length + lastingTexts(1 << bit).length, 1, String(bit));
   }
 });
@@ -139,8 +139,12 @@ test('a value of the map is that of its cell', () => {
 });
 
 test('layers of the wind tell that the shape of the ground is left out', () => {
-  const told = LAYERS.filter(({ caution }) => caution?.includes('Форма рельефа не учтена')).map(({ id }) => id);
-  assert.deepEqual(told, ['wind', 'gust', 'p_gust']);
+  const told = (manifest, text) => LAYERS.filter((one) => cautionOf(one, manifest).includes(text)).map(({ id }) => id);
+  const wind = ['wind', 'gust', 'p_gust'];
+  assert.deepEqual(told({}, 'Форма рельефа не учтена'), wind);
+  const manifest = { wind: 'relief-0123456789ab' };
+  assert.deepEqual(told(manifest, 'Форма рельефа не учтена'), []);
+  assert.deepEqual(told(manifest, 'Измерениями у хижины не проверен'), wind);
 });
 
 test('nights are those of Ala-Archa', () => {

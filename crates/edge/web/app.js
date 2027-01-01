@@ -1,7 +1,7 @@
 // The page: asks the node, decides what may be shown and spreads the chosen hour and point.
 
 import {
-  CELLS, LAYERS, REASONS, SIDE, STATES, STATION, agoText, bannerOf, calendar, cellValue, colorOf, credits,
+  CELLS, LAYERS, REASONS, SIDE, STATES, STATION, agoText, bannerOf, calendar, cautionOf, cellValue, colorOf, credits,
   decode, describe, glance, hourLabel, hourStart, lastingTexts, local, mark, moveOffset, number, passingNames, since, sourcesText, trust,
 } from './data.js';
 import { createMap } from './map.js';
@@ -362,7 +362,7 @@ function drawMap(layer, planes) {
   const inList = !MAIN.includes(layer.id);
   el('layer').value = inList ? layer.id : '';
   el('layer').classList.toggle('on', inList);
-  el('note').textContent = empty === CELLS ? 'Для этого часа слой не рассчитан.' : layer.caution ?? '';
+  el('note').textContent = empty === CELLS ? 'Для этого часа слой не рассчитан.' : cautionOf(layer, view.manifest);
   const { offset, cell } = state;
   const time = layer.interval ? `${hourLabel(view.manifest.anchor, offset, true)}: ` : '';
   const [text] = layer.id === 'none' ? [''] : [cellText(layer, planes, cell)];

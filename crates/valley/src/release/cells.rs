@@ -10,10 +10,11 @@ use std::thread;
 use thiserror::Error;
 
 use ala::core::{
-    Absent, HourAir, HourScenarios, PointHour, PointScenarios, Spot, Voice, chill, round_together,
+    Absent, HourAir, HourScenarios, Inflow, PointHour, PointScenarios, Relief, Spot, Voice, chill,
+    round_together,
 };
 use ala::domain::{Flags, Mode, Phase, SpeedUnit, TimeError, WindSpeed};
-use ala::geo::{Cell, Grid, LonLat, ProjectionError};
+use ala::geo::{Cell, Grid, LonLat, ProjectionError, SIDE};
 use ala::ingest::Models;
 use ala::wire::{Hour, HourField, ObjectEntry, PackError, Packed, Static, StaticField, ValueError};
 
@@ -86,6 +87,8 @@ pub struct Done {
     pub known: [usize; REQUIRED.len()],
     pub lost: Lost,
     pub used: Used,
+    /// Cells whose wind is only that over the relief.
+    pub over_relief: usize,
 }
 
 /// Values that the format cannot hold, they are missing in the object.
@@ -104,11 +107,25 @@ pub struct Used {
     borrowers: BTreeSet<usize>,
 }
 
+/// The air over the real ground: its heights and, when it is known, the flow around it.
+#[derive(Clone, Copy)]
+pub struct Surroundings<'a> {
+    pub ground: &'a Ground,
+    pub relief: Option<&'a Relief>,
+}
+
+/// Cells of an area with the place that stands for all of it.
+struct Area<'a> {
+    spots: Vec<(Cell, Spot)>,
+    /// Without a relief nothing needs the centre.
+    relief: Option<(&'a Relief, Spot)>,
+}
+
 /// Calculates all hours of the inputs. Every thread holds only the hours that share
 /// their water, and an hour is given away as soon as it is ready, in any order.
 pub fn calculate(
     models: &Models,
-    ground: &Ground,
+    Surroundings { ground, relief }: Surroundings<'_>,
     (grid, mode): (Grid, Mode),
     threads: u32,
     keep: impl Fn(&Packed) -> io::Result<()> + Sync,
@@ -122,12 +139,22 @@ pub fn calculate(
     let spots: Vec<_> = cells
         .map(|(cell, centre, height)| (cell, models.inputs.spot(centre, height)))
         .collect();
+    let middle = Cell::new(SIDE / 2, SIDE / 2);
+    let relief = match relief.zip(middle) {
+        // The wind is taken far above any ground, the height of the spot plays no part.
+        Some((relief, cell)) => {
+            let centre = LonLat::try_from(grid.center(cell))?;
+            Some((relief, models.inputs.spot(centre, 0.0)))
+        }
+        None => None,
+    };
+    let area = Area { spots, relief };
     let blocks = models.inputs.water_blocks();
     let next = AtomicUsize::new(0);
     let work = || {
         let mut done = Vec::new();
         while let Some(block) = blocks.get(next.fetch_add(1, Ordering::Relaxed)) {
-            done.extend(calculate_block(models, &spots, block, flags, &keep)?);
+            done.extend(calculate_block(models, &area, block, flags, &keep)?);
         }
         Ok::<_, CellsError>(done)
     };
@@ -152,6 +179,9 @@ struct Work<'a> {
     offset: u32,
     air: &'a HourAir<'a>,
     scenarios: HourScenarios<'a>,
+    /// Nothing when the wind stays as the models give it.
+    inflow: Option<Inflow<'a>>,
+    over_relief: usize,
     planes: Hour,
     lost: Lost,
     used: Used,
@@ -159,7 +189,7 @@ struct Work<'a> {
 
 fn calculate_block(
     models: &Models,
-    spots: &[(Cell, Spot)],
+    area: &Area<'_>,
     block: &Range<u32>,
     flags: Flags,
     keep: impl Fn(&Packed) -> io::Result<()>,
@@ -171,6 +201,8 @@ fn calculate_block(
             offset,
             air,
             scenarios: models.ensembles.hour(air)?,
+            inflow: (area.relief.as_ref()).and_then(|(relief, centre)| air.inflow(relief, centre)),
+            over_relief: 0,
             planes: Hour::missing(),
             lost: Lost::default(),
             used: Used::default(),
@@ -178,8 +210,22 @@ fn calculate_block(
     });
     let mut hours = hours.collect::<Result<Vec<_>, TimeError>>()?;
 
-    for (cell, spot) in spots {
-        let points = hours.iter().map(|hour| hour.air.at(spot));
+    for (cell, spot) in &area.spots {
+        let points = hours.iter_mut().map(|hour| {
+            let point = hour.air.at(spot);
+            if area.relief.is_none() {
+                return point;
+            }
+            let inflow = hour.inflow.as_ref();
+            let changed = hour.air.over_relief(point, (spot, *cell), inflow);
+            if changed.wind.flags.contains(Flags::WITHOUT_RELIEF) {
+                // The models of the usual wind have given their part too.
+                hour.used.add_wind(&point);
+            } else {
+                hour.over_relief += 1;
+            }
+            changed
+        });
         let points = shown_together(points.collect(), spot);
         for (hour, point) in hours.iter_mut().zip(&points) {
             let scenarios = hour.scenarios.at(spot);
@@ -202,6 +248,7 @@ fn calculate_block(
             known,
             lost: hour.lost,
             used: hour.used,
+            over_relief: hour.over_relief,
         })
     });
     done.collect()
@@ -328,6 +375,14 @@ impl Used {
         }
     }
 
+    fn add_wind(&mut self, point: &PointHour) {
+        let wind = point.wind.voices.iter().flatten().map(|voice| voice.run);
+        let gusts = point.gust_voices.iter().flatten();
+        for run in wind.chain(gusts.map(|one| one.voice.run)) {
+            self.runs.insert(run);
+        }
+    }
+
     fn add_lenders(&mut self, models: &Models) {
         for &run in &self.borrowers {
             self.runs.extend(models.inputs.lenders(run));
@@ -441,8 +496,11 @@ mod tests {
             objects.lock().unwrap().push((packed.entry.id, bytes));
             Ok(())
         };
-        let ground = ground();
-        let done = calculate(&models(node), &ground, (grid(), mode), threads, keep).unwrap();
+        let around = Surroundings {
+            ground: &ground(),
+            relief: None,
+        };
+        let done = calculate(&models(node), around, (grid(), mode), threads, keep).unwrap();
         let objects = objects.into_inner().unwrap();
         let hour = |one: Done| {
             let (_, bytes) = objects.iter().find(|(id, _)| *id == one.entry.id).unwrap();

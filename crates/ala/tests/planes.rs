@@ -193,7 +193,7 @@ fn bounds_hold_for_writing_and_reading() {
             HourField::Gust | HourField::Precip | HourField::Ps => (0, i16::MAX),
             HourField::Phase => (0, 4),
             HourField::SnowState => (0, 5),
-            HourField::Flags => (0, 1023),
+            HourField::Flags => (0, 2047),
             _ => (-i16::MAX, i16::MAX),
         };
         for number in [

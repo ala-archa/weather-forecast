@@ -140,6 +140,7 @@ impl Release {
             grid: Grid::new(GRID.0, GRID.1),
             algorithm: "synthetic-v1".to_owned(),
             terrain: "cop30-demo-rgi7".to_owned(),
+            wind: None,
             sources: vec![SourceRun {
                 id: "synthetic".parse()?,
                 init: ANCHOR.parse()?,

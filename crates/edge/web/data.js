@@ -42,8 +42,15 @@ const scale = (id, name, unit, min, max, fields = [id], more = {}) =>
   ({ id, name, unit, min, max, fields, colors: BLUE, ...more });
 const cold = { colors: AROUND_ZERO, step: 2 };
 const interval = { interval: true };
+/** Layers of the wind, what is told about them depends on the release. */
+const windy = { windy: true };
 /** Models see the height of a place, not the shape of the ground around it. */
-const flat = { caution: 'Форма рельефа не учтена: на гребнях и перевалах может дуть сильнее.' };
+const FLAT = 'Форма рельефа не учтена: на гребнях и перевалах может дуть сильнее.';
+const OVER_RELIEF = 'Ветер рассчитан с учётом рельефа. Измерениями у хижины не проверен, в тихую морозную погоду неточен. '
+  + 'Где рельеф учтён не полностью, об этом сказано в замечаниях.';
+
+/** What has to be known about a layer before it is believed. */
+export const cautionOf = (layer, manifest) => (layer.windy ? (manifest.wind ? OVER_RELIEF : FLAT) : '');
 
 /**
  * Everything that can be chosen. Scales are constant, so hours can be compared.
@@ -54,9 +61,9 @@ export const LAYERS = [
   scale('t_p10', 'Температура, холодный вариант (10 %)', '°C', -36, 18, ['t_p10'], cold),
   scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -36, 18, ['t_p90'], cold),
   scale('chill', 'Ветроохлаждение', '°C', -36, 18, ['chill'], cold),
-  scale('wind', 'Ветер', 'м/с', 0, 24, ['u10', 'v10'], { ...flat, colors: CALM_TO_STORM, step: 2 }),
-  scale('gust', 'Порывы', 'м/с', 0, 36, ['gust'], { ...interval, ...flat, colors: CALM_TO_STORM, step: 3 }),
-  scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...flat }),
+  scale('wind', 'Ветер', 'м/с', 0, 24, ['u10', 'v10'], { ...windy, colors: CALM_TO_STORM, step: 2 }),
+  scale('gust', 'Порывы', 'м/с', 0, 36, ['gust'], { ...interval, ...windy, colors: CALM_TO_STORM, step: 3 }),
+  scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...windy }),
   scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], { ...interval, colors: WATER }),
   scale('p_wet', 'Вероятность осадков', '%', 0, 100, ['p_wet'], interval),
   scale('phase', 'Фаза осадков', '', 0, 0, ['phase'], {
@@ -86,6 +93,7 @@ const FLAGS = [
   'разделено по часам',
   'косвенная оценка', 'вероятности не калиброваны', 'демонстрационные данные',
   'не хватает входных данных', 'фаза неточна', 'запасной рельеф',
+  'рельеф в ветре учтён не полностью',
 ];
 const SYNTHETIC = 64;
 /** Limits of the method that hold for every release, told once and not with every hour. */

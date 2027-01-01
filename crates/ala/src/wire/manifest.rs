@@ -40,6 +40,8 @@ pub struct Draft {
     pub grid: Grid,
     pub algorithm: String,
     pub terrain: String,
+    /// What has brought the shape of the ground into the wind, absent when nothing has.
+    pub wind: Option<String>,
     pub sources: Vec<SourceRun>,
 }
 
@@ -119,7 +121,9 @@ impl Manifest {
             return Err(ManifestError::Schema(json.schema));
         }
         let grid = json.grid.0.check()?;
-        for (field, name) in [("algorithm", &json.algorithm), ("terrain", &json.terrain)] {
+        let names = [("algorithm", &json.algorithm), ("terrain", &json.terrain)];
+        let wind = json.wind.iter().map(|wind| ("wind", wind));
+        for (field, name) in names.into_iter().chain(wind) {
             if !is_name(name, NAME_MAX_LEN, b"_.-") {
                 return Err(ManifestError::Name(field));
             }
@@ -147,6 +151,7 @@ impl Manifest {
                 grid,
                 algorithm: json.algorithm,
                 terrain: json.terrain,
+                wind: json.wind,
                 sources,
             },
             objects,
@@ -175,6 +180,7 @@ impl Manifest {
             }),
             algorithm: release.algorithm,
             terrain: release.terrain,
+            wind: release.wind,
             sources: release.sources.into_iter().map(Object).collect(),
             objects: objects.into_iter().map(Object).collect(),
         };
@@ -295,6 +301,12 @@ struct Body {
     grid: Object<GridBody>,
     algorithm: String,
     terrain: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    wind: Option<String>,
     sources: Vec<Object<SourceRun>>,
     objects: Vec<Object<ObjectEntry>>,
 }
@@ -320,6 +332,11 @@ impl GridBody {
             Err(ManifestError::Grid)
         }
     }
+}
+
+/// A value that may be left out, but not replaced by `null`.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// A plain enum would also be read from `{"synthetic": null}`.

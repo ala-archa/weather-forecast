@@ -445,3 +445,26 @@ fn contracts_agree_with_each_other_and_with_the_code() {
         assert_eq!(document["components"]["schemas"]["Manifest"], schema);
     }
 }
+
+#[test]
+fn way_of_the_wind_may_be_left_out_but_not_empty() {
+    let plain = Manifest::parse(DEMO.to_vec()).unwrap();
+    assert_eq!(plain.release().wind, None);
+    // Without it nothing in the document tells about it.
+    let again = Manifest::build(plain.release().clone(), plain.objects().to_vec()).unwrap();
+    assert!(!String::from_utf8_lossy(again.body()).contains("wind"));
+
+    let named = |wind: Value| {
+        let mut manifest = demo();
+        manifest["wind"] = wind;
+        parse(&manifest)
+    };
+    let manifest = named(json!("relief-0123456789ab")).unwrap();
+    let release = manifest.release();
+    assert_eq!(release.wind.as_deref(), Some("relief-0123456789ab"));
+    let again = Manifest::build(release.clone(), manifest.objects().to_vec()).unwrap();
+    assert_eq!(again.release(), release);
+    for wrong in [json!(null), json!(""), json!("a b"), json!(1), json!([])] {
+        assert!(named(wrong.clone()).is_err(), "{wrong}");
+    }
+}

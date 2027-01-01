@@ -51,6 +51,7 @@ impl Sample {
             grid: Grid::new(459_531, 4_710_825),
             algorithm: "test".to_owned(),
             terrain: "test".to_owned(),
+            wind: None,
             sources: vec![SourceRun {
                 id: "test".parse().unwrap(),
                 init: "2026-01-01T00:00:00Z".parse().unwrap(),

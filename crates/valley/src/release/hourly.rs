@@ -14,13 +14,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use ala::config::{LabRun, Loaded, ValleySettings};
+use ala::core::Relief;
 use ala::domain::{Seq, UtcHour, UtcInstant};
 use ala::geo::CELLS;
 use ala::node::{SharedClock, log};
 use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore, read_bounded};
 
-use super::cells::Ground;
-use super::{Built, build, ground};
+use super::cells::{Ground, Surroundings};
+use super::{Built, build, ground, relief};
 use crate::diary::Diary;
 use crate::outbox_of;
 
@@ -40,6 +41,7 @@ pub fn start(
             Some(lab) => ground_of_stand(lab)?,
             None => ground(&config.node.terrain.geodata_dir, &config.project)?,
         },
+        relief: relief(config)?,
         store: SnapshotStore::open(root, mode)?,
         catalog: Catalog::open(root, mode)?,
         reader: ReleaseReader::new(outbox_of(&config.node)),
@@ -78,6 +80,7 @@ fn ground_of_stand(lab: &LabRun) -> Result<Ground, Box<dyn Error>> {
 struct Worker {
     config: Loaded<ValleySettings>,
     ground: Ground,
+    relief: Option<Relief>,
     store: SnapshotStore,
     catalog: Catalog,
     outbox: ReleaseStore,
@@ -142,7 +145,10 @@ impl Worker {
         let built = build(
             &self.config,
             (&self.store, &self.catalog),
-            &self.ground,
+            Surroundings {
+                ground: &self.ground,
+                relief: self.relief.as_ref(),
+            },
             cutoff,
             &self.unfinished,
             last,

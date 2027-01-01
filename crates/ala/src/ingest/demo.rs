@@ -80,11 +80,11 @@ fn message(run: UtcSecond, raw: RawMessage) -> Result<Message, DecodeError> {
     let unit: SourceUnit = raw.unit.parse().map_err(error)?;
     let expected = match raw.variable.as_str() {
         "2t" | "2d" => SourceUnit::Kelvin,
-        "10u" | "10v" | "10fg" => SourceUnit::MetrePerSecond,
+        "10u" | "10v" | "10fg" | "u" | "v" => SourceUnit::MetrePerSecond,
         "sp" => SourceUnit::Pascal,
         "tcc" => SourceUnit::Percent,
         // Height of the model surface, it belongs to the whole run.
-        "orog" => SourceUnit::Metre,
+        "orog" | "gh" => SourceUnit::Metre,
         "tp" => SourceUnit::KilogramPerSquareMetre,
         other => return Err(error(format!("unknown variable {other:?}"))),
     };

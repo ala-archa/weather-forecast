@@ -3,17 +3,18 @@
 use std::ops::Range;
 
 use super::blend::{Absent, Blend, Mean, Voice, completeness};
-use super::column::{self, Column, Estimate, Missing, Surface, TEMPERATURE_M, WIND_M};
+use super::column::{self, Column, Estimate, Missing, Surface, TEMPERATURE_M, WIND_M, between};
 use super::humidity::{Humidity, relative_humidity, wet_bulb};
 use super::interval::{Total, amount_over, gust_of_hour, share, stitch};
 use super::moment::Series;
+use super::relief::{CellWind, Flow, Relief};
 use super::snow::{Crossing, is_half, phase};
 use super::wind::{Gust, GustKind, published_gust};
 use crate::domain::{
     Family, Flags, Interval, Phase, Pressure, PressureUnit, SnowState, SpeedUnit, TimeError,
     UtcHour, UtcSecond, WindSpeed, WindVector,
 };
-use crate::geo::{Fit, LonLat, Mesh, Stencil};
+use crate::geo::{Cell, Fit, LonLat, Mesh, Stencil};
 
 const FAMILIES: usize = Family::ALL.len();
 pub(super) const HOUR_S: i64 = 3600;
@@ -479,6 +480,36 @@ fn falling(
     (snowline, phase)
 }
 
+/// Wind of the models high above the area during one hour, the same for all its cells.
+#[derive(Debug, Clone, Copy)]
+pub struct Inflow<'a> {
+    relief: &'a Relief,
+    /// Weight of the wind over the relief, above 0 and at most 1.
+    share: f64,
+    /// A family without levels of pressure has none.
+    flows: [Result<(Voice<2>, Flow), Absent>; FAMILIES],
+}
+
+impl Inflow<'_> {
+    /// Whether nothing is left of the wind that does not know the relief.
+    pub fn is_full(&self) -> bool {
+        self.share >= 1.0
+    }
+
+    /// Winds of the families in a cell. All or none, otherwise neighbours would be made of
+    /// different models.
+    fn winds(&self, cell: Cell) -> Option<[Result<(Voice<2>, CellWind), Absent>; FAMILIES]> {
+        let mut winds = [Err(Absent::NoRun); FAMILIES];
+        for (wind, flow) in winds.iter_mut().zip(&self.flows) {
+            *wind = match flow {
+                Ok((voice, flow)) => Ok((*voice, self.relief.wind(flow, cell)?)),
+                Err(reason) => Err(*reason),
+            };
+        }
+        Some(winds)
+    }
+}
+
 type Base<const N: usize> = Result<Voice<N>, Absent>;
 
 /// Values of one family that come from the state of the air.
@@ -506,25 +537,8 @@ impl HourAir<'_> {
         let water = Blend::new([0, 1, 2].map(|family| self.water(spot, family)));
         let amount = water.values.map(|[amount]| amount);
 
-        let gust_voices = [0, 1, 2].map(|family| self.gust(spot, family));
-        let gust = wind.values.and_then(|[u, v]| {
-            let wind = WindVector::new(u, v).ok()?.speed();
-            joined_gust(wind, &gust_voices)
-        });
-        let kind = gust.map(|gust| gust.kind);
-        let mut gust_flags = Flags::NONE;
-        let (mut present, mut used) = (0, 0);
-        for one in gust_voices.iter().flatten() {
-            present += 1;
-            if Some(one.kind) == kind {
-                used += 1;
-                gust_flags |= one.voice.flags;
-            }
-        }
-        gust_flags |= completeness(present, used);
-        if kind == Some(GustKind::Proxy) {
-            gust_flags |= Flags::PROXY;
-        }
+        let gust_voices = [0, 1, 2].map(|family| self.gust(spot, family, None));
+        let (gust, gust_flags) = joined_gust(speed_of(wind.values), &gust_voices);
 
         let melting = self.line(spot, &self.at_middle, Column::snowline);
         let (snowline, phase) = falling(amount, wet_bulb, spot, melting);
@@ -546,6 +560,114 @@ impl HourAir<'_> {
             snowline,
             freezing: self.line(spot, &self.at_start, Column::freezing),
             phase,
+        }
+    }
+
+    /// The wind that the relief of the whole area meets, taken above its `centre`. Nothing
+    /// when it is too weak or not known.
+    pub fn inflow<'a>(&self, relief: &'a Relief, centre: &Spot) -> Option<Inflow<'a>> {
+        let free = Family::ALL.map(|family| self.free_wind(centre, family, relief.height_m()));
+        let (mut sum, mut count) = (0.0, 0.0);
+        for voice in free.iter().flatten() {
+            let [u, v] = voice.values;
+            sum += u.hypot(v);
+            count += 1.0;
+        }
+        let share = relief.share(if count > 0.0 { sum / count } else { 0.0 });
+        if share <= 0.0 {
+            return None;
+        }
+        let mut flows = [Err(Absent::NoRun); FAMILIES];
+        for (flow, voice) in flows.iter_mut().zip(free) {
+            *flow = match voice {
+                Ok(voice) => Ok((voice, relief.flow(voice.values))),
+                Err(reason) => Err(reason),
+            };
+        }
+        Some(Inflow {
+            relief,
+            share,
+            flows,
+        })
+    }
+
+    /// From the best run of the family that knows it.
+    fn free_wind(&self, spot: &Spot, family: Family, height: f64) -> Result<Voice<2>, Absent> {
+        let mut found = Err(Absent::NoRun);
+        for &run in &self.inputs.families[family as usize] {
+            let next = self.mean(spot, run, |node| {
+                let air = self.at_start[run].get(node).and_then(Option::as_ref);
+                let wind = air.ok_or(Missing::NotGiven)?.column.free_wind(height)?;
+                Ok(wind.map(|wind| [wind.u(), wind.v()]))
+            });
+            prefer(&mut found, next);
+            if found.is_ok() {
+                break;
+            }
+        }
+        found
+    }
+
+    /// The same hour with the wind and the gust that the relief makes of the inflow. Where
+    /// it is not known, they stay and are marked. Weak inflows are between the two, then the
+    /// voices are only those of the relief.
+    ///
+    /// The height of the cell is already in the calculation of the flow and is not used.
+    pub fn over_relief(
+        &self,
+        mut hour: PointHour,
+        (spot, cell): (&Spot, Cell),
+        inflow: Option<&Inflow<'_>>,
+    ) -> PointHour {
+        let found = inflow.and_then(|inflow| Some((inflow.share, inflow.winds(cell)?)));
+        let Some((share, winds)) = found else {
+            hour.wind.flags |= Flags::WITHOUT_RELIEF;
+            return hour;
+        };
+        let (mut speeds, mut whirls, mut count) = (0.0, 0.0, 0.0);
+        for (_, local) in winds.iter().flatten() {
+            let [u, v] = local.wind;
+            speeds += u.hypot(v);
+            whirls += local.gust;
+            count += 1.0;
+        }
+        let (mean, whirls) = (speeds / count, whirls / count);
+        let mut wind = Blend::new(winds.map(|one| {
+            one.map(|(voice, local)| Voice {
+                values: local.wind,
+                ..voice
+            })
+        }));
+
+        // A family without a wind of its own still knows what its gust adds to the wind.
+        let gust_voices = [0, 1, 2].map(|family: usize| {
+            let own = winds[family].map_or(mean, |(_, local)| local.wind[0].hypot(local.wind[1]));
+            self.gust(spot, family, speed(own))
+        });
+        let (mut gust, mut gust_flags) = joined_gust(speed_of(wind.values), &gust_voices);
+        // Behind a ridge the mean wind is weak and the gusts are not.
+        if let (Some(gust), Some(least)) = (&mut gust, speed(whirls))
+            && least > gust.speed
+        {
+            *gust = Gust {
+                speed: least,
+                kind: GustKind::Proxy,
+            };
+            gust_flags |= Flags::PROXY;
+        }
+
+        if share < 1.0 {
+            wind.values = mixed(hour.wind.values, wind.values, share);
+            wind.flags |= hour.wind.flags | Flags::WITHOUT_RELIEF;
+            gust = mixed_gust(speed_of(wind.values), hour.gust, gust, share);
+            gust_flags |= hour.gust_flags;
+        }
+        PointHour {
+            wind,
+            gust,
+            gust_flags,
+            gust_voices,
+            ..hour
         }
     }
 
@@ -738,7 +860,13 @@ impl HourAir<'_> {
         self.start
     }
 
-    fn gust(&self, spot: &Spot, family: usize) -> Result<GustVoice, Absent> {
+    /// Takes the mean wind of the place when it is known better than from the heights.
+    fn gust(
+        &self,
+        spot: &Spot,
+        family: usize,
+        wind: Option<WindSpeed>,
+    ) -> Result<GustVoice, Absent> {
         let served = &self.inputs.gusts[family];
         let window = served.at(self.number).ok_or(self.no_period(family))?;
         let hour = Interval::hour(self.start).map_err(|_| Absent::NoPeriod)?;
@@ -757,8 +885,17 @@ impl HourAir<'_> {
             let gust = gust.ok_or(Missing::NotGiven)?;
             let air = self.at_start[window.run].get(node).and_then(Option::as_ref);
             let air = air.ok_or(Missing::NotGiven)?;
-            let local = air.column.wind(spot.ground + WIND_M)?;
-            let moved = gust.moved(air.wind.ok_or(Missing::NotGiven)?, local.value.speed());
+            let local = match wind {
+                Some(value) => Estimate {
+                    value,
+                    flags: Flags::NONE,
+                },
+                None => {
+                    let wind = air.column.wind(spot.ground + WIND_M)?;
+                    wind.map(WindVector::speed)
+                }
+            };
+            let moved = gust.moved(air.wind.ok_or(Missing::NotGiven)?, local.value);
             let moved = moved.ok_or(Missing::NotPhysical)?;
             kind = moved.kind;
             Ok(Estimate {
@@ -777,12 +914,12 @@ impl HourAir<'_> {
         })
     }
 
-    fn mean(
+    fn mean<const N: usize>(
         &self,
         spot: &Spot,
         run: usize,
-        mut value: impl FnMut(usize) -> Result<Estimate<[f64; 1]>, Missing>,
-    ) -> Result<Voice<1>, Absent> {
+        mut value: impl FnMut(usize) -> Result<Estimate<[f64; N]>, Missing>,
+    ) -> Result<Voice<N>, Absent> {
         let stencil = spot.stencil(self.inputs.runs[run].mesh);
         let stencil = stencil.ok_or(Absent::FarNodes)?;
         let mut mean = Mean::new(remark(stencil));
@@ -868,7 +1005,68 @@ fn humidity(air: &Blend<3>) -> Option<f64> {
     relative_humidity(temperature, vapour)
 }
 
-fn joined_gust(wind: WindSpeed, voices: &[Result<GustVoice, Absent>; FAMILIES]) -> Option<Gust> {
+fn speed_of(wind: Option<[f64; 2]>) -> Option<WindSpeed> {
+    let [u, v] = wind?;
+    Some(WindVector::new(u, v).ok()?.speed())
+}
+
+/// Between two winds, or the only one that is known.
+fn mixed(one: Option<[f64; 2]>, other: Option<[f64; 2]>, share: f64) -> Option<[f64; 2]> {
+    match (one, other) {
+        (Some([u, v]), Some([other_u, other_v])) => {
+            Some([between(u, other_u, share), between(v, other_v, share)])
+        }
+        (one, other) => one.or(other),
+    }
+}
+
+fn mixed_gust(
+    wind: Option<WindSpeed>,
+    one: Option<Gust>,
+    other: Option<Gust>,
+    share: f64,
+) -> Option<Gust> {
+    let gust = match (one, other) {
+        (Some(one), Some(other)) => Gust {
+            speed: speed(between(one.speed.ms(), other.speed.ms(), share))?,
+            kind: if one.kind == other.kind {
+                one.kind
+            } else {
+                GustKind::Proxy
+            },
+        },
+        (one, other) => one.or(other)?,
+    };
+    Some(Gust {
+        speed: wind.filter(|wind| *wind > gust.speed).unwrap_or(gust.speed),
+        ..gust
+    })
+}
+
+/// The gust of all families with the remarks about those that it is made of.
+fn joined_gust(
+    wind: Option<WindSpeed>,
+    voices: &[Result<GustVoice, Absent>; FAMILIES],
+) -> (Option<Gust>, Flags) {
+    let gust = wind.and_then(|wind| gust_above(wind, voices));
+    let kind = gust.map(|gust| gust.kind);
+    let mut flags = Flags::NONE;
+    let (mut present, mut used) = (0, 0);
+    for one in voices.iter().flatten() {
+        present += 1;
+        if Some(one.kind) == kind {
+            used += 1;
+            flags |= one.voice.flags;
+        }
+    }
+    flags |= completeness(present, used);
+    if kind == Some(GustKind::Proxy) {
+        flags |= Flags::PROXY;
+    }
+    (gust, flags)
+}
+
+fn gust_above(wind: WindSpeed, voices: &[Result<GustVoice, Absent>; FAMILIES]) -> Option<Gust> {
     let calm = Gust {
         speed: wind,
         kind: GustKind::Proxy,

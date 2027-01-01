@@ -30,6 +30,7 @@ mod place;
 mod profile;
 mod rain;
 mod rain_training;
+mod relief;
 mod scenarios;
 mod score;
 mod shift;
@@ -68,7 +69,7 @@ pub use self::drift::{Drift, DriftWay, PastError, drifts};
 pub use self::facts::at_least;
 pub use self::fading::{SLICES, faded, median, short_error};
 pub use self::forecast::{
-    GustVoice, HourAir, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
+    GustVoice, HourAir, Inflow, Inputs, LevelSeries, Line, ModelRun, Node, PointHour, Spot,
 };
 pub use self::gap::Remembered;
 pub use self::ground::{Areas, CLASSES, ClassError, ClassMap, Ground, GroundState, Seen};
@@ -85,6 +86,7 @@ pub use self::place::{Control, Outline, PlaceFacts, Slope, Variant, drop_m, ligh
 pub use self::profile::{Profile, ProfileError, ProfileLevel, Unusable};
 pub use self::rain::{RainFit, RegionChances, mark_weight};
 pub use self::rain_training::{RainDay, RainTrainingError, TrainedRain, train_rain};
+pub use self::relief::{Anchor, Relief, ReliefError};
 pub use self::scenarios::{
     EnsembleRun, EnsembleVoice, Ensembles, HourScenarios, Member, PointScenarios, Scenarios,
     Thresholds,

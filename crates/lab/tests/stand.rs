@@ -13,16 +13,21 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ala::config::EDGE_HOST;
+use ala::config::{EDGE_HOST, load_valley};
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Interval, Level, Mode, Origin,
     Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcInstant, UtcSecond,
 };
+use ala::geo::Cell;
 use ala::ingest::{Excerpt, IFS_ENSEMBLE, IFS_GRID};
 use ala::store::{Catalog, Event, EventLog, OutingEntry, OutingLog, SnapshotStore};
 
+#[path = "../../ala/tests/common/relief.rs"]
+mod library;
 #[path = "stand/rollback.rs"]
 mod rollback;
+
+use library::{Library, Parts, UNKNOWN};
 
 const LAB: &str = env!("CARGO_BIN_EXE_lab");
 const SPEC: &str = concat!(
@@ -2239,6 +2244,135 @@ fn published_release_does_not_depend_on_the_candidates() {
         assert_eq!(numbers(stand), [1, 0, 1]);
         assert_eq!(told_events(stand).1, [1], "{name}");
     }
+}
+
+/// The runs of the stand have only the surface. This adds a wind high above the ground.
+fn add_free_wind(stand: &Stand) {
+    let index = fs::read(stand.state("models/index.json")).unwrap();
+    let index: serde_json::Value = serde_json::from_slice(&index).unwrap();
+    for item in index["items"].as_array().unwrap() {
+        let path = stand.state("models").join(item["file"].as_str().unwrap());
+        let mut run: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let messages = run["messages"].as_array_mut().unwrap();
+        let moments = messages.iter().filter(|one| one["variable"] == "10u");
+        let moments: Vec<_> = moments.cloned().collect();
+        for moment in moments {
+            for (hpa, height) in [(700, 3000.0), (500, 5600.0)] {
+                for (variable, unit, value) in [
+                    ("gh", "m", height),
+                    ("u", "m s**-1", 12.0),
+                    ("v", "m s**-1", 5.0),
+                ] {
+                    let mut level = moment.clone();
+                    level["variable"] = variable.into();
+                    level["unit"] = unit.into();
+                    level["level"] = serde_json::json!({ "pressure_hpa": hpa });
+                    for node in level["nodes"].as_array_mut().unwrap() {
+                        node["value"] = value.into();
+                    }
+                    messages.push(level);
+                }
+            }
+        }
+        fs::write(&path, run.to_string()).unwrap();
+    }
+}
+
+/// The library of the wind over the relief is switched on and off in the settings of the
+/// valley alone. Afterwards nothing tells that it has ever been there.
+#[test]
+fn wind_over_the_relief_is_switched_on_and_off_again() {
+    let stand = Stand::with_models("relief");
+    add_free_wind(&stand);
+    stand.up();
+    stand.wait_for(FIRST_RUN);
+    stand.advance(1);
+    wait_for_active(&stand, 1);
+    let first = published(&stand, 1);
+    assert!(first.manifest.get("wind").is_none());
+
+    stand.down();
+    // The copy goes on from the same state and never has a library.
+    let twin = Stand {
+        dir: stand.dir.with_file_name("relief-twin"),
+    };
+    if twin.dir.exists() {
+        fs::remove_dir_all(&twin.dir).unwrap();
+    }
+    let (from, to) = (stand.dir.display(), twin.dir.display());
+    assert!(sh(&format!("cp -a '{from}' '{to}'")).status.success());
+    let both = [&stand, &twin];
+
+    // Nothing is left of the wind, so it cannot be mistaken for the usual one.
+    let config = ["project.yaml", "valley.yaml"].map(|name| stand.dir.join("config").join(name));
+    let grid = load_valley(&config[0], &config[1]).unwrap();
+    let calm: Parts = (0.0, 0.0, 0.0, 0);
+    let mut library = Library::even(grid.project.area.grid(), &[calm; 8]);
+    // The second of the two places that are asked below.
+    let unknown = Cell::new(184, 134).unwrap();
+    for (_, cells) in &mut library.directions {
+        cells[unknown.index()] = UNKNOWN;
+    }
+    let library = library.bytes();
+    let digest = Sha256Digest::of(&library).to_string();
+    let file = stand.dir.join("wind.bin");
+    fs::write(&file, library).unwrap();
+    let plain = "  min_valid_pct: 80\n";
+    let with_relief = format!(
+        "{plain}  wind: {{file: '{}', sha256: \"{digest}\", height_m: 1000, from_ms: 0, full_ms: 1}}\n",
+        file.display()
+    );
+    stand.configure("valley", &[(plain, &with_relief)]);
+    for one in both {
+        one.up();
+        one.advance(1);
+        wait_for_active(one, 2);
+    }
+    let name = format!("relief-{}", &digest[..12]);
+    assert!(stand.log("valley").contains(&format!("the wind is {name}")));
+    let (changed, usual) = (published(&stand, 2), published(&twin, 2));
+    assert_eq!(changed.manifest["wind"], *name);
+    assert!(usual.manifest.get("wind").is_none());
+    assert!(changed.objects != usual.objects);
+    // Both the release and its points are answers of the map.
+    assert_eq!(changed.answers[3]["wind"], *name);
+    for (place, is_known) in [(1, true), (2, false)] {
+        let hours = |answers: &[serde_json::Value]| answers[place]["series"].clone();
+        let (found, usual) = (hours(&changed.answers), hours(&usual.answers));
+        let pairs = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(usual.as_array().unwrap());
+        for (hour, usual) in pairs {
+            let marks = hour["flags"].as_u64().unwrap() & 1024;
+            assert_eq!(marks == 0, is_known, "{hour}");
+            assert_eq!(hour["wind_speed"] == 0.0, is_known, "{hour}");
+            assert_eq!(
+                hour["wind_speed"] == usual["wind_speed"],
+                !is_known,
+                "{hour}"
+            );
+            assert_eq!(hour["t2"], usual["t2"]);
+            assert_eq!(hour["precip"], usual["precip"]);
+        }
+    }
+
+    stand.valley("off");
+    twin.valley("off");
+    stand.configure("valley", &[(&with_relief, plain)]);
+    // Not even the file is needed any more.
+    fs::remove_file(file).unwrap();
+    for one in both {
+        one.valley("on");
+        one.advance(1);
+        wait_for_active(one, 3);
+    }
+    let (found, wanted) = (published(&stand, 3), published(&twin, 3));
+    assert_eq!(found.manifest, wanted.manifest);
+    assert!(found.objects == wanted.objects, "objects");
+    assert!(found.received == wanted.received, "received objects");
+    assert_eq!(found.answers, wanted.answers);
 }
 
 /// J20: the forecasts for whole outings change nothing that is published, whether they are
