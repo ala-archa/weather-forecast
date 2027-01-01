@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, ETAG, HeaderValue, IF_NONE_MATCH, VARY,
+    X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -23,6 +24,10 @@ use tokio_rustls::TlsAcceptor;
 
 use ala::domain::Sha256Digest;
 use ala::node::log;
+
+mod gzip;
+
+pub use gzip::{PAGE_LEVEL, gzip};
 
 /// Pause after a failed accept, for example when no file descriptors are left.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
@@ -172,6 +177,9 @@ pub const JSON: &str = "application/json";
 pub const JPEG: &str = "image/jpeg";
 pub const BINARY: &str = "application/octet-stream";
 
+/// A shorter JSON goes in one packet anyway.
+const PACKED_FROM: usize = 1000;
+
 /// JSON that must not be kept by the client.
 pub fn changing_json(status: StatusCode, body: Vec<u8>) -> Response {
     let mut response = respond(status, "no-store", body);
@@ -179,8 +187,8 @@ pub fn changing_json(status: StatusCode, body: Vec<u8>) -> Response {
     response
 }
 
-fn respond(status: StatusCode, cache: &'static str, body: Vec<u8>) -> Response {
-    let mut response = Response::new(Body::from(body));
+fn respond(status: StatusCode, cache: &'static str, body: impl Into<Body>) -> Response {
+    let mut response = Response::new(body.into());
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
@@ -193,33 +201,119 @@ fn set_type(response: &mut Response, content_type: &'static str) {
     response.headers_mut().insert(CONTENT_TYPE, value);
 }
 
+/// Like [`changing_json`], but packed for a client that takes it. Packing needs the processor,
+/// so this belongs into [`blocking`].
+pub fn packed_json(body: Vec<u8>, headers: &HeaderMap) -> Result<Response, Refusal> {
+    let is_packed = body.len() >= PACKED_FROM && gzip::is_accepted(headers);
+    let body = if is_packed {
+        gzip(&body, gzip::ANSWER_LEVEL).map_err(|_| Refusal::INTERNAL)?
+    } else {
+        body
+    };
+    let mut response = changing_json(StatusCode::OK, body);
+    describe_forms(&mut response, is_packed);
+    Ok(response)
+}
+
+/// Names the form of an answer that could have had another one.
+fn describe_forms(response: &mut Response, is_packed: bool) {
+    let headers = response.headers_mut();
+    headers.insert(VARY, HeaderValue::from_static("accept-encoding"));
+    if is_packed {
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+}
+
 /// Bytes that never change, identified by a tag.
 ///
-/// The client may keep them but has to ask before every use: the time to show them
+/// The client may keep them. Mostly it has to ask before every use: the time to show them
 /// ends, although the bytes stay the same.
 #[derive(Debug)]
 pub struct Tagged {
-    pub tag: Tag,
+    pub form: Form,
     pub content_type: &'static str,
-    /// Absent when the client has them already.
-    pub body: Option<Vec<u8>>,
+    pub cache: &'static str,
+    /// In the agreed form. Absent when the client has them already.
+    pub body: Option<Bytes>,
 }
+
+/// The client may keep the answer but has to ask before every use.
+pub const ASK: &str = "no-cache";
 
 impl IntoResponse for Tagged {
     fn into_response(self) -> Response {
-        let Ok(tag) = HeaderValue::from_str(&self.tag.0) else {
+        let Ok(tag) = HeaderValue::from_str(&self.form.tag.0) else {
             return Refusal::INTERNAL.into_response();
         };
         let mut response = match self.body {
             Some(body) => {
-                let mut response = respond(StatusCode::OK, "no-cache", body);
+                let mut response = respond(StatusCode::OK, self.cache, body);
                 set_type(&mut response, self.content_type);
                 response
             }
-            None => respond(StatusCode::NOT_MODIFIED, "no-cache", Vec::new()),
+            None => respond(StatusCode::NOT_MODIFIED, self.cache, Bytes::new()),
         };
+        if self.form.has_others {
+            describe_forms(&mut response, self.form.is_packed && !self.form.is_known);
+        }
         response.headers_mut().insert(ETAG, tag);
         response
+    }
+}
+
+/// Form of an answer that suits the client. Each form has a tag of its own, because the bytes
+/// differ.
+#[derive(Debug)]
+pub struct Form {
+    tag: Tag,
+    is_packed: bool,
+    has_others: bool,
+    is_known: bool,
+}
+
+impl Form {
+    /// The only form, for contents that are compressed by their nature.
+    pub fn only(tag: Tag, headers: &HeaderMap) -> Self {
+        Self {
+            is_known: tag.is_known(headers),
+            tag,
+            is_packed: false,
+            has_others: false,
+        }
+    }
+
+    /// Plain or packed by gzip. A form that the client has already is better than the other one.
+    pub fn agreed(plain: Tag, headers: &HeaderMap) -> Self {
+        let packed = gzip::is_accepted(headers).then(|| (plain.packed(), true));
+        let forms: Vec<_> = packed.into_iter().chain([(plain.clone(), false)]).collect();
+        let known = forms.iter().find(|(tag, _)| tag.is_known(headers));
+        let is_known = known.is_some();
+        // The plain form is always there.
+        let (tag, is_packed) = known.or(forms.first()).cloned().unwrap_or((plain, false));
+        Self {
+            tag,
+            is_packed,
+            has_others: true,
+            is_known,
+        }
+    }
+
+    /// Whether the client has these bytes already.
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
+    pub fn is_packed(&self) -> bool {
+        self.is_packed
+    }
+
+    /// Brings the plain bytes into this form. Needs the processor and belongs into [`blocking`].
+    pub fn apply(&self, plain: Vec<u8>) -> Result<Bytes, Refusal> {
+        if !self.is_packed {
+            return Ok(plain.into());
+        }
+        let packed = gzip(&plain, gzip::ANSWER_LEVEL).map_err(|_| Refusal::INTERNAL)?;
+        Ok(packed.into())
     }
 }
 
@@ -235,6 +329,11 @@ impl Tag {
     /// A named part of the contents with this digest.
     pub fn part(digest: Sha256Digest, name: &str) -> Self {
         Self(format!("\"{digest}.{name}\""))
+    }
+
+    /// The same contents packed by gzip.
+    fn packed(&self) -> Self {
+        Self(format!("\"{}.gzip\"", self.0.trim_matches('"')))
     }
 
     /// Whether the client names this tag among those it has.

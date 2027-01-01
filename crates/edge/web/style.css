@@ -1,5 +1,5 @@
-@font-face { font-family: Mono; font-weight: 400; font-display: swap; src: url(/assets/JetBrainsMono-Regular.woff2) format("woff2"); }
-@font-face { font-family: Mono; font-weight: 700; font-display: swap; src: url(/assets/JetBrainsMono-Bold.woff2) format("woff2"); }
+@font-face { font-family: Mono; font-weight: 400; font-display: swap; src: url(JetBrainsMono-Regular.woff2) format("woff2"); }
+@font-face { font-family: Mono; font-weight: 700; font-display: swap; src: url(JetBrainsMono-Bold.woff2) format("woff2"); }
 
 :root {
   color-scheme: light;
@@ -26,7 +26,9 @@ button, select, input { color: inherit; font: inherit; }
 button, select { min-width: 44px; min-height: 44px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 5px; background: var(--card); }
 button { cursor: pointer; }
 button:disabled { opacity: .35; cursor: default; }
-[aria-pressed=true], select.on { background: var(--accent); color: var(--on-accent); }
+[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+/* A list stays wide and open to another choice, so it is only underlined as the chosen one. */
+select.on { box-shadow: inset 0 -3px var(--accent); font-weight: 700; }
 :focus-visible, #scale:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
 summary { display: flex; align-items: center; min-height: 44px; color: var(--accent); cursor: pointer; }
 summary::before { content: "▸"; margin-right: 8px; }
@@ -44,51 +46,70 @@ h1 { font-size: 17px; }
 #banner { background: #fbb315; color: #14181f; }
 #warning { background: #a32020; color: #fff; }
 
-main { max-width: 640px; margin: auto; padding: 14px 8px; }
+main { max-width: 640px; margin: auto; padding: 8px 6px; }
 #blocked { padding: 16px; border: 2px solid #dc3c3d; border-radius: 5px; background: var(--card); font-weight: 700; }
-#forecast { display: grid; gap: 14px; }
-section { min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: 5px; background: var(--card); box-shadow: var(--shadow); }
+#forecast { display: grid; gap: 10px; }
+section { min-width: 0; padding: 10px; border: 1px solid var(--edge); border-radius: 5px; background: var(--card); box-shadow: var(--shadow); }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; }
 .quiet { flex: none; border-color: transparent; color: var(--accent); }
 
 /* The hour at a glance. */
+/* The phone comes first: numbers, layers and the map fit into one screen. */
+#now .head { min-height: 32px; }
+#station { margin: -8px -6px -8px 0; }
+.where { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; }
 #moment { color: var(--accent); font-weight: 700; }
-.hero { display: flex; align-items: center; gap: 18px; margin: 4px 0 10px; }
-.hero strong { font-size: 58px; line-height: 1.1; letter-spacing: -.05em; }
+#now summary { margin-bottom: -10px; }
+/* The bar at the bottom tells the same hour all the time. */
+#moment { display: none; }
+.hero { display: flex; align-items: center; gap: 16px; margin: 0 0 6px; }
+.hero strong { font-size: 46px; line-height: 1.1; letter-spacing: -.05em; }
 .hero strong.none { font-size: 20px; letter-spacing: 0; }
-.hero dl { display: grid; gap: 3px; }
-.hero dt, #tiles dt, #tiles small { color: var(--soft); font-size: 12.5px; }
+.hero dl { display: grid; gap: 2px; }
+.hero dl div { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
+.hero dt, #tiles dt, #tiles small { color: var(--soft); font-size: 11.5px; }
 .hero dd { font-weight: 700; }
 #tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; overflow: hidden; border: 1px solid var(--rule); border-radius: 5px; background: var(--rule); }
-#tiles div { min-width: 0; padding: 8px; background: var(--card); overflow-wrap: anywhere; }
-#tiles dd { font-size: 17px; font-weight: 700; }
+#tiles div { min-width: 0; padding: 5px 7px; background: var(--card); overflow-wrap: anywhere; }
+#tiles dd { font-size: 16px; line-height: 1.25; font-weight: 700; }
 #tiles small { display: block; font-weight: 400; }
 .arrow { display: inline-block; font-weight: 400; }
-#remarks { margin-top: 10px; padding-left: 10px; border-left: 4px solid var(--accent); font-size: 13.5px; }
+#remarks { margin-top: 8px; padding-left: 10px; border-left: 4px solid var(--accent); font-size: 12.5px; }
 .rows div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px dotted var(--rule); font-size: 14px; }
 .rows dt { color: var(--soft); }
 .rows dd { font-weight: 700; text-align: right; }
 
 /* Camera. It leaves the forecast when that is hidden. */
 #blocked + #camera { margin-top: 14px; }
-#shot { display: block; margin: 10px 0 8px; }
+/* A narrow row, so that the hours stay in sight. A touch opens the frame where it is. */
+#camera { display: flex; align-items: center; gap: 12px; padding: 8px 14px 8px 8px; }
+#camera h2 { font-size: 15px; }
+#shot { flex: none; width: 116px; height: auto; padding: 0; border: 0; background: none; cursor: zoom-in; }
 #picture { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--rule); }
+#full { display: none; }
+#camera.open, #blocked + #camera { display: block; padding: 14px; }
+#camera.open #shot, #blocked + #camera #shot { width: 100%; margin-bottom: 8px; cursor: zoom-out; }
+#blocked + #camera #shot { cursor: default; }
+#camera.open #full, #blocked + #camera #shot:not([hidden]) + div #full { display: inline-block; padding: 12px 0; }
 #taken.late { color: var(--accent); font-weight: 700; }
 
 /* Map. */
 .chips { display: flex; gap: 6px; }
 .chips button { flex: none; font-size: 13.5px; }
-#layers { display: grid; gap: 6px; }
-#main-layers { margin: -5px; padding: 5px; overflow-x: auto; scrollbar-width: thin; }
-#layer { width: 100%; min-width: 0; font-size: 13.5px; }
-#frame { position: relative; margin: 10px 0 8px; }
-#map { z-index: 0; height: min(62vh, 470px); border-radius: 4px; background: #e9e4d8; color: #14181f; font: inherit; }
-#map .leaflet-weather-pane { mix-blend-mode: multiply; opacity: .85; transition: opacity .2s .15s; }
+/* One row: main layers are moved by a finger, the list of the others stays at its end. */
+#layers { display: flex; gap: 6px; }
+#main-layers { flex: 1; min-width: 0; margin: -5px 0 -5px -5px; padding: 5px 14px 5px 5px; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to left, transparent, #000 18px); }
+#layer { flex: none; width: 84px; font-size: 13.5px; text-overflow: ellipsis; }
+#layer.on { width: 46%; }
+#frame { position: relative; margin: 8px 0; }
+#map { z-index: 0; height: clamp(260px, 44vh, 470px); border-radius: 4px; background: #e9e4d8; color: #14181f; font: inherit; }
+#map .leaflet-weather-pane { opacity: .74; transition: opacity .2s .15s; }
+#map.covered .leaflet-relief-pane, #map.covered .leaflet-ground-pane { filter: grayscale(1) contrast(.8) brightness(1.1); }
 #map .waiting { opacity: .25; }
 #map .leaflet-bar a { width: 44px; height: 44px; color: #14181f; line-height: 44px; }
 #map .leaflet-control-attribution, #map .leaflet-control-scale-line { background: #ffffffd9; color: #14181f; font: 11px Mono, monospace; }
 [data-theme=dark] #map .leaflet-map-pane { filter: brightness(.82); }
-#pin { position: absolute; bottom: 24px; left: 50%; max-width: calc(100% - 16px); padding: 6px 10px; border-radius: 4px; background: var(--navy); color: #fff; font-size: 13px; font-weight: 700; text-align: center; transform: translateX(-50%); pointer-events: none; }
+#pin { position: absolute; right: 0; bottom: 24px; left: 0; width: fit-content; max-width: calc(100% - 16px); margin: auto; padding: 6px 10px; border-radius: 4px; background: var(--navy); color: #fff; font-size: 13px; font-weight: 700; text-align: center; pointer-events: none; }
 #pin:empty { display: none; }
 .name { position: absolute; color: #14181f; font: 700 11.5px/1.15 Mono, monospace; text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 0 4px #fff; white-space: nowrap; }
 .name i { position: absolute; top: -4px; left: -4px; width: 8px; height: 8px; }
@@ -102,9 +123,16 @@ section { min-width: 0; padding: 14px; border: 1px solid var(--edge); border-rad
 .name.camp i { border-bottom-color: #1b7a3d; }
 .name.fall { color: #1f5fb4; }
 .name.fall i { border-radius: 50%; background: #1f5fb4; }
+.value { position: absolute; color: #14181f; font: 700 12.5px/1 Mono, monospace; text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff; white-space: nowrap; transform: translate(-50%, -50%); }
+.value i { display: inline-block; margin-right: 1px; font-style: normal; }
+#now { transition: opacity .15s .1s; }
+#now.late { opacity: .45; }
 #legend { font-size: 12px; }
-#legend .steps { display: flex; height: 14px; overflow: hidden; border-radius: 3px; }
-#legend .steps i { flex: 1; }
+/* As pale as on the map, over the same grey. */
+#legend .steps { display: flex; height: 16px; overflow: hidden; border-radius: 3px; background: #d9d9d9; }
+#legend .steps i { flex: 1; opacity: .74; }
+#legend .classes { display: flex; margin-bottom: 4px; color: var(--soft); }
+#legend .classes span { flex: 1; }
 #legend .ends { display: flex; justify-content: space-between; margin-bottom: 4px; color: var(--soft); }
 #legend .key { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; }
 #legend .key i { width: 16px; height: 16px; border: 1px solid var(--soft); }
@@ -162,12 +190,22 @@ a { color: var(--accent); }
 
 @media (min-width: 1000px) {
   main { max-width: 1320px; padding: 14px 16px; }
-  #forecast { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; }
-  #area { position: sticky; top: 94px; grid-row: 1 / span 3; grid-column: 1; }
+  #forecast { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+  section { padding: 14px; }
+  #area { position: sticky; top: 94px; grid-row: 1 / span 5; grid-column: 1; }
   #now, #camera, #hours { grid-column: 2; }
-  #layers { display: flex; flex-wrap: wrap; }
+  #now { grid-row: 1; }
+  #camera { grid-row: 2; }
+  #hours { grid-row: 4; }
+  #moment { display: inline; }
+  .hero { gap: 18px; margin: 4px 0 10px; }
+  .hero dl div { display: block; }
+  .hero dt, #tiles dt, #tiles small { font-size: 12.5px; }
+  .hero strong { font-size: 58px; }
+  #tiles div { padding: 8px; }
+  #layers { flex-wrap: wrap; }
   #main-layers { display: contents; }
-  #layer { flex: 1; width: auto; }
+  #layer, #layer.on { flex: 1; width: auto; min-width: 180px; }
   #map { height: calc(100vh - 425px); min-height: 360px; }
   #dock { padding-inline: max(16px, calc(50vw - 644px)); }
 }

@@ -2,7 +2,7 @@
 
 import {
   CELLS, LAYERS, REASONS, SIDE, STATES, STATION, agoText, bannerOf, calendar, cautionOf, cellValue, colorOf, credits,
-  decode, describe, glance, hourLabel, hourStart, lastingTexts, local, mark, moveOffset, number, passingNames, since, sourcesText, trust,
+  decode, describe, emptyText, glance, hourLabel, hourStart, lastingTexts, local, mark, moveOffset, number, passingNames, since, sourcesText, trust,
 } from './data.js';
 import { createMap } from './map.js';
 import { createPlots, createStrip } from './plots.js';
@@ -15,6 +15,8 @@ const RETRY_MS = 10_000;
 const REQUEST_MS = 30_000;
 /** Read layers are kept to go back and forth in time, 110 kB each. */
 const KEPT_PLANES = 80;
+/** Neighbours are read when nothing has been chosen for this long. */
+const CALM_MS = 600;
 /** An hour of the day that a button of the day leads to. */
 const MORNING = 8;
 /** For how long the map explains a touch beyond the forecast. */
@@ -26,7 +28,7 @@ const SHORT = { precip: 'Осадки', chill: 'Ощущается' };
 const CHOICES = [...LAYERS, MAP_ONLY];
 
 const el = (id) => document.getElementById(id);
-const state = { status: null, manifest: null, terrain: null, cell: STATION, offset: 0, layer: LAYERS[0], planes: new Map() };
+const state = { status: null, manifest: null, known: false, ground: null, cell: STATION, offset: 0, layer: LAYERS[0], planes: new Map() };
 /**
  * What the screen shows: the release, its status and the moment when that status was asked for.
  * Apart from `state`, which may already be ahead of the screen. Null while the forecast is hidden.
@@ -42,6 +44,17 @@ let turn = 0;
 let following = 0;
 let map = null;
 let mapAsked = false;
+/** The background does not depend on the forecast, so it is on its way from the start. */
+const base = readBase();
+// Whoever draws the map looks at the failure.
+base.catch(() => {});
+/** Layer, planes and hour that are on the map. */
+let drawn = null;
+/** Hours of the point asked for before the manifest has come. */
+let early = null;
+let calm = 0;
+/** Release whose other main layers have been read ahead. */
+let stocked = null;
 let hint = 0;
 
 /** The release or the time has moved on, so the status has to be read again. */
@@ -75,7 +88,10 @@ function block(reason) {
   view = null;
   // Nothing old may appear when the forecast comes back.
   state.planes.clear();
-  state.terrain = null;
+  state.known = false;
+  state.ground = null;
+  drawn = null;
+  clearTimeout(calm);
   el('forecast').hidden = true;
   el('blocked').hidden = false;
   el('blocked').textContent = REASONS[reason];
@@ -148,8 +164,36 @@ function plane(seq, offset, field) {
 async function hoursOf({ seq, first_offset: first, usable_hours: count }, cell) {
   const known = view && !view.renew && view.point.seq === seq && view.cell === cell && view.first === first;
   if (known && view.point.series.length === count) return view.point;
-  const [row, col] = [Math.floor(cell / SIDE), cell % SIDE];
-  return (await get(`/releases/${seq}/point?col=${col}&row=${row}&first=${first}&count=${count}`)).json();
+  const path = `/releases/${seq}/point?col=${cell % SIDE}&row=${Math.floor(cell / SIDE)}&first=${first}&count=${count}`;
+  const started = early?.path === path ? early.reading : null;
+  early = null;
+  return started ?? (await get(path)).json();
+}
+
+/** Heights and glaciers, 220 kB that only their own layers need. */
+function ground(seq) {
+  if (state.ground?.seq !== seq) {
+    const reading = get(`/releases/${seq}/static`).then((answer) => answer.arrayBuffer()).then((bytes) => {
+      const planes = decode(bytes, 2);
+      return { height: planes.subarray(0, CELLS), glacier: planes.subarray(CELLS) };
+    });
+    const asked = { seq, reading };
+    reading.catch(() => {
+      if (state.ground === asked) state.ground = null;
+    });
+    state.ground = asked;
+  }
+  return state.ground.reading;
+}
+
+/** At the first opening everything is asked for at once, every answer takes its time on a slow link. */
+function startEarly({ seq, first_offset: first, usable_hours: count }) {
+  const { cell, layer } = state;
+  for (const field of layer.fields) plane(seq, first, field);
+  const path = `/releases/${seq}/point?col=${cell % SIDE}&row=${Math.floor(cell / SIDE)}&first=${first}&count=${count}`;
+  const reading = get(path).then((answer) => answer.json());
+  reading.catch(() => {});
+  early = { path, reading };
 }
 
 /** Shows what is chosen, with the release and the hours of the last status. */
@@ -159,17 +203,18 @@ async function show(reload = false) {
   const { seq, first_offset: first, usable_hours: count } = state.status;
   if (reload) {
     state.planes.clear();
+    state.ground = null;
     if (view) view.renew = true;
   }
-  if (state.manifest?.seq !== seq || !state.terrain) {
-    const [described, bytes] = await Promise.all([get(`/releases/${seq}`), get(`/releases/${seq}/static`)]);
-    const [manifest, planes] = [await described.json(), decode(await bytes.arrayBuffer(), 2)];
+  if (state.manifest?.seq !== seq || !state.known) {
+    if (!state.manifest) startEarly(state.status);
+    const manifest = await (await get(`/releases/${seq}`)).json();
     if (mine !== turn) return;
-    const terrain = { height: planes.subarray(0, CELLS), glacier: planes.subarray(CELLS) };
     const offset = state.manifest
       ? moveOffset(state.offset, state.manifest.anchor, manifest.anchor, first, count) : first;
-    Object.assign(state, { manifest, terrain, offset });
-    state.planes.clear();
+    // What was asked for early belongs to this release.
+    for (const key of state.planes.keys()) if (!key.startsWith(`${seq}/`)) state.planes.delete(key);
+    Object.assign(state, { manifest, known: true, offset });
   }
   state.offset = moveOffset(state.offset, state.manifest.anchor, state.manifest.anchor, first, count);
   await load(mine);
@@ -177,10 +222,11 @@ async function show(reload = false) {
 
 /** Reads the chosen layer and point, everything comes from one release. */
 async function load(mine) {
-  const { status, start, manifest, terrain, offset, cell, layer } = state;
+  const { status, start, manifest, offset, cell, layer } = state;
   const { seq, first_offset: first } = status;
-  const [point, ...planes] = await Promise.all([
-    hoursOf(status, cell), ...layer.fields.map((field) => plane(seq, offset, field)),
+  const isGround = layer.fields.length === 0 && layer !== MAP_ONLY;
+  const [point, terrain, ...planes] = await Promise.all([
+    hoursOf(status, cell), isGround ? ground(seq) : {}, ...layer.fields.map((field) => plane(seq, offset, field)),
   ]);
   if (mine !== turn) return;
   const sameHours = view?.point === point && view.first === first && view.status.seq === seq;
@@ -191,10 +237,39 @@ async function load(mine) {
   drawHour();
   drawMap(layer, { ...terrain, ...Object.fromEntries(layer.fields.map((field, i) => [field, planes[i]])) });
   map.mark(cell);
+  el('now').classList.remove('late');
   if (offset === state.offset) map.wait(false);
   document.body.dataset.shown = [seq, offset, layer.id, cell].join(' ');
   showStatus();
   if (!mapAsked) loadBase();
+  clearTimeout(calm);
+  calm = setTimeout(readAhead, CALM_MS, mine);
+}
+
+/** The next and the last hour, then other main layers of this one, one after another. */
+async function readAhead(mine) {
+  const { layer, offset, status: { seq, first_offset: first, usable_hours: count } } = state;
+  const near = [offset + 1, offset - 1].filter((hour) => hour >= first && hour < first + count);
+  const wanted = near.flatMap((hour) => layer.fields.map((field) => [hour, field]));
+  if (stocked !== seq) for (const one of LAYERS) if (MAIN.includes(one.id)) wanted.push(...one.fields.map((field) => [offset, field]));
+  for (const [hour, field] of wanted) {
+    if (mine !== turn || document.hidden) return;
+    try {
+      await plane(seq, hour, field);
+    } catch {
+      // It will be asked for again when it is chosen, and then the failure is told.
+      return;
+    }
+  }
+  stocked = seq;
+}
+
+/** What a touch changes at once, out of what is here already. The numbers of the point follow. */
+function touched(cell) {
+  if (!view || !map) return;
+  map.mark(cell);
+  if (drawn?.offset === state.offset) pinOf(cell);
+  el('now').classList.toggle('late', cell !== view.cell);
 }
 
 /** The forecast appears for the first time or comes back. */
@@ -206,16 +281,22 @@ function reveal() {
   else map = createMap(el('map'), { pick: (cell) => choose({ cell }), outside: explain });
 }
 
+async function readBase() {
+  const answer = await fetch(new URL('base.json', import.meta.url).href, { signal: AbortSignal.timeout(REQUEST_MS) });
+  if (!answer.ok) throw new Error(String(answer.status));
+  return answer.json();
+}
+
 /** Without the background there is no map, all numbers of the point are shown all the same. */
 async function loadBase() {
   mapAsked = true;
   try {
-    const answer = await fetch('/assets/base.json', { signal: AbortSignal.timeout(REQUEST_MS) });
-    if (!answer.ok) throw new Error(String(answer.status));
-    map.addBase(await answer.json());
-  } catch {
+    map.addBase(await base.catch(readBase));
+  } catch (error) {
     mapAsked = false;
-    el('note').textContent = 'Карта не загрузилась. Она появится, когда прогноз обновится.';
+    // Another version of the program gives its files under other addresses.
+    const again = error.message === '404' ? 'Обновите страницу.' : 'Она появится, когда прогноз обновится.';
+    el('note').textContent = `Карта не загрузилась. ${again}`;
   }
 }
 
@@ -223,6 +304,7 @@ async function loadBase() {
 async function choose(change) {
   Object.assign(state, change);
   if (!state.status) return;
+  if ('cell' in change) touched(change.cell);
   const mine = turn + 1;
   try {
     await show();
@@ -347,7 +429,7 @@ function drawHour() {
   }));
   const remarks = passingNames(hour.flags ?? 0);
   el('remarks').hidden = remarks.length === 0;
-  put('remarks', remarks.length > 0 ? `Точность этого часа ниже обычной: ${remarks.join(', ')}.` : '');
+  put('remarks', remarks.length > 0 ? `Точность часа ниже: ${remarks.join(', ')}.` : '');
   const ice = point.ice_percent === null ? 'нет данных' : `${point.ice_percent} %`;
   el('values').replaceChildren(...[...describe(hour), ['Доля ледника', ice]].map(([name, value]) => rowOf(name, value)));
   strip.choose(index);
@@ -356,20 +438,33 @@ function drawHour() {
 }
 
 function drawMap(layer, planes) {
+  const { offset, cell } = state;
+  const parts = Object.values(planes);
+  const same = drawn && drawn.layer === layer && drawn.offset === offset && parts.every((part, i) => part === drawn.parts[i]);
+  if (!same) paint(layer, planes);
+  drawn = { layer, planes, parts, offset };
+  pinOf(cell);
+}
+
+/** Value of a cell of the drawn layer. */
+function pinOf(cell) {
+  const { layer, planes, offset } = drawn;
+  const time = layer.interval ? `${hourLabel(view.manifest.anchor, offset, true)}: ` : '';
+  const text = layer === MAP_ONLY ? '' : cellText(layer, planes, cell);
+  clearTimeout(hint);
+  hint = 0;
+  view.pin = text && `${time}${text}`;
+  put('pin', view.pin);
+}
+
+function paint(layer, planes) {
   const empty = map.draw(layer, planes);
   drawLegend(layer);
   for (const button of el('main-layers').children) button.setAttribute('aria-pressed', button.dataset.layer === layer.id);
   const inList = !MAIN.includes(layer.id);
   el('layer').value = inList ? layer.id : '';
   el('layer').classList.toggle('on', inList);
-  el('note').textContent = empty === CELLS ? 'Для этого часа слой не рассчитан.' : cautionOf(layer, view.manifest);
-  const { offset, cell } = state;
-  const time = layer.interval ? `${hourLabel(view.manifest.anchor, offset, true)}: ` : '';
-  const [text] = layer.id === 'none' ? [''] : [cellText(layer, planes, cell)];
-  clearTimeout(hint);
-  hint = 0;
-  view.pin = text && `${time}${text}`;
-  put('pin', view.pin);
+  el('note').textContent = empty === CELLS ? emptyText(layer) : cautionOf(layer, view.manifest);
 }
 
 function cellText(layer, planes, cell) {
@@ -391,8 +486,17 @@ function drawLegend(layer) {
   const legend = el('legend');
   legend.replaceChildren();
   if (layer.id === 'none') return;
-  const { min, max, step, unit } = layer;
-  if (!layer.codes) {
+  const { min, max, step, unit, classes } = layer;
+  if (classes) {
+    const [steps, starts] = [make('div', '', 'steps'), make('div', '', 'classes')];
+    classes.forEach(([from, color]) => {
+      const part = make('i');
+      part.style.background = color;
+      steps.append(part);
+      starts.append(make('span', number(from, '', from % 1 ? 1 : 0).trim()));
+    });
+    legend.append(steps, starts);
+  } else if (!layer.codes) {
     const parts = step ? (max - min) / step : 24;
     const steps = make('div', '', 'steps');
     for (let i = 0; i <= parts; i += 1) {
@@ -415,6 +519,7 @@ function drawLegend(layer) {
     item.append(sign, name);
     legend.append(item);
   };
+  if (classes) legend.append(make('span', unit, 'key unit'));
   for (const [name, color] of Object.values(layer.codes ?? layer.states ?? {})) key(name, '', color);
   key('нет данных', 'hatch');
   if (layer.id === 'glacier') legend.append(make('p', 'По контурам 1994 и 2002 годов.', 'small'));
@@ -474,7 +579,7 @@ for (const id of MAIN) {
   button.onclick = () => choose({ layer });
   el('main-layers').append(button);
 }
-const rest = new Option('Другие слои…', '');
+const rest = new Option('Ещё…', '');
 rest.disabled = true;
 el('layer').append(rest, ...LAYERS.filter(({ id }) => !MAIN.includes(id)).map(({ id, name }) => new Option(name, id)));
 el('layer').value = '';

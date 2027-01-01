@@ -69,6 +69,7 @@ fn only_the_last_frame_is_shown_and_not_for_long() {
     assert_eq!((picture.code, &picture.bytes), (200, &frame("day")));
     assert_eq!(picture.headers["content-type"], "image/jpeg");
     assert_eq!(picture.headers["cache-control"], "no-cache");
+    assert!(!picture.headers.contains_key("vary"));
     let known = format!("If-None-Match: {}\r\n", picture.headers["etag"]);
     assert_eq!(map.request_with("GET", &address("day"), &known).code, 304);
     assert_eq!(map.refusal("POST", CAMERA).0, 405);

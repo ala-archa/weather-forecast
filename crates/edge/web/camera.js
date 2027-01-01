@@ -38,19 +38,24 @@ function draw() {
     const picture = el('picture');
     if (picture.getAttribute('src') !== address) {
       Object.assign(picture, { width: frame.width, height: frame.height, src: address });
-      el('shot').href = address;
+      el('full').href = address;
     }
   }
   el('taken').classList.toggle('late', late);
   if (el('taken').textContent !== text) el('taken').textContent = text;
 }
 
-/** The picture stands by the numbers of the hour, or by the reason why there are none. */
+/** The picture comes after the hours, or by the reason why there are none. */
 function settle() {
-  const place = el(el('forecast').hidden ? 'blocked' : 'now');
+  const place = el(el('forecast').hidden ? 'blocked' : 'hours');
   if (place.nextElementSibling !== el('camera')) place.after(el('camera'));
 }
 
+el('shot').onclick = () => {
+  const open = el('camera').classList.toggle('open');
+  el('shot').setAttribute('aria-expanded', open);
+  el('shot').setAttribute('aria-label', open ? 'Уменьшить кадр' : 'Показать кадр крупнее');
+};
 document.addEventListener('forecast', settle);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) look();

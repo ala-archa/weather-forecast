@@ -34,13 +34,19 @@ await inChrome(async ({
     return new Set(places).size === 1;
   });
 
+  /** An hour that has not been read ahead. */
+  const jump = async (hour) => {
+    await run(`(() => { const range = document.getElementById('hour'); range.value = ${hour}; range.dispatchEvent(new Event('input')); })()`);
+  };
+  const count = (part) => seen.requests.filter((url) => url.includes(part)).length;
+
   await blocked('Прогноза ещё нет');
   // The tab of departures brings its own files and asks for nothing else.
-  const start = seen.requests.map((url) => url.replace(origin, ''));
+  const start = seen.requests.map((url) => url.replace(origin, '').replace(/^(\/assets)\/[0-9a-f]{64}\//, '$1/'));
   const tab = ['/assets/departures.css', '/assets/departures.js', '/assets/summary.js'];
   assert.deepEqual(start.filter((url) => !url.startsWith('data:') && !tab.includes(url)).sort(),
-    ['/', ...['JetBrainsMono-Bold.woff2', 'JetBrainsMono-Regular.woff2', 'app.js', 'camera.js', 'data.js', 'leaflet.css', 'leaflet.js', 'map.js',
-      'plots.js', 'style.css', 'table.js', 'theme.js'].map((name) => `/assets/${name}`), '/map/v1/camera', '/map/v1/status']);
+    ['/', ...['JetBrainsMono-Bold.woff2', 'JetBrainsMono-Regular.woff2', 'app.js', 'base.json', 'camera.js', 'data.js', 'leaflet.css', 'leaflet.js', 'map.js',
+      'plots.js', 'relief.jpg', 'style.css', 'table.js', 'theme.js'].map((name) => `/assets/${name}`), '/map/v1/camera', '/map/v1/status']);
   // Nobody has allowed to show the frames here.
   assert.ok(await run('document.getElementById("camera").hidden'));
   await fits();
@@ -87,6 +93,27 @@ await inChrome(async ({
   };
   await touchCell(40 * SIDE + 100, 1);
   await matches();
+
+  // The map answers a touch at once, and the numbers of the point are pale until they have come.
+  const ring = () => run(`(({ x, y }) => [x, y].join())(document.querySelector('.ring').getBoundingClientRect())`);
+  const late = () => run(`document.getElementById('now').classList.contains('late')`);
+  const [stood, chosen] = [await ring(), (await shown()).cell];
+  await run(`window.answer = window.fetch;
+    window.fetch = async (path, options) => {
+      if (path.includes('/point')) await new Promise((done) => { window.release = done; });
+      return window.answer(path, options);
+    }`);
+  await touch(...await cellAt(70 * SIDE + 130));
+  await until('ring under the finger', async () => await ring() !== stood);
+  assert.equal((await shown()).cell, chosen);
+  assert.ok(await late());
+  await run('window.fetch = window.answer; window.release()');
+  await until('numbers of the point', async () => (await shown()).cell !== chosen);
+  assert.ok(!await late());
+  await matches();
+  // Numbers stand on the map, and heights are not read until somebody wants to see them.
+  assert.ok(await run(`document.querySelectorAll('.value').length`) > 3);
+  assert.equal(count('/static'), 0);
   const { width: whole } = await frame();
   // From afar to near, one press is 0.75 of a doubling.
   for (let i = 0; i < 2; i += 1) {
@@ -169,7 +196,9 @@ await inChrome(async ({
   assert.ok(Math.abs(await run(`document.querySelector('#scale .cursor').getBoundingClientRect().x`) - strip.x - strip.width * 50.5 / 72) < 2);
 
   // The numbers follow the hand at once, the node is asked only for the hours that are drawn.
-  const planes = () => seen.requests.filter((url) => url.includes('/layers/')).length;
+  const planes = () => count('/layers/');
+  // The neighbours are here already, so a step of an hour asks for nothing that is waited for.
+  for (const near of [51, 49]) await until(`hour ${near} read ahead`, () => seen.requests.some((url) => url.endsWith(`/layers/${near}/t2`)));
   const read = planes();
   await run(`(() => {
     const range = document.getElementById('hour');
@@ -281,7 +310,7 @@ await inChrome(async ({
   await ask('import 2');
   await look();
   await becomes({ seq: 2, hour, layer: 'wind', cell: STATION });
-  assert.match(await text('note'), /^Ветер рассчитан с учётом рельефа\. Измерениями у хижины не проверен/);
+  assert.match(await text('note'), /^Рельеф учтён только при сильном ветре на высоте.*затишью за хребтом не доверяйте/);
   await fits();
   await run('window.fetch = window.answer');
   assert.match(await text('banner'), /ДЕМО/);
@@ -345,7 +374,7 @@ await inChrome(async ({
   // A refused hour is not replaced by the previous one.
   await run(`window.fetch = async (path, options) => path.includes('/layers/')
     ? new Response('{"error":"release_damaged"}', { status: 503 }) : window.answer(path, options)`);
-  await tap('next');
+  await jump(60);
   await blocked('Узел не может отдать прогноз');
   await run('window.fetch = window.answer');
   await look();
@@ -354,7 +383,7 @@ await inChrome(async ({
   // Reasons for no forecast. The refused requests are written to the console by Chrome itself.
   assert.deepEqual(seen.problems, []);
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await tap('next');
+  await jump(66);
   await blocked('Нет связи');
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await look();
@@ -366,7 +395,7 @@ await inChrome(async ({
   await look();
   await until('forecast after the clock', async () => (await text('blocked')) === '');
   await ask('expire');
-  await tap('back');
+  await jump(30);
   await blocked('Срок прогноза истёк');
   await fits();
   await picture('expired');

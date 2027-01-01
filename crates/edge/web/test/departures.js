@@ -46,7 +46,8 @@ await inChrome(async ({
   assert.equal(await visible('departures'), false);
   assert.equal(await visible('cards'), false);
 
-  // The tab asks the node for nothing, it is opened by touch and by keys.
+  // The tab asks the node for nothing, it is opened by touch and by keys. The map reads ahead before it.
+  await until('layers read ahead', () => seen.requests.some((url) => url.endsWith('/layers/12/cloud')));
   let before = seen.requests.length;
   await tap('by-departure');
   await says(/Выпуск 1, возраст 12 ч.*с 1 янв.*, 18:00 до 4 янв.*, 18:00/);

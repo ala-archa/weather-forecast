@@ -28,47 +28,68 @@ export const MULTIPLIERS = {
   flags: 1,
 };
 
-const BLUE = ['#cce3fd', '#84b9f3', '#338ced', '#1b64be', '#0e3d7e'];
+/** Never too dark for the names and numbers that stand over it. */
+const BLUE = ['#eef4fb', '#c4dbf2', '#8fbae7', '#5a94d6', '#2f69b3'];
 /** Every color is 6 °C away from the next, the pale one is at zero. */
 const AROUND_ZERO = [
   '#1c0c3a', '#33195f', '#4a45a3', '#2f72bf', '#46a5cf', '#9ed4dc', '#f4f1e4', '#f6c173', '#e8743b', '#9c1f1d',
 ];
-const CALM_TO_STORM = ['#eef3ee', '#a9d3b8', '#f0c75e', '#e0702f', '#7c1235'];
-const WATER = ['#f1f1ee', '#a9d0f2', '#5f9fe0', '#1f5fb4', '#2c1a6b'];
+/**
+ * Wind and gusts have the same colors, each from its speed on: blue is usual, from 8 m/s on it gets
+ * warmer, then darker. Ordinary winds differ by 2 m/s, so they are told apart.
+ */
+const FORCE = [
+  [0, '#f2f6f8'], [2, '#cfe3ef'], [4, '#a3cbe2'], [6, '#74aed1'], [8, '#fbe08a'], [10, '#f6b84a'],
+  [12, '#ec8a2f'], [15, '#d9562b'], [20, '#b02a3c'], [25, '#75175c'], [30, '#35104a'],
+];
+const WATER = [
+  [0, '#f1f1ee'], [0.1, '#cfe3f5'], [0.3, '#a3c9ec'], [0.6, '#6ea6dd'], [1, '#3d7fc9'], [2, '#2659a5'], [3, '#3a2f86'], [5, '#2a1457'],
+];
+/** Nearly white where nothing is expected, every 10 % are a step. */
+const CHANCE = [
+  [0, '#f1f1ee'], [10, '#dbe9f6'], [20, '#bfd9f1'], [30, '#9dc4ea'], [40, '#78abe0'],
+  [50, '#568fd3'], [60, '#3d74c0'], [70, '#2c5aa8'], [80, '#2a3f8a'], [90, '#2a1f63'],
+];
 const SKY = ['#7db7e8', '#cdd6dd', '#8b929b'];
 export const HATCH = null;
 
 const scale = (id, name, unit, min, max, fields = [id], more = {}) =>
   ({ id, name, unit, min, max, fields, colors: BLUE, ...more });
-const cold = { colors: AROUND_ZERO, step: 2 };
+const cold = { colors: AROUND_ZERO, step: 2, told: true };
 const interval = { interval: true };
 /** Layers of the wind, what is told about them depends on the release. */
 const windy = { windy: true };
 /** Models see the height of a place, not the shape of the ground around it. */
 const FLAT = 'Форма рельефа не учтена: на гребнях и перевалах может дуть сильнее.';
-const OVER_RELIEF = 'Ветер рассчитан с учётом рельефа. Измерениями у хижины не проверен, в тихую морозную погоду неточен. '
-  + 'Где рельеф учтён не полностью, об этом сказано в замечаниях.';
+/** In a weak wind the relief is left out, and the calmness behind the ridges has never been measured. */
+const OVER_RELIEF = 'Рельеф учтён только при сильном ветре на высоте, в остальные часы на гребнях и перевалах может дуть сильнее. '
+  + 'Расчёт не проверен измерениями: затишью за хребтом не доверяйте, смотрите на порывы.';
+
+/** Why a whole layer is empty. In winter there is often no height of 0 °C at all. */
+export const emptyText = (layer) => (layer.id === 'freezing'
+  ? 'Уровень 0 °C в этот час не найден. Так бывает, когда мороз на всех высотах.' : 'Для этого часа слой не рассчитан.');
 
 /** What has to be known about a layer before it is believed. */
 export const cautionOf = (layer, manifest) => (layer.windy ? (manifest.wind ? OVER_RELIEF : FLAT) : '');
 
 /**
  * Everything that can be chosen. Scales are constant, so hours can be compared.
- * With a `step` the values are drawn in bands of that width.
+ * With a `step` the values are drawn in bands of that width, `classes` have a color from each value on.
+ * Layers with `told` have their numbers written on the map.
  */
 export const LAYERS = [
   scale('t2', 'Температура', '°C', -36, 18, ['t2'], cold),
   scale('t_p10', 'Температура, холодный вариант (10 %)', '°C', -36, 18, ['t_p10'], cold),
   scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -36, 18, ['t_p90'], cold),
   scale('chill', 'Ветроохлаждение', '°C', -36, 18, ['chill'], cold),
-  scale('wind', 'Ветер', 'м/с', 0, 24, ['u10', 'v10'], { ...windy, colors: CALM_TO_STORM, step: 2 }),
-  scale('gust', 'Порывы', 'м/с', 0, 36, ['gust'], { ...interval, ...windy, colors: CALM_TO_STORM, step: 3 }),
-  scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...windy }),
-  scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], { ...interval, colors: WATER }),
-  scale('p_wet', 'Вероятность осадков', '%', 0, 100, ['p_wet'], interval),
+  scale('wind', 'Ветер', 'м/с', 0, 30, ['u10', 'v10'], { ...windy, classes: FORCE, told: true }),
+  scale('gust', 'Порывы', 'м/с', 0, 30, ['gust'], { ...interval, ...windy, classes: FORCE, told: true }),
+  scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...windy, classes: CHANCE, told: true }),
+  scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], { ...interval, classes: WATER, told: true }),
+  scale('p_wet', 'Вероятность осадков', '%', 0, 100, ['p_wet'], { ...interval, classes: CHANCE, told: true }),
   scale('phase', 'Фаза осадков', '', 0, 0, ['phase'], {
     interval: true,
-    codes: { 0: ['сухо', '#e7e7e7'], 1: ['дождь', '#257de0'], 2: ['смесь', '#f47230'], 3: ['снег', '#00b894'] },
+    codes: { 0: ['сухо', '#e7e7e7'], 1: ['дождь', '#2f7ed8'], 2: ['смесь', '#f2a65a'], 3: ['снег', '#9fdcf7'] },
   }),
   scale('snowline', 'Граница снега в воздухе', 'м', 2400, 4900, ['snowline', 'snow_state'], {
     interval: true,
@@ -79,12 +100,12 @@ export const LAYERS = [
       5: ['без осадков', '#e7e7e7'],
     },
   }),
-  scale('freezing', 'Уровень 0 °C', 'м', 1500, 5500),
-  scale('rh2', 'Влажность', '%', 0, 100),
-  scale('cloud', 'Облачность', '%', 0, 100, ['cloud'], { colors: SKY, step: 10 }),
-  scale('ps', 'Давление у поверхности', 'гПа', 540, 700),
+  scale('freezing', 'Уровень 0 °C', 'м', 1500, 5500, ['freezing'], { told: true }),
+  scale('rh2', 'Влажность', '%', 0, 100, ['rh2'], { told: true }),
+  scale('cloud', 'Облачность', '%', 0, 100, ['cloud'], { colors: SKY, step: 10, told: true }),
+  scale('ps', 'Давление у поверхности', 'гПа', 540, 750, ['ps'], { told: true }),
   scale('flags', 'Качество: число замечаний', '', 0, 5, ['flags'], { step: 1 }),
-  scale('height', 'Высота', 'м', 3100, 4900, []),
+  scale('height', 'Высота', 'м', 2600, 5000, [], { told: true }),
   scale('glacier', 'Доля ледника', '%', 0, 100, []),
 ];
 
@@ -128,6 +149,7 @@ export function valueAt(plane, cell, multiplier) {
 /** Color of a value on the scale of its layer. */
 export function colorOf(layer, value) {
   if (value === null) return HATCH;
+  if (layer.classes) return rgb(layer.classes.findLast(([from], i) => i === 0 || value >= from)[1]);
   const shown = layer.step ? Math.round(value / layer.step) * layer.step : value;
   const place = Math.min(1, Math.max(0, (shown - layer.min) / (layer.max - layer.min)));
   const steps = layer.colors.length - 1;
@@ -268,7 +290,7 @@ export function waterText(precip) {
 export function glance(hour) {
   const { t2, chill, t_p10: cold10, t_p90: warm90, wind_from_deg: from, precip, p_wet: wet } = hour;
   const narrow = cold10 !== null && warm90 !== null && cold10.toFixed(0) === warm90.toFixed(0);
-  const chance = wet === null ? '' : `вероятность ${wet}\u00a0%`;
+  const chance = wet === null ? '' : `шанс ${wet}\u00a0%`;
   return {
     t2: t2 === null ? NONE : `${bare(t2)}°`,
     chill: number(chill, '°C'),
@@ -391,4 +413,11 @@ const TERRAINS = {
 export function credits(terrain) {
   const known = Object.keys(TERRAINS).find((id) => terrain.startsWith(id));
   return `${known ? TERRAINS[known] : `Рельеф: ${terrain}.`} ${GLACIERS} ${OSM}`;
+}
+
+/** What is written on the map at a cell: short, and nothing where there is nothing to tell. */
+export function shortText(layer, value) {
+  if (!layer.told || value === null) return '';
+  if (layer.id === 'precip') return value < 0.1 ? '' : value.toFixed(1).replace('.', ',');
+  return String(Math.round(value) + 0).replace('-', '\u2212');
 }

@@ -6,10 +6,18 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/leaflet.css">
 <link rel="stylesheet" href="/assets/style.css">
+<link rel="preload" as="fetch" href="/assets/base.json" crossorigin>
+<link rel="modulepreload" href="/assets/data.js">
+<link rel="modulepreload" href="/assets/map.js">
+<link rel="modulepreload" href="/assets/plots.js">
+<link rel="modulepreload" href="/assets/table.js">
+<link rel="preload" as="font" type="font/woff2" href="/assets/JetBrainsMono-Regular.woff2" crossorigin>
+<link rel="preload" as="font" type="font/woff2" href="/assets/JetBrainsMono-Bold.woff2" crossorigin>
 <script src="/assets/theme.js"></script>
 <script defer src="/assets/leaflet.js"></script>
 <script type="module" src="/assets/app.js"></script>
 <script type="module" src="/assets/camera.js"></script>
+<link rel="prefetch" href="/assets/relief.jpg">
 <body>
 <div id="top">
   <header>
@@ -29,13 +37,12 @@
         <h2 id="place"></h2>
         <button id="station" class="quiet">К хижине</button>
       </div>
-      <p id="ground" class="small"></p>
-      <p id="moment"></p>
+      <p class="where"><span id="moment"></span> <span id="ground" class="small"></span></p>
       <div class="hero">
         <strong id="t2"></strong>
         <dl>
           <div><dt>ощущается</dt><dd id="chill"></dd></div>
-          <div><dt>вероятный диапазон</dt><dd id="range"></dd></div>
+          <div><dt>диапазон</dt><dd id="range"></dd></div>
         </dl>
       </div>
       <dl id="tiles"></dl>
@@ -44,11 +51,6 @@
         <summary>Все величины часа</summary>
         <dl id="values" class="rows"></dl>
       </details>
-    </section>
-    <section id="camera" aria-label="Камера у хижины" hidden>
-      <h2>Камера у хижины</h2>
-      <a id="shot" target="_blank"><img id="picture" alt="Последний кадр камеры у хижины"></a>
-      <p id="taken" class="small"></p>
     </section>
     <section id="area" aria-label="Карта">
       <div id="layers">
@@ -74,6 +76,14 @@
       <div id="days" class="chips" role="group" aria-label="Перейти к дню"></div>
       <div id="plots"></div>
       <div id="table" tabindex="0" role="region" aria-label="Таблица по часам" hidden></div>
+    </section>
+    <section id="camera" aria-label="Камера у хижины" hidden>
+      <button id="shot" aria-expanded="false" aria-label="Показать кадр крупнее"><img id="picture" alt="Последний кадр камеры у хижины"></button>
+      <div>
+        <h2>Камера у хижины</h2>
+        <p id="taken" class="small"></p>
+        <a id="full" target="_blank">В полном размере</a>
+      </div>
     </section>
     <nav id="dock" aria-label="Час прогноза">
       <button id="back" aria-label="Предыдущий час">‹</button>

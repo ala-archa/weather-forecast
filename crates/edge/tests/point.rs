@@ -153,6 +153,21 @@ fn series_equals_the_decoded_files() {
 }
 
 #[test]
+fn packed_series_is_the_same() {
+    let map = installed("point-packed");
+    let whole = map.packed(&path(1, (51, 59), 0, 72));
+    assert_eq!(whole.headers["content-encoding"], "gzip");
+    assert_eq!(whole.headers["vary"], "accept-encoding");
+    // These fit in one packet as they are.
+    for short in [&path(1, (51, 59), 0, 1), "/map/v1/status", "/map/v1/camera"] {
+        let headers = map
+            .request_with("GET", short, "Accept-Encoding: gzip\r\n")
+            .headers;
+        assert!(!headers.contains_key("content-encoding"), "{short}");
+    }
+}
+
+#[test]
 fn only_hours_of_the_window_are_given() {
     let mut map = installed("point-window");
     let outside = (422, "outside_window".to_owned());

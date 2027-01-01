@@ -3,8 +3,8 @@ import { test } from 'node:test';
 
 import { CHARTS, rangeOf, runsOf } from '../plots.js';
 import {
-  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cautionOf, cellColor, cellValue, colorOf, credits, decode, describe,
-  flagNames, frameOf, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, sourcesText, trust, valueAt,
+  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cautionOf, cellColor, cellValue, colorOf, credits, decode, describe, emptyText,
+  flagNames, frameOf, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, shortText, sourcesText, trust, valueAt,
   waterText, windText,
 } from '../data.js';
 
@@ -20,6 +20,11 @@ test('planes are little-endian and row by row', () => {
   assert.equal(plane[51 * SIDE + 59], 0x1234);
   assert.equal(valueAt(plane, CELLS - 1, 10), null);
   assert.throws(() => decode(new ArrayBuffer(10)));
+});
+
+test('an empty layer tells why', () => {
+  assert.match(emptyText(layer('freezing')), /мороз на всех высотах/);
+  assert.match(emptyText(layer('p_gust')), /не рассчитан/);
 });
 
 test('a gap is never shown as a number', () => {
@@ -40,6 +45,32 @@ test('colors stay inside of the scale', () => {
   assert.deepEqual(colorOf(layer('t2'), 99), rgb('#9c1f1d'));
   assert.deepEqual(colorOf(layer('t2'), 0.9), colorOf(layer('t2'), 0));
   assert.notDeepEqual(colorOf(layer('t2'), 1.1), colorOf(layer('t2'), 0));
+});
+
+test('a wind has the same color in both layers, each from its speed on', () => {
+  const [wind, gust] = [layer('wind'), layer('gust')];
+  for (const speed of [0, 1.9, 2, 7.9, 8, 14.9, 15, 30, 80]) assert.deepEqual(colorOf(wind, speed), colorOf(gust, speed));
+  assert.deepEqual(colorOf(gust, 7.9), rgb('#74aed1'));
+  assert.deepEqual(colorOf(gust, 8), rgb('#fbe08a'));
+  assert.deepEqual(colorOf(gust, 80), rgb('#35104a'));
+  const light = (color) => colorOf(gust, color).reduce((sum, part, i) => sum + part * [0.21, 0.72, 0.07][i], 0);
+  for (const [weak, strong] of [[0, 2], [2, 4], [4, 6], [8, 10], [10, 12], [12, 15], [15, 20], [20, 25], [25, 30]]) {
+    assert.ok(light(strong) < light(weak) - 15, `${weak} ${strong}`);
+  }
+  assert.deepEqual(colorOf(layer('precip'), 0.09), colorOf(layer('precip'), 0));
+  assert.notDeepEqual(colorOf(layer('precip'), 0.1), colorOf(layer('precip'), 0));
+});
+
+test('numbers on the map are short and never stand for a gap', () => {
+  assert.equal(shortText(layer('t2'), null), '');
+  assert.equal(shortText(layer('t2'), -0.4), '0');
+  assert.equal(shortText(layer('t2'), -12.6), '\u221213');
+  assert.equal(shortText(layer('precip'), 0), '');
+  assert.equal(shortText(layer('precip'), 0.25), '0,3');
+  assert.equal(shortText(layer('phase'), 3), '');
+  // A number on every layer of numbers, otherwise an even area looks empty.
+  for (const id of ['p_wet', 'p_gust', 'rh2', 'cloud', 'freezing', 'ps']) assert.equal(shortText(layer(id), 27), '27', id);
+  assert.notDeepEqual(colorOf(layer('p_wet'), 27), colorOf(layer('p_wet'), 0));
 });
 
 test('time is that of Bishkek', () => {
@@ -111,7 +142,7 @@ test('small numbers keep their meaning', () => {
   assert.equal(glance(warm).range, '−17,4 … −17,1\u00a0°C');
   assert.equal(glance({ ...warm, t_p90: -14.6 }).range, '−17 … −15\u00a0°C');
   assert.deepEqual(glance({ ...GAP, precip: 0.01, phase: 3 }).tiles[2], ['Осадки', '<0,1\u00a0мм', 'снег, за час']);
-  assert.deepEqual(glance({ ...GAP, precip: 0, p_wet: 7 }).tiles[2], ['Осадки', 'нет', 'вероятность 7\u00a0%']);
+  assert.deepEqual(glance({ ...GAP, precip: 0, p_wet: 7 }).tiles[2], ['Осадки', 'нет', 'шанс 7\u00a0%']);
 });
 
 test('remarks of the hour are told apart from the limits of the method', () => {
@@ -144,7 +175,9 @@ test('layers of the wind tell that the shape of the ground is left out', () => {
   assert.deepEqual(told({}, 'Форма рельефа не учтена'), wind);
   const manifest = { wind: 'relief-0123456789ab' };
   assert.deepEqual(told(manifest, 'Форма рельефа не учтена'), []);
-  assert.deepEqual(told(manifest, 'Измерениями у хижины не проверен'), wind);
+  assert.deepEqual(told(manifest, 'затишью за хребтом не доверяйте'), wind);
+  // In a weak wind the relief is left out, so this holds with it too.
+  for (const one of [{}, manifest]) assert.deepEqual(told(one, 'на гребнях и перевалах может дуть сильнее'), wind);
 });
 
 test('nights are those of Ala-Archa', () => {

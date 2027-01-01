@@ -1,7 +1,7 @@
 // The map: our own copy of OpenStreetMap under one layer of the forecast. Everything is in metres of
 // the forecast grid, so a cell of the layer lies exactly where it has been calculated.
 
-import { CELLS, MULTIPLIERS, SIDE, cellColor, valueAt } from './data.js';
+import { CELLS, MULTIPLIERS, SIDE, cellColor, cellValue, shortText, valueAt } from './data.js';
 
 const { L } = window;
 const CELL_M = 30;
@@ -9,6 +9,9 @@ const CELL_M = 30;
 const PIXELS = 4;
 const HATCH = [[138, 138, 138], [255, 255, 255]];
 const ZOOM = { minZoom: -5, maxZoom: 0.5, zoomSnap: 0.25, zoomDelta: 0.75 };
+/** Cells between two numbers on the map and the least distance between them, pixels. */
+const GAPS = [3, 5, 8, 12, 16, 20, 25, 30, 40, 60];
+const APART = 62;
 /** How far one can look beyond the background, metres. */
 const MARGIN_M = 600;
 
@@ -69,6 +72,7 @@ export function createMap(node, { pick, outside }) {
   let names = [];
   let ring = null;
   let chosen = null;
+  let drawn = null;
 
   L.control.zoom({ position: 'topright', zoomInTitle: 'Ближе', zoomOutTitle: 'Дальше' }).addTo(map);
   new Scale({ imperial: false }).addTo(map);
@@ -83,7 +87,7 @@ export function createMap(node, { pick, outside }) {
     area.bounds = bounds;
     map.setMaxBounds([[-MARGIN_M, -MARGIN_M], [height + MARGIN_M, width + MARGIN_M]]);
     map.fitBounds(bounds, { padding: [6, 6], animate: false });
-    L.imageOverlay('/assets/relief.jpg', [[0, 0], [height, width]], { pane: 'relief' }).addTo(map);
+    L.imageOverlay(new URL('relief.jpg', import.meta.url).href, [[0, 0], [height, width]], { pane: 'relief' }).addTo(map);
     const add = (styles, pane) => {
       const renderer = L.canvas({ pane, padding: 0.3 });
       for (const [kind, style] of Object.entries(styles)) {
@@ -131,6 +135,32 @@ export function createMap(node, { pick, outside }) {
       const icon = L.divIcon({ html: sign, className: '', iconSize: [0, 0] });
       L.marker([y, x], { pane: 'names', icon, interactive: false, keyboard: false }).addTo(shownNames);
     }
+    if (drawn?.layer.told) drawNumbers(view, taken);
+  }
+
+  /** Numbers of the layer, always at the same places of the ground. Names go before them. */
+  function drawNumbers(view, taken) {
+    const { layer, planes } = drawn;
+    const scale = CELL_M * map.getZoomScale(map.getZoom(), 0);
+    const gap = GAPS.find((cells) => cells * scale >= APART) ?? GAPS.at(-1);
+    for (let row = Math.floor(gap / 2); row < SIDE; row += gap) {
+      for (let col = Math.floor(gap / 2); col < SIDE; col += gap) {
+        const place = [area.bottom + area.side - (row + 0.5) * CELL_M, area.left + (col + 0.5) * CELL_M];
+        if (!view.contains(place)) continue;
+        const cell = row * SIDE + col;
+        const text = shortText(layer, cellValue(layer, planes, cell));
+        if (!text) continue;
+        const at = map.latLngToContainerPoint(place);
+        const box = [at.x - 16, at.y - 9, at.x + 16, at.y + 9];
+        if (taken.some((other) => box[0] < other[2] && box[2] > other[0] && box[1] < other[3] && box[3] > other[1])) continue;
+        const sign = document.createElement('div');
+        sign.className = 'value';
+        if (layer.id === 'wind' && text !== '0') sign.append(arrowOf(planes, cell));
+        sign.append(text);
+        const icon = L.divIcon({ html: sign, className: '', iconSize: [0, 0] });
+        L.marker(place, { pane: 'names', icon, interactive: false, keyboard: false }).addTo(shownNames);
+      }
+    }
   }
 
   function mark(cell) {
@@ -153,7 +183,13 @@ export function createMap(node, { pick, outside }) {
     /** What is drawn belongs to another hour until the new one arrives. */
     wait: (waiting) => map.getPane('weather').classList.toggle('waiting', waiting),
     /** Draws a layer, tells how many cells have no data. */
-    draw: (layer, planes) => drawWeather(context, layer, planes),
+    draw: (layer, planes) => {
+      drawn = { layer, planes };
+      // The ground turns grey under a layer, so its colors are those of the legend.
+      node.classList.toggle('covered', layer.id !== 'none');
+      if (area) drawNames();
+      return drawWeather(context, layer, planes);
+    },
   };
 }
 
@@ -168,14 +204,18 @@ function drawWeather(context, layer, planes) {
   for (let cell = 0; cell < CELLS; cell += 1) {
     const color = cellColor(layer, planes, cell);
     if (color === null) gaps.push(cell);
-    image.data.set([...(color ?? HATCH[1]), 255], 4 * cell);
+    const [red, green, blue] = color ?? HATCH[1];
+    const at = 4 * cell;
+    image.data[at] = red;
+    image.data[at + 1] = green;
+    image.data[at + 2] = blue;
+    image.data[at + 3] = 255;
   }
   cellContext.putImageData(image, 0, 0);
   // Only numbers have something between two cells, names do not.
   context.imageSmoothingEnabled = !layer.codes && !layer.states && gaps.length === 0;
   context.drawImage(cells, 0, 0, size, size);
   drawGaps(context, gaps);
-  if (layer.id === 'wind') drawArrows(context, planes);
   return gaps.length;
 }
 
@@ -192,29 +232,11 @@ function drawGaps(context, gaps) {
   for (const cell of gaps) context.fillRect((cell % SIDE) * PIXELS, Math.floor(cell / SIDE) * PIXELS, PIXELS, PIXELS);
 }
 
-/** Cells between two arrows: twelve of them in a row are still apart on a phone. */
-const ARROWS = 20;
-
-/** Arrows point to where the wind goes, a longer one is a stronger wind. */
-function drawArrows(context, planes) {
-  context.strokeStyle = '#14181f';
-  context.lineWidth = 3;
-  for (let row = 7; row < SIDE; row += ARROWS) {
-    for (let col = 7; col < SIDE; col += ARROWS) {
-      const [u, v] = ['u10', 'v10'].map((field) => valueAt(planes[field], row * SIDE + col, MULTIPLIERS[field]));
-      if (u === null || v === null || Math.hypot(u, v) < 0.5) continue;
-      const length = Math.min(28, 11 + 1.4 * Math.hypot(u, v));
-      context.save();
-      context.translate((col + 0.5) * PIXELS, (row + 0.5) * PIXELS);
-      context.rotate(Math.atan2(-v, u));
-      context.beginPath();
-      context.moveTo(-length, 0);
-      context.lineTo(length, 0);
-      context.moveTo(length - 10, -7);
-      context.lineTo(length, 0);
-      context.lineTo(length - 10, 7);
-      context.stroke();
-      context.restore();
-    }
-  }
+/** The arrow points to where the wind goes. */
+function arrowOf(planes, cell) {
+  const [u, v] = ['u10', 'v10'].map((field) => valueAt(planes[field], cell, MULTIPLIERS[field]));
+  const arrow = document.createElement('i');
+  arrow.textContent = '↑';
+  arrow.style.transform = `rotate(${Math.round(Math.atan2(u, v) * 180 / Math.PI)}deg)`;
+  return arrow;
 }

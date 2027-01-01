@@ -29,15 +29,18 @@ use ala::wire::{
 };
 
 use crate::http::{
-    BINARY, JPEG, JSON, Limits, Listener, Refusal, Tag, Tagged, blocking, changing_json,
+    ASK, BINARY, Form, JPEG, JSON, Limits, Listener, Refusal, Tag, Tagged, blocking, changing_json,
+    packed_json,
 };
 use crate::observe::camera::{CameraError, FrameDescription, LastFrame};
 use crate::page;
 use crate::series::{Cache, Series};
 
 const LIMITS: Limits = Limits {
-    connections: 64,
-    headers: Duration::from_secs(30),
+    connections: 128,
+    // Longer than the minute between two questions of the page, so that a touch after a pause
+    // does not have to wait for a new connection.
+    headers: Duration::from_secs(75),
     connection: Duration::from_secs(300),
 };
 const NETWORK_THREADS: usize = 1;
@@ -82,6 +85,8 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
             thread::sleep(LOOK);
         }
     })?;
+    // The page is packed once, before anybody can ask for it.
+    let router = router(map);
     let address = config.node.map.listen;
     runtime.block_on(async {
         let socket = TcpListener::bind(address)
@@ -95,7 +100,7 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
             limits: LIMITS,
             tls: None,
         };
-        Ok(listener.serve(router(map)).await)
+        Ok(listener.serve(router).await)
     })
 }
 
@@ -159,6 +164,7 @@ async fn point(
     State(map): State<Arc<Map>>,
     seq: Result<Path<u64>, PathRejection>,
     query: Result<Query<PointQuery>, QueryRejection>,
+    headers: HeaderMap,
 ) -> Result<Response, Refusal> {
     let (Ok(Path(seq)), Ok(Query(query))) = (seq, query) else {
         return Err(BAD_REQUEST);
@@ -169,10 +175,13 @@ async fn point(
     if first >= MAX_HOURS || !(1..=MIN_HOURS).contains(&count) {
         return Err(BAD_REQUEST);
     }
-    let point = blocking(move || map.point(seq, cell, first, count)).await?;
-    let body = serde_json::to_vec(&point).map_err(|_| Refusal::INTERNAL)?;
-    // The hours that may be shown change with time, a kept answer would outlive them.
-    Ok(changing_json(StatusCode::OK, body))
+    blocking(move || {
+        let point = map.point(seq, cell, first, count)?;
+        let body = serde_json::to_vec(&point).map_err(|_| Refusal::INTERNAL)?;
+        // The hours that may be shown change with time, a kept answer would outlive them.
+        packed_json(body, &headers)
+    })
+    .await
 }
 
 /// Bytes of a release that are given away as they are.
@@ -296,11 +305,12 @@ impl Map {
             .picture(sha256, now)
             .map_err(|error| self.no_frame(&error))?
             .ok_or(Refusal::NOT_FOUND)?;
-        let tag = Tag::whole(sha256);
+        let form = Form::only(Tag::whole(sha256), headers);
         Ok(Tagged {
-            body: (!tag.is_known(headers)).then_some(picture),
+            body: (!form.is_known()).then(|| picture.into()),
             content_type: JPEG,
-            tag,
+            cache: ASK,
+            form,
         })
     }
 
@@ -437,14 +447,16 @@ impl Map {
                 (Tag::part(digest(id)?, field.spec().id), BINARY)
             }
         };
-        let body = if tag.is_known(headers) {
+        let form = Form::agreed(tag, headers);
+        let body = if form.is_known() {
             None
         } else {
-            Some(self.read(&release, part)?)
+            Some(form.apply(self.read(&release, part)?)?)
         };
         Ok(Tagged {
-            tag,
+            form,
             content_type,
+            cache: ASK,
             body,
         })
     }

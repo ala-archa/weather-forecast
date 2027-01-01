@@ -192,6 +192,17 @@ fn known_bytes_are_not_sent_again() {
 }
 
 #[test]
+fn packed_bytes_are_the_same() {
+    let map = installed("layers-packed");
+    for path in [MANIFEST, STATIC] {
+        map.check_forms(path);
+    }
+    for (field, _) in FIELDS {
+        map.check_forms(&layer(1, 7, field));
+    }
+}
+
+#[test]
 fn time_ends_layers_but_not_the_description() {
     let map = installed("layers-window");
     let path = layer(1, 0, "t2");

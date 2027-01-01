@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use ala::clock::LabClock;
 use ala::domain::Sha256Digest;
+use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 
 use super::Edge;
@@ -36,6 +37,9 @@ fn free_address() -> SocketAddr {
         }
     }
 }
+
+/// What Chrome sends over plain HTTP.
+const GZIP: &str = "Accept-Encoding: gzip, deflate\r\n";
 
 pub struct Answer {
     pub code: u16,
@@ -149,6 +153,60 @@ impl Map {
                 .collect(),
             body: String::from_utf8_lossy(&bytes).into_owned(),
             bytes,
+        }
+    }
+
+    /// The answer as a browser asks for it. When it is packed, it holds the same as the plain one.
+    pub fn packed(&self, path: &str) -> Answer {
+        let plain = self.request("GET", path);
+        let answer = self.request_with("GET", path, GZIP);
+        assert_eq!((plain.code, answer.code), (200, 200), "{path}");
+        assert!(!plain.headers.contains_key("content-encoding"), "{path}");
+        for name in ["content-type", "cache-control", "x-content-type-options"] {
+            assert_eq!(answer.headers[name], plain.headers[name], "{path}");
+        }
+        let length = answer.bytes.len().to_string();
+        assert_eq!(answer.headers["content-length"], length);
+        if answer.headers.contains_key("content-encoding") {
+            assert_eq!(answer.headers["content-encoding"], "gzip");
+            let mut unpacked = Vec::new();
+            GzDecoder::new(&answer.bytes[..])
+                .read_to_end(&mut unpacked)
+                .unwrap();
+            assert!(unpacked == plain.bytes, "{path}");
+            assert!(answer.bytes.len() < plain.bytes.len(), "{path}");
+        } else {
+            assert!(answer.bytes == plain.bytes, "{path}");
+        }
+        answer
+    }
+
+    /// Both forms of bytes that have a tag, and what is told to a client that has one of them.
+    pub fn check_forms(&self, path: &str) {
+        let packed = self.packed(path);
+        assert_eq!(packed.headers["content-encoding"], "gzip", "{path}");
+        let plain = self.request_with("GET", path, "Accept-Encoding: gzip;q=0, identity\r\n");
+        assert!(!plain.headers.contains_key("content-encoding"), "{path}");
+        let tags = [&packed, &plain].map(|answer| {
+            assert_eq!(answer.headers["vary"], "accept-encoding", "{path}");
+            answer.headers["etag"].clone()
+        });
+        assert_ne!(tags[0], tags[1], "{path}");
+        for tag in &tags {
+            let known = format!("{GZIP}If-None-Match: {tag}\r\n");
+            let answer = self.request_with("GET", path, &known);
+            assert_eq!((answer.code, answer.bytes.len()), (304, 0), "{path}");
+            assert_eq!(&answer.headers["etag"], tag);
+            assert_eq!(answer.headers["vary"], "accept-encoding", "{path}");
+            let cache = &packed.headers["cache-control"];
+            assert_eq!(&answer.headers["cache-control"], cache);
+        }
+        // Packed bytes are of no use to a client that does not take them now.
+        for (tag, code) in tags.iter().zip([200, 304]) {
+            let known = format!("If-None-Match: {tag}\r\n");
+            let answer = self.request_with("GET", path, &known);
+            assert_eq!(answer.code, code, "{path}");
+            assert_eq!(answer.headers["etag"], tags[1]);
         }
     }
 

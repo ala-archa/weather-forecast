@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -74,7 +75,9 @@ fn source(name: &str) -> String {
 fn page_is_served_with_a_strict_policy() {
     let map = Map::start("page-files");
     let mut total = 0;
-    let html = index().into_bytes();
+    let kept = kept_assets(&map);
+    let html = index().replace("\"/assets/", &format!("\"{kept}"));
+    let html = html.into_bytes();
     let mut files = vec![("/".to_owned(), html, "text/html; charset=utf-8")];
     let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
     let own = FILES
@@ -113,7 +116,7 @@ fn page_is_served_with_a_strict_policy() {
     }
 }
 
-/// The page as it has to be served by this build.
+/// The page as it has to be served by this build, without the digest in the addresses.
 fn index() -> String {
     let index = source("index.html");
     if !cfg!(feature = "departures") {
@@ -122,6 +125,98 @@ fn index() -> String {
     let place = "<section id=\"hours\" aria-label=\"По часам\">";
     let (before, after) = index.split_once(place).unwrap();
     [before, &source("departures.html"), place, after].concat()
+}
+
+/// Where the files lie that may be kept for ever, as the page names it.
+fn kept_assets(map: &Map) -> String {
+    let html = map.request("GET", "/").body;
+    let (_, rest) = html.split_once("\"/assets/").unwrap();
+    let digest = rest.split_once('/').unwrap().0;
+    assert!(digest.parse::<Sha256Digest>().is_ok(), "{digest}");
+    format!("/assets/{digest}/")
+}
+
+fn names() -> impl Iterator<Item = &'static str> {
+    let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
+    let own = FILES.iter().chain(tab).map(|(name, _)| *name);
+    own.chain(TAKEN.iter().map(|(_, name, _)| *name))
+}
+
+#[test]
+fn files_of_the_page_are_packed_unless_they_are_already() {
+    let map = Map::start("page-packed");
+    let kept = kept_assets(&map);
+    map.check_forms("/");
+    for name in names() {
+        for path in [format!("{kept}{name}"), format!("/assets/{name}")] {
+            if name.ends_with(".jpg") || name.ends_with(".woff2") {
+                let headers = map.packed(&path).headers;
+                assert!(!headers.contains_key("content-encoding"), "{path}");
+                assert!(!headers.contains_key("vary"), "{path}");
+            } else {
+                map.check_forms(&path);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_address_with_the_digest_is_kept_for_ever() {
+    let map = Map::start("page-kept");
+    let kept = kept_assets(&map);
+    let forever = "public, max-age=31536000, immutable";
+    for name in names() {
+        let old = map.request("GET", &format!("/assets/{name}"));
+        let new = map.request("GET", &format!("{kept}{name}"));
+        assert!(new.code == 200 && new.bytes == old.bytes, "{name}");
+        assert_eq!(old.headers["cache-control"], "no-cache");
+        assert_eq!(new.headers["cache-control"], forever);
+        for header in ["etag", "content-type", "content-security-policy"] {
+            assert_eq!(new.headers[header], old.headers[header], "{name}");
+        }
+    }
+    assert_eq!(map.request("GET", "/").headers["cache-control"], "no-cache");
+    // A tab of an earlier build must not take the present files for its own.
+    let other = format!("/assets/{}/", Sha256Digest::of(b"another build"));
+    for path in [
+        format!("{other}app.js"),
+        format!(
+            "{}app.js",
+            kept.to_uppercase().replace("/ASSETS", "/assets")
+        ),
+        format!("{kept}test"),
+        kept.clone(),
+        format!("{kept}{kept}app.js"),
+    ] {
+        assert_eq!(map.refusal("GET", &path), (404, "not_found".to_owned()));
+    }
+}
+
+#[test]
+fn page_names_only_files_that_are_there() {
+    let map = Map::start("page-names");
+    let kept = kept_assets(&map);
+    let html = map.request("GET", "/").body;
+    let mut found = BTreeSet::new();
+    for sign in ["href=\"", "src=\""] {
+        for rest in html.split(sign).skip(1) {
+            let address = rest.split_once('"').unwrap().0;
+            if address != "data:," {
+                let name = address.strip_prefix(&kept).expect(address);
+                assert_eq!(map.request("GET", address).code, 200, "{address}");
+                found.insert(name.to_owned());
+            }
+        }
+    }
+    // Otherwise one file is found only after another one has come.
+    let all: BTreeSet<_> = names().map(str::to_owned).collect();
+    assert_eq!(found, all);
+    for (name, _) in FILES.into_iter().chain(DEPARTURES) {
+        for font in source(name).split("url(").skip(1) {
+            let font = font.split_once(')').unwrap().0;
+            assert!(all.contains(font), "{font} in {name}");
+        }
+    }
 }
 
 #[test]
@@ -148,7 +243,7 @@ fn page_refers_to_nothing_outside() {
     let html = [("index.html", ""), ("departures.html", "")];
     for (name, _) in FILES.into_iter().chain(DEPARTURES).chain(html) {
         // Fonts are our own files.
-        let text = source(name).replace("url(/assets/", "");
+        let text = source(name).replace("url(JetBrainsMono-", "");
         for sign in ["://", "url(", "@import", "src=\"//", "href=\"//"] {
             assert!(!text.contains(sign), "{sign} in {name}");
         }

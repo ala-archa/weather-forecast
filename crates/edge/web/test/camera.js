@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { inChrome } from './chrome.js';
 
-await inChrome(async ({ ask, becomes, blocked, fits, look, origin, picture, run, screen, seen, text, until }) => {
+await inChrome(async ({ ask, becomes, blocked, fits, look, origin, picture, run, screen, seen, tap, text, until }) => {
   const visible = (id) => run(`document.getElementById('${id}').checkVisibility()`);
   const after = () => run('document.getElementById("camera").previousElementSibling.id');
   const loaded = () => until('picture', () => run(`(() => {
@@ -23,16 +23,29 @@ await inChrome(async ({ ask, becomes, blocked, fits, look, origin, picture, run,
   await loaded();
   assert.match(await text('taken'), /^Снято 1 янв\.?, 06:00, \d+ мин назад$/);
   assert.equal(await after(), 'blocked');
+  const widthOf = (id) => run(`document.getElementById('${id}').offsetWidth`);
+  const isWide = async () => await widthOf('shot') > 0.8 * await widthOf('camera');
+  assert.ok(await isWide());
   await fits();
   await picture('camera-alone');
 
   await ask('import 1');
   await look();
   await becomes({ seq: 1 });
-  await until('place', async () => await after() === 'now');
+  await until('place', async () => await after() === 'hours');
   assert.ok(await visible('camera'));
   await fits();
   await picture('camera-phone');
+  // By the forecast it is a narrow row, a touch opens it and closes it again.
+  assert.ok(!await isWide() && !await visible('full'));
+  assert.ok(await run('document.getElementById("camera").offsetHeight') < 120);
+  await tap('shot');
+  assert.ok(await isWide() && await visible('full'));
+  assert.match(await run('document.getElementById("full").href'), /\/map\/v1\/camera\/[0-9a-f]{64}$/);
+  await fits();
+  await picture('camera-open');
+  await tap('shot');
+  assert.ok(!await isWide());
   await screen(1360, 900, false);
   await fits();
   await picture('camera-wide');

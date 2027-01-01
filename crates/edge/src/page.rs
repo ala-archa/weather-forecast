@@ -1,7 +1,10 @@
 //! The page of the map, built into the program. It needs nothing from outside.
 
+use std::sync::Arc;
+
 use axum::Router;
-use axum::extract::Path;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_SECURITY_POLICY, REFERRER_POLICY};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::IntoResponse;
@@ -9,7 +12,7 @@ use axum::routing::get;
 
 use ala::domain::Sha256Digest;
 
-use crate::http::{JPEG, Refusal, Tag, Tagged};
+use crate::http::{ASK, Form, JPEG, JSON, PAGE_LEVEL, Refusal, Tag, Tagged, gzip};
 
 /// Even a mistake in the page cannot load anything from another address.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
@@ -18,8 +21,10 @@ const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
-const JSON: &str = "application/json";
 const FONT: &str = "font/woff2";
+
+/// For an address with the digest of its contents.
+const KEEP: &str = "public, max-age=31536000, immutable";
 
 const INDEX: &str = include_str!("../web/index.html");
 /// The tab goes before the section that it shares the place with.
@@ -29,71 +34,209 @@ const DEPARTURES: [&str; 2] = [
     include_str!("../web/departures.html"),
 ];
 
+/// Name, type and contents.
+type Source = (&'static str, &'static str, &'static [u8]);
+
+const FILES: &[Source] = &[
+    ("app.js", SCRIPT, include_bytes!("../web/app.js")),
+    ("camera.js", SCRIPT, include_bytes!("../web/camera.js")),
+    ("data.js", SCRIPT, include_bytes!("../web/data.js")),
+    ("map.js", SCRIPT, include_bytes!("../web/map.js")),
+    ("plots.js", SCRIPT, include_bytes!("../web/plots.js")),
+    ("table.js", SCRIPT, include_bytes!("../web/table.js")),
+    ("theme.js", SCRIPT, include_bytes!("../web/theme.js")),
+    ("style.css", CSS, include_bytes!("../web/style.css")),
+    ("licenses.txt", TEXT, include_bytes!("../web/licenses.txt")),
+    (
+        "base.json",
+        JSON,
+        include_bytes!("../web/terrain/base.json"),
+    ),
+    (
+        "relief.jpg",
+        JPEG,
+        include_bytes!("../web/terrain/relief.jpg"),
+    ),
+    (
+        "leaflet.js",
+        SCRIPT,
+        include_bytes!("../web/vendor/leaflet.js"),
+    ),
+    (
+        "leaflet.css",
+        CSS,
+        include_bytes!("../web/vendor/leaflet.css"),
+    ),
+    (
+        "JetBrainsMono-Regular.woff2",
+        FONT,
+        include_bytes!("../web/vendor/JetBrainsMono-Regular.woff2"),
+    ),
+    (
+        "JetBrainsMono-Bold.woff2",
+        FONT,
+        include_bytes!("../web/vendor/JetBrainsMono-Bold.woff2"),
+    ),
+    #[cfg(feature = "departures")]
+    (
+        "departures.js",
+        SCRIPT,
+        include_bytes!("../web/departures.js"),
+    ),
+    #[cfg(feature = "departures")]
+    ("summary.js", SCRIPT, include_bytes!("../web/summary.js")),
+    #[cfg(feature = "departures")]
+    (
+        "departures.css",
+        CSS,
+        include_bytes!("../web/departures.css"),
+    ),
+];
+
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
-        .route(
-            "/",
-            get(async |headers: HeaderMap| file(HTML, index().as_bytes(), &headers)),
-        )
+        .route("/", get(index))
+        .route("/assets/{digest}/{name}", get(kept_asset))
+        // A tab that was opened before the digests came into the addresses still asks here.
         .route("/assets/{name}", get(asset))
+        .with_state(Arc::new(Page::new(&html(), FILES)))
 }
 
 #[cfg(not(feature = "departures"))]
-fn index() -> &'static str {
-    INDEX
+fn html() -> String {
+    INDEX.to_owned()
 }
 
 #[cfg(feature = "departures")]
-fn index() -> String {
+fn html() -> String {
     let [place, tab] = DEPARTURES;
     INDEX.replacen(place, &format!("{tab}{place}"), 1)
 }
 
-async fn asset(Path(name): Path<String>, headers: HeaderMap) -> Result<impl IntoResponse, Refusal> {
-    let (content_type, body): (_, &[u8]) = match name.as_str() {
-        "app.js" => (SCRIPT, include_bytes!("../web/app.js")),
-        "camera.js" => (SCRIPT, include_bytes!("../web/camera.js")),
-        "data.js" => (SCRIPT, include_bytes!("../web/data.js")),
-        "map.js" => (SCRIPT, include_bytes!("../web/map.js")),
-        "plots.js" => (SCRIPT, include_bytes!("../web/plots.js")),
-        "table.js" => (SCRIPT, include_bytes!("../web/table.js")),
-        "theme.js" => (SCRIPT, include_bytes!("../web/theme.js")),
-        "style.css" => (CSS, include_bytes!("../web/style.css")),
-        "licenses.txt" => (TEXT, include_bytes!("../web/licenses.txt")),
-        "base.json" => (JSON, include_bytes!("../web/terrain/base.json")),
-        "relief.jpg" => (JPEG, include_bytes!("../web/terrain/relief.jpg")),
-        "leaflet.js" => (SCRIPT, include_bytes!("../web/vendor/leaflet.js")),
-        "leaflet.css" => (CSS, include_bytes!("../web/vendor/leaflet.css")),
-        "JetBrainsMono-Regular.woff2" => (
-            FONT,
-            include_bytes!("../web/vendor/JetBrainsMono-Regular.woff2"),
-        ),
-        "JetBrainsMono-Bold.woff2" => (
-            FONT,
-            include_bytes!("../web/vendor/JetBrainsMono-Bold.woff2"),
-        ),
-        #[cfg(feature = "departures")]
-        "departures.js" => (SCRIPT, include_bytes!("../web/departures.js")),
-        #[cfg(feature = "departures")]
-        "summary.js" => (SCRIPT, include_bytes!("../web/summary.js")),
-        #[cfg(feature = "departures")]
-        "departures.css" => (CSS, include_bytes!("../web/departures.css")),
-        _ => return Err(Refusal::NOT_FOUND),
-    };
-    Ok(file(content_type, body, &headers))
+async fn index(State(page): State<Arc<Page>>, headers: HeaderMap) -> impl IntoResponse {
+    page.index.answer(ASK, &headers)
 }
 
-fn file(content_type: &'static str, body: &[u8], headers: &HeaderMap) -> impl IntoResponse + use<> {
-    let tag = Tag::whole(Sha256Digest::of(body));
-    let body = (!tag.is_known(headers)).then(|| body.to_vec());
-    let security: [(HeaderName, HeaderValue); 2] = [
-        (CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY)),
-        (REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
-    ];
-    let page = Tagged {
-        tag,
-        content_type,
-        body,
-    };
-    (security, page)
+async fn asset(
+    State(page): State<Arc<Page>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, Refusal> {
+    Ok(page.file(&name)?.answer(ASK, &headers))
+}
+
+/// Files of another build are refused: a tab of that build may not understand the present ones.
+async fn kept_asset(
+    State(page): State<Arc<Page>>,
+    Path((digest, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, Refusal> {
+    if digest != page.digest {
+        return Err(Refusal::NOT_FOUND);
+    }
+    Ok(page.file(&name)?.answer(KEEP, &headers))
+}
+
+/// Everything that the browser reads before it asks for a forecast.
+struct Page {
+    /// Of all files together, because they name each other.
+    digest: String,
+    index: File,
+    files: Vec<(&'static str, File)>,
+}
+
+impl Page {
+    fn new(html: &str, sources: &[Source]) -> Self {
+        let mut all = String::new();
+        let mut files = Vec::with_capacity(sources.len());
+        for &(name, content_type, content) in sources {
+            let file = File::new(content_type, Bytes::from_static(content));
+            all.push_str(&format!("{name} {content_type} {}\n", file.digest));
+            files.push((name, file));
+        }
+        let digest = Sha256Digest::of(all.as_bytes()).to_string();
+        let html = html.replace("\"/assets/", &format!("\"/assets/{digest}/"));
+        Self {
+            index: File::new(HTML, html.into()),
+            digest,
+            files,
+        }
+    }
+
+    fn file(&self, name: &str) -> Result<&File, Refusal> {
+        let found = self.files.iter().find(|(known, _)| *known == name);
+        found.map(|(_, file)| file).ok_or(Refusal::NOT_FOUND)
+    }
+}
+
+struct File {
+    content_type: &'static str,
+    digest: Sha256Digest,
+    plain: Bytes,
+    /// Absent for what is compressed by its nature.
+    packed: Option<Bytes>,
+}
+
+impl File {
+    fn new(content_type: &'static str, plain: Bytes) -> Self {
+        let is_text = !matches!(content_type, JPEG | FONT);
+        Self {
+            content_type,
+            digest: Sha256Digest::of(&plain),
+            packed: is_text
+                .then(|| gzip(&plain, PAGE_LEVEL).ok().map(Bytes::from))
+                .flatten(),
+            plain,
+        }
+    }
+
+    fn answer(&self, cache: &'static str, headers: &HeaderMap) -> impl IntoResponse + use<> {
+        let tag = Tag::whole(self.digest);
+        let (form, body) = match &self.packed {
+            Some(packed) => {
+                let form = Form::agreed(tag, headers);
+                let body = if form.is_packed() {
+                    packed
+                } else {
+                    &self.plain
+                };
+                (form, body)
+            }
+            None => (Form::only(tag, headers), &self.plain),
+        };
+        let security: [(HeaderName, HeaderValue); 2] = [
+            (CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY)),
+            (REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
+        ];
+        let page = Tagged {
+            body: (!form.is_known()).then(|| body.clone()),
+            content_type: self.content_type,
+            cache,
+            form,
+        };
+        (security, page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_change_of_the_files_changes_their_addresses() {
+        let digest = |sources: &[Source]| Page::new("", sources).digest;
+        let usual: [Source; 2] = [("a.js", SCRIPT, b"1"), ("b.js", SCRIPT, b"2")];
+        let mut all = vec![digest(&usual)];
+        for change in [
+            ("a.js", SCRIPT, b"3" as &[u8]),
+            ("c.js", SCRIPT, b"1"),
+            ("a.js", TEXT, b"1"),
+        ] {
+            all.push(digest(&[change, usual[1]]));
+        }
+        assert_eq!(all[0], digest(&usual));
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 4);
+    }
 }
