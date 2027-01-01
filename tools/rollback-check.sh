@@ -1,11 +1,13 @@
 #!/bin/sh
 # T18 of the addendum on temperature: the state of both nodes goes to a later program and
-# back to the previous one, with kills in the middle of a migration and of a write.
+# back to the previous one, with kills in the middle of a migration and of a write. J23: the
+# nodes do the same one without the other.
 #   sh tools/rollback-check.sh [<commit of the old program>] [<test>]
-# Three pairs of programs share one state:
+# Four pairs of programs share one state:
 #   old   of that commit, before the databases accepted a later version
 #   new   of this tree
 #   next  of this tree with one more step of the schema of every database
+#   tab   of this tree, the page has the tab of departures
 # OLD_PROGRAMS names a directory with old programs that are built already.
 set -eu
 commit=${1:-ee1a502}
@@ -50,6 +52,9 @@ cmp -s "$here/schema.rs" "$here/src-next/$schema" || cp "$here/schema.rs" "$here
 build "$here/src-next" "$here/t-next"
 take "$here/t-next" next
 
+# The tab of departures is a feature of the hut, the server is the same.
+cargo build --quiet --offline --locked -p valley -p edge --features edge/departures
+take "$target" tab
 build . "$target"
 take "$target" new
 ROLLBACK_PROGRAMS=$here exec cargo test --offline --locked -p lab --test stand -- \

@@ -424,6 +424,65 @@ fn ensemble_without_the_same_run_of_its_control_waits_for_the_next_one() {
     }
 }
 
+/// J23: the settings alone stop the collection for the outings. What is there stays, and
+/// later the runs of that time are not asked for any more.
+#[test]
+fn ensemble_is_switched_off_and_on_again() {
+    let (ifs025, ens) = (product("ifs025").unwrap(), product("ifs_ens025").unwrap());
+    let stand = Stand::empty("schedule-ens-off", ifs025);
+    for hour in [0, 12] {
+        for (product, messages) in [
+            (ens, ifs_ens::messages(1..=50, 0)),
+            (ifs025, ifs::messages(0)),
+        ] {
+            ifs::publish_of(product, &stand, hour, 0, &messages);
+        }
+    }
+    let config = |name: &str| format!("{ROOT}/config/{name}.yaml");
+    let config = load_valley(Path::new(&config("project")), Path::new(&config("valley")));
+    let mut sources = config.unwrap().node.sources;
+    sources.ifs025 = true;
+    // A server that starts with these settings loads whatever is due.
+    let mut work = |is_on: bool, minutes: i64| {
+        sources.ifs_ens025 = is_on;
+        let models = models::switched_on(&sources);
+        let names: Vec<_> = models.iter().map(|one| one.source).collect();
+        let valley = Valley::new(&stand.dir, LARGE, &names);
+        let route = [valley.route(&stand.host, 100_000)];
+        let watches = names.iter().map(|name| {
+            let product = product(name).unwrap();
+            valley.source(product, &route, 0)
+        });
+        let mut lane = valley.lane(watches.collect());
+        valley.at(minutes);
+        let mut done = Vec::new();
+        while let Some((source, outcome)) = step(&mut lane) {
+            assert!(outcome.is_complete, "{source}: {outcome:?}");
+            done.push(source);
+        }
+        let asked = asked(&stand);
+        assert_eq!(asked.iter().any(|path| path.contains("enfo")), is_on);
+        done
+    };
+    let kept =
+        || ["2026-12-29T00:00:00Z", "2026-12-29T12:00:00Z"].map(|run| fields_of(&stand, run));
+
+    assert_eq!(work(true, 425), ["ifs025", "ifs_ens025"]);
+    let first = kept();
+    assert!(first[0] > 0 && first[1] == 0, "{first:?}");
+    assert_eq!(work(false, 12 * 60 + 425), ["ifs025"]);
+    assert_eq!(kept(), first);
+    assert_eq!(work(true, 12 * 60 + 430), ["ifs025", "ifs_ens025"]);
+    assert_eq!(kept(), [first[0]; 2]);
+}
+
+/// Number of the fields of the ensemble that are kept of a run.
+fn fields_of(stand: &Stand, run: &str) -> usize {
+    let source = "ifs_ens025".parse().unwrap();
+    let fields = stand.catalog().loaded(&source, run.parse().unwrap());
+    fields.unwrap().len()
+}
+
 /// A slow ensemble must not take the time of the deterministic run.
 #[test]
 fn slow_ensemble_gives_way_and_goes_on_later() {

@@ -2327,6 +2327,107 @@ fn published_release_does_not_depend_on_the_outings() {
     wait_for_active(&stopped, 3);
 }
 
+/// J23: first the calculation of the outings is switched off, then the ensemble that it
+/// reads does not come any more. The stand has no real sources, that a source which is
+/// switched off is not asked is checked in the schedule of the valley.
+#[test]
+fn outings_and_then_their_ensemble_are_switched_off_and_on_again() {
+    let stand = Stand::with_models("collection");
+    let example = fs::read_to_string(format!("{REPOSITORY}/config/window-eval.yaml")).unwrap();
+    let calculate = |is_on: bool| {
+        let shadow = example.replace("mode: \"off\"", "mode: shadow");
+        let settings = if is_on { &shadow } else { &example };
+        fs::write(stand.dir.join("config/window-eval.yaml"), settings).unwrap();
+    };
+    // How often the release uses the ensemble and what the map says about the chances.
+    let ensemble = |seq: u64| {
+        let manifest = stand.issued(seq);
+        let sources = manifest["sources"].as_array().unwrap().iter();
+        let runs = sources.filter(|one| one["id"] == IFS_ENSEMBLE);
+        let runs: Vec<_> = runs
+            .map(|one| one["init"].as_str().unwrap().to_owned())
+            .collect();
+        let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
+        let series = stand.fetch(&point)["series"].as_array().unwrap().clone();
+        // Whatever is missing, the hours themselves are there.
+        assert!(series.iter().all(|hour| hour["t2"].is_number()), "{seq}");
+        // Without both ensembles every hour has to say so.
+        let is_told = |hour: &serde_json::Value| hour["flags"].as_u64().unwrap() & 128 != 0;
+        assert!(series.iter().all(is_told), "{seq}");
+        let known = series.iter().filter(|hour| hour["p_wet"].is_number());
+        (runs, known.count())
+    };
+    // Fields of both runs that the catalog has, and the entries of the first evening.
+    let kept = || {
+        let catalog = Catalog::open(&stand.state("valley"), Mode::Synthetic).unwrap();
+        let source = IFS_ENSEMBLE.parse().unwrap();
+        let fields = ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"]
+            .map(|run| catalog.loaded(&source, run.parse().unwrap()).unwrap().len());
+        let log = OutingLog::open(&stand.state("valley/outings")).unwrap();
+        let entries = log.read("2026-01-01T12:00:00Z".parse().unwrap()).unwrap();
+        (fields, entries)
+    };
+
+    calculate(true);
+    stand.up();
+    stand.wait_for(FIRST_RUN);
+    stand.advance(11);
+    wait_for_active(&stand, 1);
+    stand.wait_for("ifs025 of 2026-01-01T06:00:00Z: ");
+    stand.down();
+    add_ensemble(&stand, "2026-01-01T00:00:00Z", "2026-01-01T11:30:00Z");
+    stand.up();
+    stand.advance(1);
+    wait_for_active(&stand, 2);
+    stand.wait_for("outings after 2026-01-01T12:00:00Z: 207 forecasts");
+    let (runs, known) = ensemble(2);
+    assert_eq!(runs, ["2026-01-01T00:00:00Z"]);
+    assert!(known > 0);
+    stand.down();
+    let first = kept();
+    assert!(first.0[0] > 0 && first.0[1] == 0 && !first.1.is_empty());
+
+    // The first step changes nothing for the map.
+    calculate(false);
+    stand.up();
+    stand.advance(1);
+    wait_for_active(&stand, 3);
+    let (runs, known) = ensemble(3);
+    assert_eq!(runs, ["2026-01-01T00:00:00Z"]);
+    assert!(known > 0);
+
+    // After the second one the last run becomes too old, the releases go on without it.
+    stand.advance(5);
+    wait_for_active(&stand, 4);
+    stand.wait_for("ifs025 of 2026-01-01T12:00:00Z: ");
+    stand.advance(7);
+    wait_for_active(&stand, 5);
+    assert_eq!(stand.issued(5)["anchor"], "2026-01-02T01:00:00Z");
+    assert_eq!(ensemble(5), (vec![], 0));
+    stand.advance(10);
+    wait_for_active(&stand, 6);
+    assert_eq!(ensemble(6), (vec![], 0));
+    stand.wait_for("ifs025 of 2026-01-02T06:00:00Z: ");
+    stand.down();
+    assert!(kept() == first, "the rows are not the same");
+
+    // Both are on again, the next evening goes on.
+    calculate(true);
+    add_ensemble(&stand, "2026-01-02T00:00:00Z", "2026-01-02T11:30:00Z");
+    stand.up();
+    stand.advance(1);
+    wait_for_active(&stand, 7);
+    stand.wait_for("outings after 2026-01-02T12:00:00Z: 207 forecasts");
+    let (runs, known) = ensemble(7);
+    assert_eq!(runs, ["2026-01-02T00:00:00Z"]);
+    assert!(known > 0);
+    stand.down();
+    let last = kept();
+    assert_eq!(last.0, [first.0[0]; 2]);
+    assert!(last.1 == first.1, "the first evening is not the same");
+    assert_eq!(told_events(&stand).1, [1, 2, 3, 4, 5, 6, 7]);
+}
+
 /// Adds everything that the outings need of a run to the catalog of the stopped stand:
 /// strong wind in all members and no cold. Returns the names of the values.
 fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> {
@@ -2335,13 +2436,15 @@ fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> 
     let root = stand.state("valley");
     let store = SnapshotStore::open(&root, Mode::Synthetic).unwrap();
     let mut catalog = Catalog::open(&root, Mode::Synthetic).unwrap();
-    let node = SurfaceNode {
-        index: 1,
-        lat: 42.5,
-        lon: 74.5,
+    // The outings read one node, the map needs those around it too. There are more of them
+    // than the demo model has, or the same zeros would be the same object.
+    let node = |index: u32| SurfaceNode {
+        index,
+        lat: 42.25 + 0.25 * f64::from(index / 4),
+        lon: 74.25 + 0.25 * f64::from(index % 4),
         surface_m: Some(3618.0),
     };
-    let geometry = Geometry::new(vec![node], HeightCorrection::None).unwrap();
+    let geometry = Geometry::new((0..12).map(node).collect(), HeightCorrection::None).unwrap();
     catalog.put_geometry(&geometry).unwrap();
     let lead = |hours: i64| run.checked_add(hours * 3600).unwrap();
     let over =
@@ -2371,7 +2474,7 @@ fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> 
             ),
             ("tp", Level::Surface, sum, SourceUnit::MetreOfWater, 0.0),
         ] {
-            let contents = Excerpt::new(0.0, vec![Some(value)]).unwrap();
+            let contents = Excerpt::new(0.0, vec![Some(value); 12]).unwrap();
             let contents = contents.encode().unwrap();
             let sha256 = store.put_object(&contents).unwrap();
             own.insert(sha256);

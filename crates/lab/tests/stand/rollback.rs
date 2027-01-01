@@ -278,16 +278,37 @@ impl Stand {
 
     /// Both nodes of the stopped stand come from this build from now on.
     fn install(&self, build: &str) {
-        if build == "old" {
+        self.install_apart(build, build);
+    }
+
+    /// Every node comes from a build of its own.
+    fn install_apart(&self, valley: &str, edge: &str) {
+        if [valley, edge].contains(&"old") {
             self.forget_new_keys();
         }
         let bin = self.dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         // It looks for the nodes beside itself, a link would lead it away.
         copy_program(Path::new(LAB), &bin.join("lab"));
-        for node in ["valley", "edge"] {
+        for (node, build) in [("valley", valley), ("edge", edge)] {
             let _ = fs::remove_file(bin.join(node));
             std::os::unix::fs::symlink(programs(build).join(node), bin.join(node)).unwrap();
+        }
+    }
+
+    /// Starts the nodes of these builds and makes sure that it is them.
+    fn up_apart(&self, valley: &str, edge: &str) {
+        self.install_apart(valley, edge);
+        self.up();
+        for (node, command, build) in [
+            ("valley", "run", valley),
+            ("edge", "run", edge),
+            ("edge", "map", edge),
+        ] {
+            let process = self.process(node, command);
+            let program = fs::read_link(format!("/proc/{process}/exe")).unwrap();
+            let wanted = fs::canonicalize(programs(build).join(node)).unwrap();
+            assert_eq!(program, wanted, "{node} {command}");
         }
     }
 
@@ -1110,4 +1131,80 @@ fn experiments_are_switched_off_without_a_rollback() {
     for evening in [NOON, NEXT_NOON] {
         assert!(log.read(evening.parse().unwrap()).unwrap().len() > 207);
     }
+}
+
+/// One node goes to another version, or back, while the other one stays.
+#[test]
+#[ignore = "needs the programs of tools/rollback-check.sh"]
+fn nodes_of_different_versions_work_together() {
+    let ways: [(&str, &[(&str, &str)]); 2] = [
+        // The databases of these two are the same, the programs and the settings are not.
+        ("old", &[("new", "old"), ("old", "new"), ("new", "old")]),
+        // The hut goes back alone, then the valley does.
+        (
+            "next",
+            &[("next", "next"), ("next", "new"), ("new", "next")],
+        ),
+    ];
+    in_turns(ways, |(name, pairs)| {
+        let stand = filled().copy(&format!("apart-{name}"));
+        let mut before = stand.read();
+        stand.link("up");
+        for (number, (valley, edge)) in (0_u64..).zip(pairs) {
+            let what = format!("valley {valley}, hut {edge}");
+            stand.up_apart(valley, edge);
+            assert!(stand.answer("/").starts_with("HTTP/1.1 200 OK"), "{what}");
+            stand.advance(1);
+            let hour = format!("2026-01-01T{}:00:00Z", 14 + number);
+            let after = hour_of(&stand, 4 + number, &hour);
+            after.follows(&before, &what);
+            // The measurements go on as well, those of the former pair have arrived.
+            let (was, is) = (before.place(), after.place());
+            assert!(is.last > was.last, "{what}: {was:?}, then {is:?}");
+            assert!(
+                is.confirmed >= was.last && is.through >= was.last,
+                "{what}: {was:?}, then {is:?}"
+            );
+            println!("{what}: {is:?}");
+            before = after;
+        }
+    });
+}
+
+/// The build with the tab of departures and the one without it have the same state.
+#[test]
+#[ignore = "needs the programs of tools/rollback-check.sh"]
+fn tab_of_departures_comes_and_goes_with_the_program_of_the_hut() {
+    let stand = filled().copy("tab");
+    let first = stand.read();
+    stand.link("up");
+    stand.up_apart("new", "tab");
+    stand.advance(1);
+    let mut before = hour_of(&stand, 4, "2026-01-01T14:00:00Z");
+    before.follows(&first, "with the tab");
+    let mut answers = None;
+    for (edge, has_tab) in [("tab", true), ("new", false), ("tab", true), ("new", false)] {
+        stand.up_apart("new", edge);
+        stand.shows(4);
+        assert_eq!(stand.answer("/").contains("По времени выхода"), has_tab);
+        for name in ["departures.js", "summary.js", "departures.css"] {
+            let answer = stand.answer(&format!("/assets/{name}"));
+            let code = if has_tab { "200 OK" } else { "404 Not Found" };
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {code}\r\n")),
+                "{name}"
+            );
+        }
+        let found = published(&stand, 4).answers;
+        let wanted = answers.get_or_insert_with(|| found.clone());
+        assert!(*wanted == found, "{edge}: the answers are not the same");
+        stand.down();
+        let after = stand.read();
+        after.follows(&before, edge);
+        assert_eq!(after.versions, before.versions);
+        before = after;
+    }
+    stand.up_apart("new", "new");
+    stand.advance(1);
+    hour_of(&stand, 5, "2026-01-01T15:00:00Z").follows(&before, "without the tab");
 }
