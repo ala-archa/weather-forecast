@@ -760,6 +760,7 @@ name = "lab"
 version = "0.1.0"
 dependencies = [
  "ala",
+ "rusqlite",
  "serde",
  "serde_json",
  "url",

@@ -21,6 +21,9 @@ use ala::domain::{
 use ala::ingest::{Excerpt, IFS_ENSEMBLE, IFS_GRID};
 use ala::store::{Catalog, Event, EventLog, OutingEntry, OutingLog, SnapshotStore};
 
+#[path = "stand/rollback.rs"]
+mod rollback;
+
 const LAB: &str = env!("CARGO_BIN_EXE_lab");
 const SPEC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -126,8 +129,18 @@ impl Stand {
         serde_json::from_slice(&fs::read(self.state(&path)).unwrap()).unwrap()
     }
 
+    /// Program of the build that this stand runs, usually that of the workspace.
+    fn program(&self, name: &str) -> PathBuf {
+        let own = self.dir.join("bin").join(name);
+        if own.exists() {
+            own
+        } else {
+            Path::new(LAB).with_file_name(name)
+        }
+    }
+
     fn lab(&self, command: &str, args: &[&str]) -> Output {
-        Command::new(LAB)
+        Command::new(self.program("lab"))
             .arg(command)
             .arg(self.dir.join("config"))
             .args(args)

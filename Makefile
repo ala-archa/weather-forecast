@@ -38,7 +38,7 @@ page-stand:
 	cargo build --offline --locked -p valley -p edge --features edge/departures
 	cargo test --offline --locked -p lab --test stand --no-run
 	CHROME="$(CHROME)" unshare -rn sh -c 'ip link set lo up && \
-		exec cargo test --offline --locked -p lab --test stand -- --ignored --nocapture'
+		exec cargo test --offline --locked -p lab --test stand -- --ignored --nocapture phone'
 
 # Makes the background of the map anew: make basemap OSM=<answer of Overpass>. Needs Python with
 # GDAL and NumPy, see crates/edge/web/terrain/README.md.

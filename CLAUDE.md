@@ -93,6 +93,8 @@ cargo run --release -p valley -- rain-trial config/project.yaml config/valley.ya
 # Архив узла для установки (edge — aarch64-unknown-linux-gnu, valley — x86_64-unknown-linux-gnu), инструкция в deploy/README.md. Вторая команда проверяет сборку, установку, откат и смену CA
 rb sh tools/package.sh edge aarch64-unknown-linux-gnu "$(git describe --always --dirty)" <новый каталог>
 sh tools/turn.sh shared rb sh tools/release-check.sh target/checks/<новый каталог>
+# T18: базы обоих узлов на следующей сборке и обратно, с SIGKILL. В check-all не входит, около 10 минут. Необязательные аргументы: <коммит старой сборки> <имя теста>. Новый ключ в шаблонах config/ добавлять в NEW_KEYS в crates/lab/tests/stand/rollback.rs
+sh tools/turn.sh shared rb sh tools/rollback-check.sh
 # Показать выбранную модель, вернуть предыдущую, выбрать по SHA-256 или сравнить с её простым контролем на данных после обучения
 cargo run --release -p valley -- model config/project.yaml config/valley.yaml show|back|choose <sha256>|judge <sha256> <until>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
