@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -28,12 +29,14 @@ use ala::wire::{
     PublicStatus, ReleaseState, Static,
 };
 
+use crate::basemap::Basemap;
 use crate::http::{
     ASK, BINARY, Form, JPEG, JSON, Limits, Listener, Refusal, Tag, Tagged, blocking, changing_json,
     packed_json,
 };
 use crate::observe::camera::{CameraError, FrameDescription, LastFrame};
 use crate::page;
+use crate::place::Place;
 use crate::series::{Cache, Series};
 
 const LIMITS: Limits = Limits {
@@ -85,8 +88,17 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
             thread::sleep(LOOK);
         }
     })?;
+    let place = Place::new(config)?;
+    let basemap = Basemap::open(config).unwrap_or_else(|error| {
+        log("map", format_args!("there is no background: {error}"));
+        Basemap::blank(&place)
+    });
     // The page is packed once, before anybody can ask for it.
-    let router = router(map);
+    let router = router(
+        map,
+        page::routes(&place, basemap)?,
+        Bytes::from(place.json()?),
+    );
     let address = config.node.map.listen;
     runtime.block_on(async {
         let socket = TcpListener::bind(address)
@@ -104,9 +116,13 @@ pub fn run(config: &Loaded<EdgeSettings>) -> Result<Infallible, Box<dyn Error>> 
     })
 }
 
-fn router(map: Arc<Map>) -> Router {
+fn router(map: Arc<Map>, page: Router<Arc<Map>>, place: Bytes) -> Router {
     Router::new()
-        .merge(page::routes())
+        .merge(page)
+        .route(
+            "/map/v1/place",
+            get(async move |headers: HeaderMap| described(&place, &headers)),
+        )
         .route("/map/v1/status", get(status))
         .route("/map/v1/camera", get(camera))
         .route("/map/v1/camera/{sha256}", get(frame))
@@ -117,6 +133,17 @@ fn router(map: Arc<Map>) -> Router {
         .fallback(async || Refusal::NOT_FOUND)
         .method_not_allowed_fallback(async || Refusal::METHOD)
         .with_state(map)
+}
+
+/// The area and the station. The page has the same inside, this is for other programs.
+fn described(place: &Bytes, headers: &HeaderMap) -> Tagged {
+    let form = Form::only(Tag::whole(Sha256Digest::of(place)), headers);
+    Tagged {
+        body: (!form.is_known()).then(|| place.clone()),
+        content_type: JSON,
+        cache: ASK,
+        form,
+    }
 }
 
 async fn status(State(map): State<Arc<Map>>) -> Result<Response, Refusal> {

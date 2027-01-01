@@ -305,3 +305,35 @@ pub fn keep_frame_in(root: &Path, captured_at: &str, name: &str) {
     });
     fs::write(dir.join("frame.json"), kept.to_string()).unwrap();
 }
+
+/// Other names, another zone and another cell of the same grid.
+pub fn another_place(map: &Map) {
+    for (from, to) in [
+        ("id: area7", "id: valais"),
+        ("name: Ала-Арча", "name: Валь & <b>Д’Эрен"),
+        ("timezone: Asia/Bishkek", "timezone: Europe/Zurich"),
+        ("id: hut", "id: dix"),
+        ("name: Хижина Рацека", "name: Приют </script>"),
+        ("lat: 42.53494", "lat: 42.50"),
+        ("lon: 74.528937", "lon: 74.55"),
+        ("elevation_m: 3370", "elevation_m: 2928.4"),
+    ] {
+        map.edit("project", from, to);
+    }
+}
+
+pub fn set_background(map: &Map, dir: &Path) {
+    let dir = format!("basemap_dir: {}", dir.display());
+    map.edit("edge", "basemap_dir: null", &dir);
+}
+
+/// A copy of the built-in background with a change in its description.
+pub fn copy_background(dir: &Path, change: impl FnOnce(&mut Value)) {
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/web/terrain");
+    fs::create_dir_all(dir).unwrap();
+    fs::copy(format!("{source}/relief.jpg"), dir.join("relief.jpg")).unwrap();
+    let base = fs::read(format!("{source}/base.json")).unwrap();
+    let mut base = serde_json::from_slice(&base).unwrap();
+    change(&mut base);
+    fs::write(dir.join("base.json"), base.to_string()).unwrap();
+}

@@ -2,7 +2,7 @@
 // has already read and asks the node for nothing.
 
 import { pickHour, reading, redraw, refresh } from './app.js';
-import { HAS_ZONE, HOUR_MS, REASONS, local } from './data.js';
+import { HAS_ZONE, HOUR_MS, PLACE, REASONS, local } from './data.js';
 import { damageText, rowsOf, span, summarize, tomorrow } from './summary.js';
 
 const el = (id) => document.getElementById(id);
@@ -12,7 +12,7 @@ const MESSAGES = {
   invalid_plan: 'Проверьте дату выхода: такого дня нет, или последняя из дат позже 9999 года.',
   moved: 'Начался новый час, проверяем прогноз…',
   mixed: 'Часы прогноза повреждены или не сходятся между собой. Сводка скрыта.',
-  no_zone: 'Браузер не знает часовой пояс Бишкека, сводка по времени выхода недоступна. Карта и прогноз по часам работают.',
+  no_zone: `Браузер не знает часовой пояс ${PLACE.timezone}, сводка по времени выхода недоступна. Карта и прогноз по часам работают.`,
   no_height: 'Для этой точки нет высоты рельефа. Сводка недоступна.',
 };
 
@@ -35,6 +35,8 @@ function openTab(id) {
   }
   el('hours').hidden = isOpen();
   el('departures').hidden = !isOpen();
+  // The cards take the whole width under the map, one that stays in view would lie over them.
+  el('area').classList.toggle('scrolls', isOpen());
   // The width may have changed while the charts were away.
   if (!isOpen()) redraw();
   update();

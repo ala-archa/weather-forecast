@@ -4,7 +4,7 @@
 //! one: the camera itself does not stand one more client. Nothing here is sent to the
 //! valley or used in a forecast. The map shows the frame only when the settings allow it.
 
-mod jpeg;
+pub mod jpeg;
 
 use std::error::Error;
 use std::fs;

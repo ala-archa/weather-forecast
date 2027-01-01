@@ -77,3 +77,24 @@ fn check_config_reports_the_result() {
             .contains("weather-forecast-lab.yaml")
     );
 }
+
+/// A wrong background harms only the look of the map, so an update goes on with it.
+#[test]
+fn check_config_warns_of_an_unsuitable_background() {
+    let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
+    let project = format!("{config}/weather-forecast-project.yaml");
+    let node = format!("{config}/weather-forecast-edge.yaml");
+    let good = run(&["check-config", &project, &node]).unwrap();
+    let text = String::from_utf8(good.stdout).unwrap();
+    assert!(text.ends_with("\nbackground fits the area\n"), "{text}");
+
+    let other = concat!(env!("CARGO_TARGET_TMPDIR"), "/cli-background.yaml");
+    let settings = std::fs::read_to_string(node).unwrap();
+    let settings = settings.replace("basemap_dir: null", "basemap_dir: /nowhere");
+    std::fs::write(other, settings).unwrap();
+    let out = run(&["check-config", &project, other]).unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let warning = "WARNING: the map has no background: /nowhere: base.json";
+    assert!(text.contains(warning), "{text}");
+}

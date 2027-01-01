@@ -1,9 +1,11 @@
-// Pure functions of the map: layers, numbers and time. Nothing here touches the page.
+// Pure functions of the map: layers, numbers and time. Nothing here changes the page.
 
-export const SIDE = 235;
+/** What the node says about the area and the station, it has written this into the page. */
+export const PLACE = JSON.parse(document.getElementById('place-data').textContent);
+export const SIDE = PLACE.grid.cols;
 export const CELLS = SIDE * SIDE;
 export const MISSING = -32768;
-export const STATION = 51 * SIDE + 59;
+export const STATION = PLACE.station.row * SIDE + PLACE.station.col;
 export const HOUR_MS = 3600_000;
 
 /** Stored number = value × multiplier, the same as in contracts/fields.yaml. */
@@ -201,7 +203,7 @@ export function cellColor(layer, planes, cell) {
   return colorOf(layer, cellValue(layer, planes, cell));
 }
 
-const ZONE = 'Asia/Bishkek';
+const ZONE = PLACE.timezone;
 
 /** Some browsers come without the rules of the zones. */
 export const HAS_ZONE = (() => {
@@ -212,29 +214,35 @@ export const HAS_ZONE = (() => {
   }
 })();
 
-/** Parts of a moment in Bishkek. Without the zone these are 6 h ahead of UTC, as there since 2005. */
-export function inBishkek(language, options) {
+/** Hours ahead of UTC where they never change, as in Bishkek since 2005. */
+const FIXED = { 'Asia/Bishkek': 6 };
+const SHIFT_MS = HAS_ZONE ? 0 : (FIXED[ZONE] ?? 0) * HOUR_MS;
+/** Said when neither the browser nor this page knows the local time. */
+export const ZONE_WARNING = HAS_ZONE || ZONE in FIXED
+  ? null : `БРАУЗЕР НЕ ЗНАЕТ ЧАСОВОЙ ПОЯС ${ZONE} · время на странице — UTC, не местное`;
+
+/** Parts of a moment in the zone of the area. */
+export function inZone(language, options) {
   const format = new Intl.DateTimeFormat(language, { ...options, timeZone: HAS_ZONE ? ZONE : 'UTC', hourCycle: 'h23' });
-  const shift = HAS_ZONE ? 0 : 6 * HOUR_MS;
-  return (ms) => Object.fromEntries(format.formatToParts(ms + shift).map(({ type, value }) => [type, value]));
+  return (ms) => Object.fromEntries(format.formatToParts(ms + SHIFT_MS).map(({ type, value }) => [type, value]));
 }
 
-const partsOf = inBishkek('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const partsOf = inZone('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-/** Day and time in Bishkek. */
+/** Local day and time. */
 export function local(ms) {
   const found = partsOf(ms);
   return { day: `${found.day} ${found.month}`, time: `${found.hour}:${found.minute}` };
 }
 
-const partsOfDay = inBishkek('ru', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit' });
+const partsOfDay = inZone('ru', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit' });
 
-/** Weekday, day, month and hour in Bishkek. */
+/** Local weekday, day, month and hour. */
 export const calendar = (ms) => partsOfDay(ms);
 
 const DEGREE = Math.PI / 180;
-/** Middle of the area. */
-const PLACE = { lat: 42.517 * DEGREE, lonHours: 74.55 / 15 };
+const LAT = PLACE.station.lat * DEGREE;
+const LON_HOURS = PLACE.station.lon / 15;
 /** The upper edge of the sun is at the horizon, with the refraction of the air. */
 const RISE = Math.sin(-0.833 * DEGREE);
 
@@ -247,9 +255,9 @@ export function isDay(ms) {
   const declination = Math.asin(0.3978 * Math.sin(longitude));
   const ascension = Math.atan2(0.9175 * Math.sin(longitude), Math.cos(longitude)) / DEGREE;
   const equation = ((mean - ascension + 180) % 360 + 360) % 360 - 180;
-  const angle = ((ms / HOUR_MS) % 24 + PLACE.lonHours + equation / 15 - 12) * 15 * DEGREE;
-  return Math.sin(PLACE.lat) * Math.sin(declination)
-    + Math.cos(PLACE.lat) * Math.cos(declination) * Math.cos(angle) > RISE;
+  const angle = ((ms / HOUR_MS) % 24 + LON_HOURS + equation / 15 - 12) * 15 * DEGREE;
+  return Math.sin(LAT) * Math.sin(declination)
+    + Math.cos(LAT) * Math.cos(declination) * Math.cos(angle) > RISE;
 }
 
 export const hourStart = (anchor, offset) => Date.parse(anchor) + offset * HOUR_MS;

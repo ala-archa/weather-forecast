@@ -197,7 +197,10 @@ impl<T: NodeSettings> Loaded<T> {
 }
 
 pub fn load_valley(project: &Path, valley: &Path) -> Result<Loaded<ValleySettings>, ConfigError> {
-    load(project, valley, valley::check)
+    let loaded = load(project, valley, valley::check)?;
+    project::check_for_valley(project, &loaded.project)
+        .map_err(|problems| ConfigError { problems })?;
+    Ok(loaded)
 }
 
 pub fn load_edge(project: &Path, edge: &Path) -> Result<Loaded<EdgeSettings>, ConfigError> {

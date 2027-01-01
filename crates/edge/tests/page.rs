@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use ala::domain::Sha256Digest;
-use common::map::{Map, keep_frame, show_frames};
+use common::map::{Map, another_place, copy_background, keep_frame, set_background, show_frames};
 use common::{complete, renumbered};
 
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/web");
@@ -76,7 +76,7 @@ fn page_is_served_with_a_strict_policy() {
     let map = Map::start("page-files");
     let mut total = 0;
     let kept = kept_assets(&map);
-    let html = index().replace("\"/assets/", &format!("\"{kept}"));
+    let html = index(&map).replace("\"/assets/", &format!("\"{kept}"));
     let html = html.into_bytes();
     let mut files = vec![("/".to_owned(), html, "text/html; charset=utf-8")];
     let tab = DEPARTURES.iter().filter(|_| cfg!(feature = "departures"));
@@ -117,7 +117,16 @@ fn page_is_served_with_a_strict_policy() {
 }
 
 /// The page as it has to be served by this build, without the digest in the addresses.
-fn index() -> String {
+fn index(map: &Map) -> String {
+    let place = map.request("GET", "/map/v1/place").body;
+    document()
+        .replace("{area}", "Ала-Арча")
+        .replace("{timezone}", "Asia/Bishkek")
+        .replace("{cell_m}", "30")
+        .replace("{place}", &place)
+}
+
+fn document() -> String {
     let index = source("index.html");
     if !cfg!(feature = "departures") {
         return index;
@@ -288,6 +297,17 @@ fn every_field_of_the_contract_can_be_chosen() {
     }
 }
 
+/// The tests of the page in Node read the same as the page itself.
+#[test]
+fn tests_of_the_page_know_the_place() {
+    let map = Map::start("page-place");
+    let place = map.request("GET", "/map/v1/place").body;
+    assert!(
+        source("test/place.js").contains(&format!("'{place}'")),
+        "{place}"
+    );
+}
+
 /// Started by `make check-page`, which names Chrome and leaves only loopback.
 #[test]
 #[ignore = "needs Node and Chrome"]
@@ -306,6 +326,19 @@ fn departures_work_in_a_browser() {
 #[ignore = "needs Node and Chrome"]
 fn camera_works_in_a_browser() {
     in_chrome("camera", show_frames);
+}
+
+/// The same grid, so that the release suits it. Everything else is of another area.
+#[test]
+#[ignore = "needs Node and Chrome"]
+fn another_area_works_in_a_browser() {
+    in_chrome("area", |map| {
+        another_place(map);
+        let nowhere = map.edge.dir.join("maps");
+        set_background(map, &nowhere);
+        map.restart();
+        assert!(map.log().contains("there is no background"));
+    });
 }
 
 fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
@@ -342,6 +375,10 @@ fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
             }
             "clock back" => map.set_clock_back(7200),
             "clock forward" => map.set_clock_back(-7200),
+            "background" => {
+                copy_background(&map.edge.dir.join("maps"), |_| {});
+                map.restart();
+            }
             "frame" => keep_frame(&map, "2026-01-01T00:00:00Z", "day"),
             "frame of the night" => keep_frame(&map, "2026-01-01T00:30:00Z", "night"),
             "advance half" => map.advance(1800),

@@ -42,6 +42,9 @@ pub struct EdgeMap {
     pub active_previous_count: u32,
     pub cache_mib: u32,
     pub min_free_mib: u32,
+    /// Directory with the background of another area, without it there is the built-in one.
+    #[serde(default)]
+    pub basemap_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +186,9 @@ fn check_map(check: &mut Check<'_>, map: &EdgeMap) {
     );
     check.range("map.cache_mib", map.cache_mib, 1..=1024);
     check.range("map.min_free_mib", map.min_free_mib, 512..=1_048_576);
+    if let Some(dir) = &map.basemap_dir {
+        check.absolute("map.basemap_dir", dir);
+    }
 }
 
 /// Asks for an address that the node can read already.

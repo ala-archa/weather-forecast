@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 
+import './place.js';
 import { CELLS, LAYERS, SIDE, STATION, cellColor, decode, describe, glance, hourLabel } from '../data.js';
 import { CHARTS } from '../plots.js';
 import { inChrome } from './chrome.js';

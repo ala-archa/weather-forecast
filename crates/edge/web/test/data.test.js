@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import './place.js';
 import { CHARTS, rangeOf, runsOf } from '../plots.js';
 import {
   CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, arrowDegrees, bannerOf, cautionOf, cellColor, cellValue, colorOf, credits, decode, describe, emptyText,

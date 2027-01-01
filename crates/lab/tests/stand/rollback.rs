@@ -64,7 +64,13 @@ const CHANGING: [&str; 16] = [
     "streams",
 ];
 /// Lines of the configuration that the old program does not know.
-const NEW_KEYS: [&str; 2] = ["clock_synced_file: null\n", "  frames_public: false\n"];
+const NEW_KEYS: [&str; 5] = [
+    "clock_synced_file: null\n",
+    "  frames_public: false\n",
+    "  name: Ала-Арча\n",
+    "  name: Хижина Рацека\n",
+    "  basemap_dir: null\n",
+];
 const STANDS: usize = 5;
 const HOSTS: [&str; 5] = [
     "a.example",
@@ -278,8 +284,8 @@ impl Stand {
     /// Every version has its own configuration and gives it to the next one, see
     /// deploy/install.sh. The old program refuses the keys that it does not know.
     fn forget_new_keys(&self) {
-        let files =
-            ["valley", "edge", "alone"].map(|name| format!("config/weather-forecast-{name}.yaml"));
+        let files = ["project", "valley", "edge", "alone"]
+            .map(|name| format!("config/weather-forecast-{name}.yaml"));
         for file in files.map(|name| self.dir.join(name)) {
             if !file.exists() {
                 continue;

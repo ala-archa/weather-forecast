@@ -2,6 +2,7 @@ version: 1
 timezone: Asia/Bishkek
 area:
   id: area7
+  name: Ала-Арча
   pixel_m: 30
   crs: EPSG:32643
   vertical: EGM2008
@@ -14,6 +15,7 @@ area:
   ice: rgi7
 station:
   id: hut
+  name: Хижина Рацека
   lat: 42.53494
   lon: 74.528937
   elevation_m: 3370

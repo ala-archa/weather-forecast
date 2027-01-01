@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 
+import './place.js';
 import { SIDE, STATION } from '../data.js';
 import { rowsOf, span, summarize } from '../summary.js';
 import { inChrome } from './chrome.js';
@@ -268,6 +269,14 @@ await inChrome(async ({
   await matches(STATION);
 
   await screen(1280, 800, false);
+  // The map stays in view beside the hours, but it must not lie over the cards.
+  const overlap = () => run(`(() => {
+    document.getElementById('cards').scrollIntoView();
+    const [map, cards] = ['area', 'cards'].map((id) => document.getElementById(id).getBoundingClientRect());
+    scrollTo(0, 0);
+    return map.bottom - cards.top;
+  })()`);
+  assert.ok(await overlap() <= 0);
   await fits();
   await picture('desktop');
   await screen(360, 740, true);
@@ -329,7 +338,7 @@ await inChrome(async ({
   })` });
   assert.deepEqual(await reload(), usual);
   await tap('by-departure');
-  await says(/не знает часовой пояс Бишкека/);
+  await says(/не знает часовой пояс Asia\/Bishkek/);
   assert.deepEqual(await cards(), []);
   assert.equal(await visible('plan'), false);
   await fits();

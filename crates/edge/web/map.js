@@ -1,10 +1,10 @@
 // The map: our own copy of OpenStreetMap under one layer of the forecast. Everything is in metres of
 // the forecast grid, so a cell of the layer lies exactly where it has been calculated.
 
-import { CELLS, SIDE, arrowDegrees, cellColor, cellValue, shortText } from './data.js';
+import { CELLS, PLACE, SIDE, arrowDegrees, cellColor, cellValue, shortText } from './data.js';
 
 const { L } = window;
-const CELL_M = 30;
+const CELL_M = PLACE.grid.cell_m;
 /** Pixels of the drawn layer to a cell. */
 const PIXELS = 4;
 const HATCH = [[138, 138, 138], [255, 255, 255]];
@@ -40,7 +40,7 @@ const LINES = {
 const PANES = { relief: 200, ground: 210, weather: 220, lines: 230, names: 240 };
 /** Which names are kept when they do not fit together. A higher peak goes first. */
 const RANKS = { hut: 0, peak: 1, camp: 2, pass: 3, fall: 4 };
-const HOME = 'Хижина Рацека';
+const HOME = PLACE.station.name;
 
 const Scale = L.Control.Scale.extend({
   _updateMetric(metres) {
@@ -76,18 +76,20 @@ export function createMap(node, { pick, outside }) {
 
   L.control.zoom({ position: 'topright', zoomInTitle: 'Ближе', zoomOutTitle: 'Дальше' }).addTo(map);
   new Scale({ imperial: false }).addTo(map);
-  L.control.attribution({ prefix: false }).addAttribution('© участники OpenStreetMap').addTo(map);
+  const attribution = L.control.attribution({ prefix: false }).addTo(map);
   for (const [name, level] of Object.entries(PANES)) map.createPane(name).style.zIndex = level;
   const shownNames = L.layerGroup().addTo(map);
 
-  function addBase({ size: [width, height], area: [left, bottom, side], layers, points }) {
+  /** A blank background has only the station, the node has none for this area. */
+  function addBase({ blank, size: [width, height], area: [left, bottom, side], layers, points }) {
+    attribution.addAttribution(blank ? 'Подложки для этого района нет' : '© участники OpenStreetMap');
     area = { left, bottom, side };
     names = points;
     const bounds = L.latLngBounds([bottom, left], [bottom + side, left + side]);
     area.bounds = bounds;
     map.setMaxBounds([[-MARGIN_M, -MARGIN_M], [height + MARGIN_M, width + MARGIN_M]]);
     map.fitBounds(bounds, { padding: [6, 6], animate: false });
-    L.imageOverlay(new URL('relief.jpg', import.meta.url).href, [[0, 0], [height, width]], { pane: 'relief' }).addTo(map);
+    if (!blank) L.imageOverlay(new URL('relief.jpg', import.meta.url).href, [[0, 0], [height, width]], { pane: 'relief' }).addTo(map);
     const add = (styles, pane) => {
       const renderer = L.canvas({ pane, padding: 0.3 });
       for (const [kind, style] of Object.entries(styles)) {

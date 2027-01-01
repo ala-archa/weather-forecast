@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import './place.js';
 import { SIDE, TRUST_MS } from '../data.js';
 import { checked, damageText, isValid, rowsOf, span, summarize, tomorrow } from '../summary.js';
 

@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 
+import './place.js';
 import { STATION } from '../data.js';
 import { inChrome } from './chrome.js';
 

@@ -1,5 +1,6 @@
 //! The page of the map, built into the program. It needs nothing from outside.
 
+use std::error::Error;
 use std::sync::Arc;
 
 use axum::Router;
@@ -12,7 +13,9 @@ use axum::routing::get;
 
 use ala::domain::Sha256Digest;
 
+use crate::basemap::Basemap;
 use crate::http::{ASK, Form, JPEG, JSON, PAGE_LEVEL, Refusal, Tag, Tagged, gzip};
+use crate::place::Place;
 
 /// Even a mistake in the page cannot load anything from another address.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
@@ -34,10 +37,13 @@ const DEPARTURES: [&str; 2] = [
     include_str!("../web/departures.html"),
 ];
 
-/// Name, type and contents.
-type Source = (&'static str, &'static str, &'static [u8]);
+/// Named apart from the other files, because there may be none.
+const RELIEF: &str = r#"<link rel="prefetch" href="/assets/relief.jpg">"#;
 
-const FILES: &[Source] = &[
+/// Name, type and contents.
+type Source = (&'static str, &'static str, Bytes);
+
+const FILES: &[(&str, &str, &[u8])] = &[
     ("app.js", SCRIPT, include_bytes!("../web/app.js")),
     ("camera.js", SCRIPT, include_bytes!("../web/camera.js")),
     ("data.js", SCRIPT, include_bytes!("../web/data.js")),
@@ -47,16 +53,6 @@ const FILES: &[Source] = &[
     ("theme.js", SCRIPT, include_bytes!("../web/theme.js")),
     ("style.css", CSS, include_bytes!("../web/style.css")),
     ("licenses.txt", TEXT, include_bytes!("../web/licenses.txt")),
-    (
-        "base.json",
-        JSON,
-        include_bytes!("../web/terrain/base.json"),
-    ),
-    (
-        "relief.jpg",
-        JPEG,
-        include_bytes!("../web/terrain/relief.jpg"),
-    ),
     (
         "leaflet.js",
         SCRIPT,
@@ -93,22 +89,52 @@ const FILES: &[Source] = &[
     ),
 ];
 
-pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new()
+pub fn routes<S: Clone + Send + Sync + 'static>(
+    place: &Place<'_>,
+    basemap: Basemap,
+) -> Result<Router<S>, Box<dyn Error>> {
+    let mut html = html(place)?;
+    let own =
+        (FILES.iter()).map(|&(name, kind, content)| (name, kind, Bytes::from_static(content)));
+    let mut files: Vec<Source> = own.collect();
+    files.push(("base.json", JSON, basemap.base));
+    match basemap.relief {
+        Some(relief) => files.push(("relief.jpg", JPEG, relief)),
+        None => html = html.replacen(RELIEF, "", 1),
+    }
+    let page = Page::new(&html, &files);
+    Ok(Router::new()
         .route("/", get(index))
         .route("/assets/{digest}/{name}", get(kept_asset))
         // A tab that was opened before the digests came into the addresses still asks here.
         .route("/assets/{name}", get(asset))
-        .with_state(Arc::new(Page::new(&html(), FILES)))
+        .with_state(Arc::new(page)))
+}
+
+/// The page with the names of the place. What its programs need is inside as well: they do not
+/// have to wait for one more answer, and there is none that could fail.
+fn html(place: &Place<'_>) -> Result<String, serde_json::Error> {
+    // Nothing in the data may end the element that holds it.
+    let data = place.json()?.replace('<', "\\u003c");
+    Ok(document()
+        .replace("{area}", &escaped(place.area.name))
+        .replace("{timezone}", &escaped(place.timezone))
+        .replace("{cell_m}", &place.grid.cell_m.to_string())
+        // Names have no braces, so nothing in them is taken for a place to fill.
+        .replace("{place}", &data))
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 #[cfg(not(feature = "departures"))]
-fn html() -> String {
+fn document() -> String {
     INDEX.to_owned()
 }
 
 #[cfg(feature = "departures")]
-fn html() -> String {
+fn document() -> String {
     let [place, tab] = DEPARTURES;
     INDEX.replacen(place, &format!("{tab}{place}"), 1)
 }
@@ -149,10 +175,10 @@ impl Page {
     fn new(html: &str, sources: &[Source]) -> Self {
         let mut all = String::new();
         let mut files = Vec::with_capacity(sources.len());
-        for &(name, content_type, content) in sources {
-            let file = File::new(content_type, Bytes::from_static(content));
+        for (name, content_type, content) in sources {
+            let file = File::new(content_type, content.clone());
             all.push_str(&format!("{name} {content_type} {}\n", file.digest));
-            files.push((name, file));
+            files.push((*name, file));
         }
         let digest = Sha256Digest::of(all.as_bytes()).to_string();
         let html = html.replace("\"/assets/", &format!("\"/assets/{digest}/"));
@@ -224,8 +250,12 @@ mod tests {
 
     #[test]
     fn any_change_of_the_files_changes_their_addresses() {
-        let digest = |sources: &[Source]| Page::new("", sources).digest;
-        let usual: [Source; 2] = [("a.js", SCRIPT, b"1"), ("b.js", SCRIPT, b"2")];
+        type Plain = (&'static str, &'static str, &'static [u8]);
+        let digest = |sources: &[Plain]| {
+            let sources = (sources.iter()).map(|&(name, kind, text)| (name, kind, text.into()));
+            Page::new("", &sources.collect::<Vec<Source>>()).digest
+        };
+        let usual: [Plain; 2] = [("a.js", SCRIPT, b"1"), ("b.js", SCRIPT, b"2")];
         let mut all = vec![digest(&usual)];
         for change in [
             ("a.js", SCRIPT, b"3" as &[u8]),

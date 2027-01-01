@@ -1,9 +1,11 @@
 //! Hut node: observation journal, package receiver and map.
 
+mod basemap;
 mod http;
 mod map;
 mod observe;
 mod page;
+mod place;
 mod series;
 mod sync;
 mod tls;
@@ -20,6 +22,8 @@ use ala::domain::Mode;
 use ala::node::{Node, SharedClock, log};
 use ala::store::{Installed, ReleaseStore};
 use ala::wire::Expected;
+
+use crate::basemap::Basemap;
 
 const USAGE_ERROR: u8 = 2;
 
@@ -187,6 +191,11 @@ fn check_config(project: &Path, node: &Path) -> ExitCode {
             }
             println!("project sha256 {}", config.project_digest);
             println!("edge sha256 {}", config.node_digest);
+            // Only the map suffers from a wrong one, so the settings are accepted.
+            match Basemap::open(&config) {
+                Ok(_) => println!("background fits the area"),
+                Err(error) => println!("WARNING: the map has no background: {error}"),
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {

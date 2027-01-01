@@ -2,7 +2,7 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Ала-Арча · прогноз</title>
+<title>{area} · прогноз</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/assets/leaflet.css">
 <link rel="stylesheet" href="/assets/style.css">
@@ -19,9 +19,10 @@
 <script type="module" src="/assets/camera.js"></script>
 <link rel="prefetch" href="/assets/relief.jpg">
 <body>
+<script type="application/json" id="place-data">{place}</script>
 <div id="top">
   <header>
-    <h1>Ала-Арча</h1>
+    <h1>{area}</h1>
     <span id="fresh"></span>
     <button id="theme" aria-label="Тёмная тема" aria-pressed="false"></button>
   </header>
@@ -103,7 +104,7 @@
     <p id="sources"></p>
     <details>
       <summary>Как считается прогноз</summary>
-      <p>Оценка по рельефу, шаг сетки 30 м. Время Бишкека. Прогноз есть только внутри рамки на карте.</p>
+      <p>Оценка по рельефу, шаг сетки {cell_m} м. Время местное, часовой пояс {timezone}. Прогноз есть только внутри рамки на карте.</p>
       <p id="lasting"></p>
       <p id="credits"></p>
       <p><a href="/assets/licenses.txt">Лицензии карты, шрифта и программ</a></p>

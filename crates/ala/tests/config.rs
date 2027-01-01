@@ -216,6 +216,41 @@ fn values_out_of_range() {
         ("project", "id: area7", "id: \"\"", "area.id", "empty"),
         (
             "project",
+            "name: Ала-Арча",
+            "name: \"\"",
+            "area.name",
+            "1 to 40",
+        ),
+        (
+            "project",
+            "name: Ала-Арча",
+            "name: \" Ала-Арча\"",
+            "area.name",
+            "spaces",
+        ),
+        (
+            "project",
+            "name: Хижина Рацека",
+            "name: \"{place}\"",
+            "station.name",
+            "braces",
+        ),
+        (
+            "project",
+            "name: Хижина Рацека",
+            "name: Хижина под самой далёкой из северных вершин",
+            "station.name",
+            "1 to 40",
+        ),
+        (
+            "edge",
+            "basemap_dir: null",
+            "basemap_dir: maps/here",
+            "map.basemap_dir",
+            "absolute",
+        ),
+        (
+            "project",
             "pixel_m: 30",
             "pixel_m: 90",
             "area.pixel_m",
@@ -1418,5 +1453,53 @@ fn wind_over_the_relief_is_off_until_it_is_named() {
         let changed = section((from, to));
         let file = altered("relief-form", "valley", &[("min_valid_pct: 80", &changed)]);
         assert!(load("valley", &file).is_err(), "{to}");
+    }
+}
+
+/// Files of the hut are older than these keys, an update must not need them.
+#[test]
+fn names_and_the_background_may_be_left_out() {
+    let without = [("  name: Ала-Арча\n", ""), ("  name: Хижина Рацека\n", "")];
+    let project = altered("names", "project", &without);
+    let edge = altered("names", "edge", &[("  basemap_dir: null\n", "")]);
+    for loaded in [
+        load_edge(&project, &edge).unwrap(),
+        load_edge(&original("project"), &original("edge")).unwrap(),
+    ] {
+        assert_eq!(loaded.project.area.name, "Ала-Арча");
+        assert_eq!(loaded.project.station.name, "Хижина Рацека");
+        assert_eq!(loaded.node.map.basemap_dir, None);
+    }
+    load_valley(&project, &original("valley")).unwrap();
+}
+
+#[test]
+fn only_the_hut_may_be_in_another_time_zone() {
+    for zone in [
+        "UTC",
+        "Europe/Zurich",
+        "America/Port-au-Prince",
+        "Etc/GMT+5",
+    ] {
+        let project = altered("zone", "project", &[("Asia/Bishkek", zone)]);
+        let loaded = load_edge(&project, &original("edge")).unwrap();
+        assert_eq!(loaded.project.timezone, zone);
+        let problems = load_valley(&project, &original("valley"))
+            .unwrap_err()
+            .problems;
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].field.as_deref(), Some("timezone"));
+    }
+    for zone in [
+        "\"\"",
+        "+06:00",
+        "Asia/",
+        "/Bishkek",
+        "Asia/Bish kek",
+        "Азия",
+    ] {
+        let project = altered("zone", "project", &[("Asia/Bishkek", zone)]);
+        let problems = load_edge(&project, &original("edge")).unwrap_err().problems;
+        assert_eq!(problems[0].field.as_deref(), Some("timezone"), "{zone}");
     }
 }

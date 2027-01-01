@@ -9,12 +9,17 @@ use crate::domain::{Ensemble, Family};
 use crate::geo::{Cell, EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
 
 const PUBLISH_HOURS: u32 = 72;
+/// The only zone whose days the valley server can count.
+const VALLEY_ZONE: &str = "Asia/Bishkek";
+/// A longer name does not fit into the head of the page on a phone.
+const MAX_NAME: usize = 40;
 
 /// Settings shared by both nodes.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSettings {
     version: u32,
+    /// Name of the time zone that the page shows its hours in.
     pub timezone: String,
     pub area: Area,
     pub station: Station,
@@ -34,6 +39,9 @@ impl ProjectSettings {
 #[serde(deny_unknown_fields)]
 pub struct Area {
     pub id: String,
+    /// What people call it. Files from before the names came mean the first area.
+    #[serde(default = "first_area")]
+    pub name: String,
     pub pixel_m: u32,
     pub crs: String,
     pub vertical: String,
@@ -46,6 +54,14 @@ pub struct Area {
     pub halo_cells: u32,
     pub terrain: Terrain,
     pub ice: Ice,
+}
+
+fn first_area() -> String {
+    "Ала-Арча".to_owned()
+}
+
+fn first_station() -> String {
+    "Хижина Рацека".to_owned()
 }
 
 impl Area {
@@ -94,6 +110,9 @@ impl Ice {
 #[serde(deny_unknown_fields)]
 pub struct Station {
     pub id: String,
+    /// What people call it, see [`Area::name`].
+    #[serde(default = "first_station")]
+    pub name: String,
     pub lat: f64,
     pub lon: f64,
     pub elevation_m: f64,
@@ -167,7 +186,11 @@ pub enum ShadowModel {
 pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings, Vec<Problem>> {
     let mut check = Check::new(file);
     check.version(raw.version);
-    check.equal("timezone", raw.timezone.as_str(), "Asia/Bishkek");
+    check.ensure(
+        is_zone_name(&raw.timezone),
+        "timezone",
+        "is not a name like Asia/Bishkek",
+    );
     let known = check.problem_count();
     check_area(&mut check, &raw.area);
     check_station(&mut check, &raw.station);
@@ -184,8 +207,41 @@ pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings
     check.finish(Some(raw))
 }
 
+/// The days of the evaluation are counted by one fixed offset from UTC, in another zone they
+/// would silently be wrong.
+pub(super) fn check_for_valley(
+    file: &Path,
+    settings: &ProjectSettings,
+) -> Result<(), Vec<Problem>> {
+    let mut check = Check::new(file);
+    check.equal("timezone", settings.timezone.as_str(), VALLEY_ZONE);
+    check.finish(Some(()))
+}
+
+/// Only the browser has the rules of the zones, so it alone can tell whether there is such one.
+fn is_zone_name(name: &str) -> bool {
+    let is_part = |part: &str| {
+        !part.is_empty()
+            && (part.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b"_+-".contains(&byte))
+    };
+    name.len() <= 64
+        && name.starts_with(|first: char| first.is_ascii_alphabetic())
+        && name.split('/').all(is_part)
+}
+
+fn check_name(check: &mut Check<'_>, field: &str, name: &str) {
+    check.ensure(
+        name.trim() == name
+            && (1..=MAX_NAME).contains(&name.chars().count())
+            && !name.contains(|one: char| one.is_control() || "{}".contains(one)),
+        field,
+        format_args!("must be 1 to {MAX_NAME} characters without braces and spaces at the ends"),
+    );
+}
+
 fn check_area(check: &mut Check<'_>, area: &Area) {
     check.ensure(!area.id.is_empty(), "area.id", "must not be empty");
+    check_name(check, "area.name", &area.name);
     check.equal("area.pixel_m", area.pixel_m, PIXEL_M);
     check.equal("area.crs", area.crs.as_str(), &format!("EPSG:{EPSG}"));
     check.equal("area.vertical", area.vertical.as_str(), "EGM2008");
@@ -198,6 +254,7 @@ fn check_area(check: &mut Check<'_>, area: &Area) {
 
 fn check_station(check: &mut Check<'_>, station: &Station) {
     check.ensure(!station.id.is_empty(), "station.id", "must not be empty");
+    check_name(check, "station.name", &station.name);
     check.range("station.lat", station.lat, -90.0..=90.0);
     check.range("station.lon", station.lon, -180.0..=180.0);
     check.range("station.elevation_m", station.elevation_m, -500.0..=9000.0);

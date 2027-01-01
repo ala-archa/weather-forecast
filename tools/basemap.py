@@ -1,22 +1,23 @@
 """Makes the background of the map that the page of the hut draws without the internet.
 
-    python3 -B tools/basemap.py <answer of Overpass> <cop_all.tif> <directory>
+    python3 -B tools/basemap.py <answer of Overpass> <cop_all.tif> <directory> [<project.yaml> <west,south,width,height>]
 
 Writes relief.jpg, the shaded terrain, and base.json: contours and OpenStreetMap in whole metres of
 EPSG:32643 from the south-west corner. The query is crates/edge/web/terrain/osm.overpassql, where
-the date and the checksum of its answer are told. Needs Python with GDAL and NumPy.
+the date and the checksum of its answer are told. Another area is given by its settings and the frame
+of the background around it, metres of EPSG:32643. Needs Python with GDAL and NumPy.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
 import numpy as np
 from osgeo import gdal, ogr, osr
 
-WEST, SOUTH, WIDTH, HEIGHT = 454200, 4699200, 14400, 18600
-# Area of the forecast, config/weather-forecast-project.yaml: west, north, 235 cells of 30 m.
-AREA_WEST, AREA_NORTH, AREA_SIDE = 459531, 4710825, 7050
+PROJECT = Path(__file__).parents[1] / "config/weather-forecast-project.yaml"
+WEST, SOUTH, WIDTH, HEIGHT = map(int, sys.argv[5].split(",")) if len(sys.argv) == 6 else (454200, 4699200, 14400, 18600)
 PIXEL_M = 15
 CONTOUR_M, BOLD_CONTOUR_M, SHORTEST_CONTOUR_M = 40, 200, 250
 HEIGHT_COLORS = [
@@ -206,7 +207,20 @@ def write_relief(terrain, path):
     gdal.GetDriverByName("JPEG").CreateCopy(str(path), picture, options=["QUALITY=82"])
 
 
-def main(answer, dem, out):
+def area_of(project):
+    """West, south and side of the forecast inside of the frame."""
+    text = Path(project).read_text()
+    west, north, cells, pixel = (
+        int(re.search(rf"^  {key}: (\d+)$", text, re.M)[1]) for key in ("west", "north", "cols", "pixel_m"))
+    side = cells * pixel
+    area = [west - WEST, north - side - SOUTH, side]
+    if min(area) < 0 or area[0] + side > WIDTH or area[1] + side > HEIGHT:
+        sys.exit("the area of the forecast is not inside of the frame")
+    return area
+
+
+def main(answer, dem, out, project=PROJECT, _frame=None):
+    area = area_of(project)
     terrain = gdal.Warp("", dem, format="MEM", dstSRS="EPSG:32643", xRes=PIXEL_M, yRes=PIXEL_M,
                         outputBounds=(WEST, SOUTH, WEST + WIDTH, SOUTH + HEIGHT), resampleAlg="cubicspline")
     base = Base()
@@ -214,7 +228,8 @@ def main(answer, dem, out):
     add_osm(base, json.loads(Path(answer).read_text())["elements"])
     made = {
         "size": [WIDTH, HEIGHT],
-        "area": [AREA_WEST - WEST, AREA_NORTH - AREA_SIDE - SOUTH, AREA_SIDE],
+        "origin": [WEST, SOUTH],
+        "area": area,
         "layers": base.layers,
         "points": base.points,
     }
@@ -224,6 +239,6 @@ def main(answer, dem, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 6):
         sys.exit(__doc__)
     main(*sys.argv[1:])

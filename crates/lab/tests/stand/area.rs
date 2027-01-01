@@ -245,7 +245,7 @@ fn another_area_begins_beside_the_earlier_one() {
             let config = stand.dir.join("config");
             let output = Command::new("timeout")
                 .arg("20")
-                .arg(programs("new").join(node))
+                .arg(program_from("new", node))
                 .args(["run", "--lab"])
                 .args(
                     ["lab", "project", node]

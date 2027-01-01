@@ -1,7 +1,7 @@
 // The page: asks the node, decides what may be shown and spreads the chosen hour and point.
 
 import {
-  CELLS, LAYERS, REASONS, SIDE, STATES, STATION, agoText, bannerOf, calendar, cautionOf, cellValue, colorOf, credits,
+  CELLS, LAYERS, PLACE, REASONS, SIDE, STATES, STATION, ZONE_WARNING, agoText, bannerOf, calendar, cautionOf, cellValue, colorOf, credits,
   decode, describe, emptyText, glance, hourLabel, hourStart, lastingTexts, local, mark, moveOffset, number, passingNames, since, sourcesText, trust,
 } from './data.js';
 import { createMap } from './map.js';
@@ -368,13 +368,13 @@ function rowOf(name, ...value) {
 function drawPoint() {
   const { manifest, point, cell, first } = view;
   const { series } = point;
-  const banner = bannerOf(manifest.kind);
+  const banner = [bannerOf(manifest.kind), ZONE_WARNING].filter(Boolean).join(' · ');
   el('banner').hidden = !banner;
-  put('banner', banner ?? '');
+  put('banner', banner);
   put('credits', credits(manifest.terrain));
   const height = point.z_m === null ? 'высота неизвестна' : `${point.z_m} м`;
-  put('place', cell === STATION ? 'Хижина Рацека' : 'Точка на карте');
-  put('ground', `Рельеф ${height}${cell === STATION ? ', станция 3370 м' : ''}`);
+  put('place', cell === STATION ? PLACE.station.name : 'Точка на карте');
+  put('ground', `Рельеф ${height}${cell === STATION ? `, станция ${Math.round(PLACE.station.elevation_m)} м` : ''}`);
   put('lasting', lastingTexts(series.reduce((all, { flags }) => all | (flags ?? 0), 0)).join(' '));
   Object.assign(el('hour'), { min: first, max: first + series.length - 1 });
   el('days').replaceChildren(...daysOf(manifest, first, series.length).map(([name, offset]) => {
