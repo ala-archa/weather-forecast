@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use ala::config::{ProjectSettings, load_valley};
-use ala::geo::{CELLS, Cell, Grid, LonLat, SIDE, Utm43};
+use ala::geo::{CELLS, Cell, Grid, LonLat, SIDE, Utm, Zone};
 
 /// The reference functions of the specification.
 #[rustfmt::skip]
@@ -49,7 +49,11 @@ fn cell(row: u32, col: u32) -> Cell {
 /// the smaller area. It gets the same point as seen from the corner of that area, and the
 /// point itself as well: there the numbers have to differ by the shift.
 fn locate(east: f64, north: f64) -> Option<(u32, u32)> {
-    let found = area().locate(Utm43 { east, north });
+    let found = area().locate(Utm {
+        zone: Zone::DEFAULT,
+        east,
+        north,
+    });
     let found = found.map(|cell| (cell.row(), cell.col()));
     let place = |index: usize| {
         let index = u32::try_from(index).unwrap();
@@ -67,7 +71,7 @@ fn locate(east: f64, north: f64) -> Option<(u32, u32)> {
 
 #[test]
 fn station_is_in_its_cell() {
-    let point = Utm43::try_from(project().station.location()).unwrap();
+    let point = project().station.location().in_zone(Zone::DEFAULT).unwrap();
     assert_eq!(area().locate(point), Some(cell(51, 59)));
 }
 
@@ -140,7 +144,11 @@ fn centers_and_their_neighbours() {
             let (east, north) = (center.east + east, center.north + north);
             assert_eq!(locate(east, north), neighbour);
             if let Some((row, col)) = neighbour {
-                let expected = Utm43 { east, north };
+                let expected = Utm {
+                    zone: Zone::DEFAULT,
+                    east,
+                    north,
+                };
                 assert_eq!(grid.center(Cell::new(row, col).unwrap()), expected);
             }
         }
@@ -256,7 +264,7 @@ fn known_peaks_have_known_places_and_heights() {
     let (heights, rest) = dem.as_chunks::<4>();
     assert!(heights.len() == CELLS && rest.is_empty());
     for (lon, lat, east, north, row, col, height) in ANCHORS {
-        let point = Utm43::try_from(LonLat { lon, lat }).unwrap();
+        let point = LonLat { lon, lat }.in_zone(Zone::DEFAULT).unwrap();
         assert!((point.east - east).abs() < 0.001, "{point:?}");
         assert!((point.north - north).abs() < 0.001, "{point:?}");
         let found = area().locate(point).unwrap();
@@ -283,7 +291,7 @@ const GDAL: [(f64, f64, f64, f64); 10] = [
 #[test]
 fn projection_agrees_with_gdal_in_both_directions() {
     for (lon, lat, east, north) in GDAL {
-        let point = Utm43::try_from(LonLat { lon, lat }).unwrap();
+        let point = LonLat { lon, lat }.in_zone(Zone::DEFAULT).unwrap();
         assert!((point.east - east).abs() < 1e-6, "{lon} {lat}: {point:?}");
         assert!((point.north - north).abs() < 1e-6, "{lon} {lat}: {point:?}");
         let back = LonLat::try_from(point).unwrap();
@@ -295,8 +303,8 @@ fn projection_agrees_with_gdal_in_both_directions() {
 #[test]
 fn projection_is_limited_to_its_zone() {
     for (lon, lat) in [
-        (71.999, 42.5),
-        (78.001, 42.5),
+        (70.499, 42.5),
+        (79.501, 42.5),
         (75.0, -0.001),
         (75.0, 84.001),
         // Longitude and latitude of the station the wrong way round.
@@ -305,16 +313,26 @@ fn projection_is_limited_to_its_zone() {
         (75.0, f64::NAN),
         (f64::INFINITY, 42.5),
     ] {
-        assert!(Utm43::try_from(LonLat { lon, lat }).is_err(), "{lon} {lat}");
+        assert!(
+            LonLat { lon, lat }.in_zone(Zone::DEFAULT).is_err(),
+            "{lon} {lat}"
+        );
     }
     for (east, north) in [
-        (165_000.0, 0.0),
-        (835_000.0, 0.0),
+        (-2_001.0, 0.0),
+        (1_002_001.0, 0.0),
         (500_000.0, -1.0),
         (500_000.0, 9_400_000.0),
         (f64::NAN, 0.0),
         (500_000.0, f64::NAN),
     ] {
-        assert!(LonLat::try_from(Utm43 { east, north }).is_err());
+        assert!(
+            LonLat::try_from(Utm {
+                zone: Zone::DEFAULT,
+                east,
+                north
+            })
+            .is_err()
+        );
     }
 }

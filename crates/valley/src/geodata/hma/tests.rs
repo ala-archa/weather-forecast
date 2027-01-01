@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ala::geo::Utm43;
+use ala::geo::{Utm, Zone};
 
 use super::super::raster::Raster;
 use super::super::tests::{DATA, Files, config, scratch};
@@ -31,7 +31,7 @@ impl Stand {
         let mut config = config();
         config.project.area.halo_cells = HALO;
         let data = Geodata::open(Path::new(DATA), &config.project).unwrap();
-        let product = SpatialRef::from_epsg(PRODUCT_EPSG).unwrap();
+        let product = SpatialRef::from_epsg(Zone::DEFAULT.epsg()).unwrap();
         let albers = SpatialRef::from_proj4(SYSTEM).unwrap();
         // The seam passes 16 cells to the west of the middle, where much ground is flat.
         let middle = place(config.project.area.grid(), 0, 117.5, 101.5);
@@ -71,7 +71,15 @@ impl Stand {
                 let mut y = vec![self.north - (row as f64 + 0.5) * STEP_M; COLS];
                 self.back.transform_coords(&mut x, &mut y, &mut []).unwrap();
                 for (east, north) in x.into_iter().zip(y) {
-                    values.push(height(Utm43 { east, north }.try_into().unwrap()));
+                    values.push(height(
+                        Utm {
+                            zone: Zone::DEFAULT,
+                            east,
+                            north,
+                        }
+                        .try_into()
+                        .unwrap(),
+                    ));
                 }
             }
             let path = self.dir.join(format!("tile-{number}.tif"));

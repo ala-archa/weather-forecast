@@ -16,7 +16,7 @@ use std::process::Command;
 use std::thread;
 
 use ala::domain::Mode;
-use ala::geo::Grid;
+use ala::geo::{Grid, Zone};
 use ala::store::{ReleaseReader, ReleaseStore};
 use ala::wire::Expected;
 
@@ -293,7 +293,7 @@ fn started(dir: &Path, tree: &Tree) -> u64 {
     let expected = Expected {
         mode: Mode::Synthetic,
         stream: "demo-area7-v1".parse().unwrap(),
-        grid: Grid::new(459_531, 4_710_825),
+        grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
     };
     let store = ReleaseStore::open(dir, expected, 120, 2).unwrap();
     let active = ReleaseReader::new(dir).active().unwrap().unwrap();

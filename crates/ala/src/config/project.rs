@@ -6,13 +6,16 @@ use serde::Deserialize;
 use super::Problem;
 use super::check::Check;
 use crate::domain::{Ensemble, Family};
-use crate::geo::{Cell, EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
+use crate::geo::{Cell, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm, Zone};
 
 const PUBLISH_HOURS: u32 = 72;
 /// The only zone whose days the valley server can count.
 const VALLEY_ZONE: &str = "Asia/Bishkek";
 /// A longer name does not fit into the head of the page on a phone.
 const MAX_NAME: usize = 40;
+/// Degrees from the central meridian to the middle of an area. Further away another zone
+/// fits better, and the north of the grid turns away from the true one.
+const MOST_FROM_MERIDIAN: f64 = 3.5;
 
 /// Settings shared by both nodes.
 #[derive(Debug, Clone, Deserialize)]
@@ -30,8 +33,8 @@ pub struct ProjectSettings {
 impl ProjectSettings {
     /// The cell of the station, absent when it is outside of the grid.
     pub fn station_cell(&self) -> Result<Option<Cell>, ProjectionError> {
-        let point = Utm43::try_from(self.station.location())?;
-        Ok(self.area.grid().locate(point))
+        let grid = self.area.grid();
+        Ok(grid.locate(self.station.location().in_zone(grid.zone())?))
     }
 }
 
@@ -43,7 +46,8 @@ pub struct Area {
     #[serde(default = "first_area")]
     pub name: String,
     pub pixel_m: u32,
-    pub crs: String,
+    /// Northern zone of UTM, `EPSG:32601` to `EPSG:32660`.
+    pub crs: Zone,
     pub vertical: String,
     /// Western edge of the grid, easting in metres.
     pub west: u32,
@@ -66,7 +70,7 @@ fn first_station() -> String {
 
 impl Area {
     pub fn grid(&self) -> Grid {
-        Grid::new(self.west, self.north)
+        Grid::new(self.crs, self.west, self.north)
     }
 }
 
@@ -194,6 +198,9 @@ pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings
     let known = check.problem_count();
     check_area(&mut check, &raw.area);
     check_station(&mut check, &raw.station);
+    if check.problem_count() == known {
+        check.parsed("area", check_zone(raw.area.grid()));
+    }
     // A wrong edge or coordinate is already reported, the cell would only repeat it.
     if check.problem_count() == known {
         match raw.station_cell() {
@@ -243,13 +250,38 @@ fn check_area(check: &mut Check<'_>, area: &Area) {
     check.ensure(!area.id.is_empty(), "area.id", "must not be empty");
     check_name(check, "area.name", &area.name);
     check.equal("area.pixel_m", area.pixel_m, PIXEL_M);
-    check.equal("area.crs", area.crs.as_str(), &format!("EPSG:{EPSG}"));
     check.equal("area.vertical", area.vertical.as_str(), "EGM2008");
     check.range("area.west", area.west, 100_000..=900_000);
     check.range("area.north", area.north, 0..=10_000_000);
     check.equal("area.cols", area.cols, SIDE);
     check.equal("area.rows", area.rows, SIDE);
     check.range("area.halo_cells", area.halo_cells, 0..=1000);
+}
+
+/// The whole area must lie in one zone, and near enough to the meridian of the named one.
+fn check_zone(grid: Grid) -> Result<(), String> {
+    let place = |point| -> Result<_, String> {
+        let place: Result<LonLat, ProjectionError> = Utm::try_into(point);
+        place.map_err(|error| error.to_string())
+    };
+    let middle = place(grid.middle())?.lon;
+    let off = grid.zone().from_meridian(middle).abs();
+    if off > MOST_FROM_MERIDIAN {
+        return Err(format!(
+            "its middle is {off:.2} degrees from the central meridian of {}, at most \
+             {MOST_FROM_MERIDIAN} are allowed, it belongs to {}",
+            grid.zone(),
+            Zone::containing(middle)
+        ));
+    }
+    let own = Zone::containing(middle);
+    for corner in grid.corners() {
+        let other = Zone::containing(place(corner)?.lon);
+        if other != own {
+            return Err(format!("the border of {own} and {other} goes through it"));
+        }
+    }
+    Ok(())
 }
 
 fn check_station(check: &mut Check<'_>, station: &Station) {

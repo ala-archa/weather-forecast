@@ -55,6 +55,7 @@ make check-page CHROME=chromium  # страница карты в настоящ
 make page-stand CHROME=chromium  # только сценарий на стенде
 make spec-check     # целостность ТЗ и дополнений, эталонные расчёты, нужен Node
 make basemap OSM=<ответ Overpass>  # заново подготовить подложку карты, нужен Python с GDAL и numpy, см. crates/edge/web/terrain/README.md
+python3 -B tools/area.py <project.yaml> <каталог>  # рельеф и лёд другого участка из cop_all.tif и rgi_all.geojson в этом каталоге
 make geo-check      # эталонная подготовка растров, нужен Python с GDAL и numpy
 make plan-status    # какие задачи PLAN.md, STEPS.md и WINDOWS.md доступны
 make lab-prepare    # проверка машины, тестовый PKI, каталоги; один раз и раз в сутки
@@ -101,7 +102,7 @@ rb sh tools/deb.sh <распакованный архив> <каталог>
 sh tools/turn.sh alone rb python3 -B tools/perf.py prepare
 # Сценарии стенда с включёнными тенями T1 и W1
 rb sh -c 'cargo build --workspace && LAB_SHADOW=1 cargo test -p lab --test stand'
-# T18 и J23: базы обоих узлов на следующей сборке и обратно, с SIGKILL, узлы разных версий и вкладка выходов. В check-all не входит, около 12 минут. Необязательные аргументы: <коммит старой сборки> <имя теста>. Новый ключ в шаблонах config/ добавлять в NEW_KEYS в crates/lab/tests/stand/rollback.rs
+# T18 и J23: базы обоих узлов на следующей сборке и обратно, с SIGKILL, узлы разных версий и вкладка выходов. В check-all не входит, около 12 минут. Необязательные аргументы: <коммит старой сборки> <имя теста>. Старым может быть любой коммит, например v0.8.0: ключи и пределы берутся из его настроек. Новый ключ в шаблонах config/ добавлять в NEW_KEYS в crates/lab/tests/stand/rollback.rs
 sh tools/turn.sh shared rb sh tools/rollback-check.sh
 # Показать выбранную модель, вернуть предыдущую, выбрать по SHA-256 или сравнить с её простым контролем на данных после обучения
 cargo run --release -p valley -- model config/weather-forecast-project.yaml config/weather-forecast-valley.yaml show|back|choose <sha256>|judge <sha256> <until>
@@ -209,7 +210,7 @@ Prometheus, камера → edge (RPi 4: журнал наблюдений, п�
 - **Сетка.** Строки с севера на юг, столбцы с запада на восток, индексы с нуля. Станция — `[row 51, col 59]`. Другая сетка — другой `stream`, прежний называет `state_stream`, см. `config/README.md`. Восточная и южная границы исключены.
 - **Режимы** `synthetic`, `shadow`, `operational` не смешиваются. Бит 64 (synthetic) обязателен в синтетике и запрещён в остальных.
 - **`seq` и `high_water` никогда не уменьшаются.** Откат данных — новый выпуск с большим `seq`.
-- **Район** описан в настройках: `area.name`, `station.name`, `timezone`, `map.basemap_dir`, порядок в `config/README.md`. В коде страницы названия, ячейку станции и размер сетки не писать, брать из `PLACE` в `data.js`. Новый ключ настроек делать необязательным.
+- **Район** описан в настройках: `area.name`, `station.name`, `timezone`, `map.basemap_dir`, порядок в `config/README.md`. В коде страницы названия, ячейку станции и размер сетки не писать, брать из `PLACE` в `data.js`. Зону UTM задаёт `area.crs`: код EPSG в коде не писать, брать из `grid.zone()`. Другая зона — другая сетка и другой `stream`. Новый ключ настроек делать необязательным.
 - **Ветер по рельефу** включается разделом `terrain.wind` в `weather-forecast-valley.yaml`, порядок в `config/README.md`. T1, W1 и журнал хижины берут прежний ветер.
 - **Кандидаты температуры** считаются только в журнал `valley`. Они не меняют карту, `seq`, пакет и ответы API, даже при успешном отчёте.
 - **Три разных режима.** `mode` поставки, `mode` в `weather-forecast-temp-eval.yaml` и `availability_mode` отчёта не связаны.

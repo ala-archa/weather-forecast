@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use ala::domain::{Flags, Mode, Phase, Seq, SnowState};
-use ala::geo::{CELLS, Cell, Grid};
+use ala::geo::{CELLS, Cell, Grid, Zone};
 use ala::wire::{
     Draft, Hour, HourField, Manifest, Packed, PlaneField, SourceRun, Static, StaticField,
 };
@@ -137,7 +137,7 @@ impl Release {
             seq: Seq::FIRST,
             anchor: ANCHOR.parse()?,
             generated: GENERATED.parse()?,
-            grid: Grid::new(GRID.0, GRID.1),
+            grid: Grid::new(Zone::DEFAULT, GRID.0, GRID.1),
             algorithm: "synthetic-v1".to_owned(),
             terrain: "cop30-demo-rgi7".to_owned(),
             wind: None,

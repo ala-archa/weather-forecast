@@ -6,7 +6,7 @@ use std::path::Path;
 use gdal::vector::{Geometry, LayerAccess, OGRwkbGeometryType};
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
 
-use ala::geo::{LonLat, ProjectionError, Utm43};
+use ala::geo::{LonLat, ProjectionError, Utm, Zone};
 
 use super::raster::Raster;
 use super::{GeoError, WGS84_EPSG, wrong};
@@ -22,12 +22,13 @@ pub struct Glacier {
     /// Day of the picture it was drawn from.
     pub day: String,
     /// Every polygon is an outer ring and its holes.
-    pub polygons: Vec<Vec<Vec<Utm43>>>,
+    pub polygons: Vec<Vec<Vec<Utm>>>,
 }
 
 impl Glacier {
-    /// Reads outlines that have been selected by the extent of the surface.
-    pub fn read_all(path: &Path, surface: &Raster) -> Result<Vec<Self>, GeoError> {
+    /// Reads outlines that have been selected by the extent of the surface into metres of a
+    /// zone.
+    pub fn read_all(path: &Path, surface: &Raster, zone: Zone) -> Result<Vec<Self>, GeoError> {
         let failed = GeoError::gdal(path);
         let options = DatasetOptions {
             open_flags: GdalOpenFlags::GDAL_OF_VECTOR | GdalOpenFlags::GDAL_OF_VERBOSE_ERROR,
@@ -66,11 +67,11 @@ impl Glacier {
                 return Err(wrong(path, format!("{name} has no date")));
             };
             let polygons = if outline.geometry_type() == OGRwkbGeometryType::wkbPolygon {
-                vec![rings(outline)]
+                vec![rings(outline, zone)]
             } else {
                 let parts = 0..outline.geometry_count();
                 parts
-                    .map(|part| rings(&outline.get_geometry(part)))
+                    .map(|part| rings(&outline.get_geometry(part), zone))
                     .collect()
             };
             let polygons: Result<_, _> = polygons.into_iter().collect();
@@ -90,11 +91,11 @@ impl Glacier {
 }
 
 /// Corners of one polygon in the system of the product.
-fn rings(polygon: &Geometry) -> Result<Vec<Vec<Utm43>>, ProjectionError> {
+fn rings(polygon: &Geometry, zone: Zone) -> Result<Vec<Vec<Utm>>, ProjectionError> {
     let ring = |index| {
         let mut points = Vec::new();
         polygon.get_geometry(index).get_points(&mut points);
-        let place = |(lon, lat, _)| Utm43::try_from(LonLat { lon, lat });
+        let place = |(lon, lat, _)| LonLat { lon, lat }.in_zone(zone);
         points.into_iter().map(place).collect()
     };
     (0..polygon.geometry_count()).map(ring).collect()

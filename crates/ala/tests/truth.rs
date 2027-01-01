@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use ala::domain::{Quality, Sha256Digest, StationSample, StationSeries, UtcHour, UtcInstant};
-use ala::geo::{LonLat, Utm43};
+use ala::geo::{LonLat, Zone};
 use ala::ingest::isoc::{ISOC, Quantity, STREAMS, Stream};
 use ala::ingest::wis2::WIS2;
 use ala::ingest::{
@@ -135,7 +135,7 @@ fn of(truths: &[Truth], id: &str) -> Truth {
 }
 
 fn metres_between(one: &ControlPoint, other: &ControlPoint) -> f64 {
-    let [one, other] = [one, other].map(|point| Utm43::try_from(point.location).unwrap());
+    let [one, other] = [one, other].map(|point| point.location.in_zone(Zone::DEFAULT).unwrap());
     (one.east - other.east).hypot(one.north - other.north)
 }
 

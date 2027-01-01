@@ -9,7 +9,7 @@ use ala::core::surface::{
 };
 use ala::core::{Areas, ClassMap};
 use ala::domain::{Mode, Origin, Sha256Digest, UtcHour, UtcInstant};
-use ala::geo::{Frame, Grid};
+use ala::geo::{Frame, Grid, Zone};
 use ala::store::{Picture, Scene, Scenes};
 
 /// For the team only: read here, never copied into a program or a log.
@@ -296,7 +296,7 @@ fn map(name: &str) -> ClassMap {
 }
 
 fn grid() -> Grid {
-    Grid::new(459_531, 4_710_825)
+    Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
 }
 
 /// The cells that the pictures of the research cover, the area of the specification. Its

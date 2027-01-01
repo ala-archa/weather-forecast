@@ -10,7 +10,7 @@ use thiserror::Error;
 use super::{MAX_HOURS, MIN_HOURS, OBJECT_MAX_BYTES, ObjectEntry, ObjectId};
 use crate::PACKAGE_SCHEMA;
 use crate::domain::{Mode, Seq, Sha256Digest, SourceId, StreamId, UtcHour, UtcInstant, is_name};
-use crate::geo::{EPSG, Grid, PIXEL_M, SIDE};
+use crate::geo::{Grid, PIXEL_M, SIDE, Zone};
 
 pub const MANIFEST_MAX_BYTES: usize = 65_536;
 
@@ -171,7 +171,7 @@ impl Manifest {
             generated: release.generated,
             hours: u32::try_from(hours).unwrap_or(u32::MAX),
             grid: Object(GridBody {
-                epsg: EPSG,
+                epsg: release.grid.zone().epsg(),
                 west: release.grid.west(),
                 north: release.grid.north(),
                 size: PIXEL_M,
@@ -324,12 +324,11 @@ struct GridBody {
 
 impl GridBody {
     fn check(&self) -> Result<Grid, ManifestError> {
-        let fixed = (self.epsg, self.size, self.cols, self.rows) == (EPSG, PIXEL_M, SIDE, SIDE);
+        let fixed = (self.size, self.cols, self.rows) == (PIXEL_M, SIDE, SIDE);
         let inside = (100_000..=900_000).contains(&self.west) && self.north <= 10_000_000;
-        if fixed && inside {
-            Ok(Grid::new(self.west, self.north))
-        } else {
-            Err(ManifestError::Grid)
+        match Zone::from_epsg(self.epsg) {
+            Some(zone) if fixed && inside => Ok(Grid::new(zone, self.west, self.north)),
+            _ => Err(ManifestError::Grid),
         }
     }
 }

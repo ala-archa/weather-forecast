@@ -9,7 +9,7 @@ use std::ops::RangeInclusive;
 use thiserror::Error;
 
 use crate::domain::Sha256Digest;
-use crate::geo::{CELLS, Cell, Grid, PIXEL_M, SIDE};
+use crate::geo::{CELLS, Cell, Grid, PIXEL_M, SIDE, Zone};
 
 const MAGIC: &[u8] = b"ALAFLOW1";
 /// The directions have one step all around the circle.
@@ -17,8 +17,10 @@ const EVEN: u32 = 1;
 /// The steps differ, there are more directions where the flow changes faster.
 const UNEVEN: u32 = 2;
 const HEADER: usize = 256;
-/// Parts of the header that hold nothing yet.
-const SPARE: [(usize, usize); 2] = [(92, 96), (160, HEADER)];
+/// EPSG code of the zone. The first libraries have zero there.
+const EPSG_AT: usize = 92;
+/// The end of the header holds nothing yet.
+const SPARE: usize = 160;
 const TRIAL: u32 = 1;
 /// Numbers of directions, of both versions.
 const EVEN_COUNTS: RangeInclusive<usize> = 4..=72;
@@ -146,7 +148,12 @@ impl Relief {
         }
         let place = [24, 32, 40].map(|at| double(header, at));
         let expected = [grid.west(), grid.north(), PIXEL_M].map(f64::from);
-        if [whole(header, 16), whole(header, 20)] != [SIDE, SIDE] || place != expected {
+        let zone = match whole(header, EPSG_AT) {
+            0 => Some(Zone::DEFAULT),
+            code => Zone::from_epsg(code),
+        };
+        let sides = [whole(header, 16), whole(header, 20)];
+        if sides != [SIDE, SIDE] || place != expected || zone != Some(grid.zone()) {
             return Err(ReliefError::Grid);
         }
         let count = whole(header, 48) as usize;
@@ -168,7 +175,7 @@ impl Relief {
 
         let marks = whole(header, 52);
         ensure(marks & !TRIAL == 0, "mark")?;
-        let mut spare = SPARE.iter().flat_map(|&(from, to)| &header[from..to]);
+        let mut spare = header[SPARE..].iter();
         ensure(spare.all(|&byte| byte == 0), "spare part")?;
         let plain_m = double(header, 56);
         ensure((0.0..=9000.0).contains(&plain_m), "height of the plain")?;

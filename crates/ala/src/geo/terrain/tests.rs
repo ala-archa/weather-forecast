@@ -2,11 +2,12 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use crate::geo::Zone;
 
 const HALO: u32 = SIDE;
 
 fn grid() -> Grid {
-    Grid::new(459_531, 4_710_825)
+    Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
 }
 
 /// Ground whose height depends on metres to the east and to the north of the middle cell,

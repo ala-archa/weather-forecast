@@ -8,7 +8,7 @@ use std::fs;
 use std::process::Command;
 
 use ala::domain::Mode;
-use ala::geo::Grid;
+use ala::geo::{Grid, Zone};
 use ala::store::ReleaseStore;
 use ala::wire::Expected;
 
@@ -135,7 +135,7 @@ fn map_reads_the_log_that_an_interrupted_writer_has_left() {
     let expected = Expected {
         mode: Mode::Synthetic,
         stream: "demo-area7-v1".parse().unwrap(),
-        grid: Grid::new(459_531, 4_710_825),
+        grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
     };
     let root = map.edge.root();
     let mut store = ReleaseStore::open(&root, expected, 120, 2).unwrap();

@@ -161,7 +161,11 @@ fn unsuitable_background_leaves_only_the_station() {
     };
     check("base.json");
     type Change = fn(&mut Value);
-    let wrong: [(&str, Change); 9] = [
+    let wrong: [(&str, Change); 11] = [
+        ("is made for EPSG:32644", |base| {
+            base["epsg"] = json!(32_644)
+        }),
+        ("invalid type", |base| base["epsg"] = json!("32643")),
         ("is made for the area", |base| {
             base["origin"][0] = json!(454_230)
         }),
@@ -200,6 +204,38 @@ fn unsuitable_background_leaves_only_the_station() {
     let pipe = Command::new("mkfifo").arg(dir.join("relief.jpg")).status();
     assert!(pipe.unwrap().success());
     check("relief.jpg: is not a file");
+}
+
+/// The same metres in the next zone are 490 km away.
+#[test]
+fn node_of_another_zone_shows_nothing_of_this_one() {
+    let mut map = Map::start("place-zone");
+    assert!(map.edge.import(complete()).status.success());
+    map.edit("project", "EPSG:32643", "EPSG:32644");
+    map.edit("project", "lon: 74.528937", "lon: 80.528937");
+    map.restart();
+    let foreign = (503, "release_foreign".to_owned());
+    assert_eq!(map.refusal("GET", "/map/v1/status"), foreign);
+    let reason =
+        "the built-in one: base.json: is made for EPSG:32643, the settings have EPSG:32644";
+    assert!(map.log().contains(reason), "{}", map.log());
+    assert_eq!(base_of(&map)["blank"], true);
+    let place = place_of(&map);
+    assert_eq!(
+        (&place["station"]["row"], &place["station"]["col"]),
+        (&json!(51), &json!(59))
+    );
+    // Its state belongs to the other grid, so nothing more is taken into it.
+    let refused = map.edge.import(complete());
+    assert!(!refused.status.success());
+    let reason = String::from_utf8(refused.stderr).unwrap();
+    assert!(reason.contains("grid"), "{reason}");
+
+    let dir = map.edge.dir.join("maps");
+    copy_background(&dir, |base| base["epsg"] = json!(32_644));
+    set_background(&map, &dir);
+    map.restart();
+    assert!(!map.log().contains("background"), "{}", map.log());
 }
 
 #[test]

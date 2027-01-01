@@ -14,6 +14,7 @@ use ala::store::{Limits, Traffic};
 use flate2::read::GzDecoder;
 
 use super::*;
+use ala::geo::Zone;
 
 const SINCE: &str = "2026-12-30T00:00:00Z";
 /// 31.12.2026 06:53:20 UTC.
@@ -207,7 +208,7 @@ impl Stand {
 }
 
 fn grid() -> Grid {
-    Grid::new(459_531, 4_710_825)
+    Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
 }
 
 fn since() -> UtcSecond {

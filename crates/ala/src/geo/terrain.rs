@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use thiserror::Error;
 
-use super::{Cell, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm43};
+use super::{Cell, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm};
 
 /// Distances in metres at which the surroundings are described.
 pub const RADII_M: [u32; 4] = [90, 300, 1000, 3000];
@@ -222,12 +222,13 @@ impl View {
 }
 
 /// Bearing of the true north from the lines of the grid.
-fn north_on_grid(point: Utm43) -> Result<f64, ProjectionError> {
+fn north_on_grid(point: Utm) -> Result<f64, ProjectionError> {
     let place = LonLat::try_from(point)?;
-    let above = Utm43::try_from(LonLat {
+    let above = LonLat {
         lat: place.lat + 1e-3,
         ..place
-    })?;
+    };
+    let above = above.in_zone(point.zone)?;
     Ok((above.east - point.east)
         .atan2(above.north - point.north)
         .to_degrees())

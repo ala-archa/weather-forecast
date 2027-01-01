@@ -8,7 +8,7 @@ use std::thread;
 
 use super::*;
 use crate::domain::{Flags, Mode};
-use crate::geo::Grid;
+use crate::geo::{Grid, Zone};
 use crate::store::schema::COMPATIBLE;
 use crate::wire::{BLOCK_BYTES, MissingBlocks};
 use crate::wire::{Draft, Hour, HourField, Packed, SourceRun, Static, StaticField};
@@ -48,7 +48,7 @@ impl Sample {
             seq: Seq::try_from(u64::from(seq)).unwrap(),
             anchor: "2026-01-01T10:00:00Z".parse().unwrap(),
             generated: "2026-01-01T10:02:00Z".parse().unwrap(),
-            grid: Grid::new(459_531, 4_710_825),
+            grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
             algorithm: "test".to_owned(),
             terrain: "test".to_owned(),
             wind: None,
@@ -117,7 +117,7 @@ fn expected() -> Expected {
     Expected {
         mode: Mode::Synthetic,
         stream: "test".parse().unwrap(),
-        grid: Grid::new(459_531, 4_710_825),
+        grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
     }
 }
 
@@ -577,7 +577,17 @@ fn foreign_or_lost_database_is_refused() {
 /// Releases of another grid are whole. They must be neither shown nor removed as damaged.
 #[test]
 fn releases_of_another_grid_are_refused_and_kept() {
-    for what in ["former", "active", "pending"] {
+    let size: fn(&mut serde_json::Value) = |grid| {
+        assert_eq!((&grid["cols"], &grid["rows"]), (&235.into(), &235.into()));
+        grid["cols"] = 167.into();
+        grid["rows"] = 167.into();
+    };
+    // The same metres in another zone.
+    let zone: fn(&mut serde_json::Value) = |grid| grid["epsg"] = 32_644.into();
+    for (what, change) in ["former", "active", "pending"]
+        .into_iter()
+        .flat_map(|what| [(what, size), (what, zone)])
+    {
         let root = Root::new(&format!("grid-{what}"));
         let mut store = root.open();
         for seq in [1, 2] {
@@ -588,12 +598,7 @@ fn releases_of_another_grid_are_refused_and_kept() {
         drop(store);
         let other = |body: &[u8]| {
             let mut body: serde_json::Value = serde_json::from_slice(body).unwrap();
-            assert_eq!(
-                (&body["grid"]["cols"], &body["grid"]["rows"]),
-                (&235.into(), &235.into())
-            );
-            body["grid"]["cols"] = 167.into();
-            body["grid"]["rows"] = 167.into();
+            change(&mut body["grid"]);
             serde_json::to_vec(&body).unwrap()
         };
         let database = Connection::open(root.0.join(DATABASE)).unwrap();

@@ -21,7 +21,7 @@ use tokio::runtime;
 
 use ala::config::{EdgeSettings, Loaded, NodeSettings};
 use ala::domain::{Mode, Seq, Sha256Digest, StreamId, UtcInstant};
-use ala::geo::Cell;
+use ala::geo::{Cell, Grid};
 use ala::node::{READY, SharedClock, log};
 use ala::store::{ReleaseError, ReleaseReader, StoredRelease};
 use ala::wire::{
@@ -262,6 +262,7 @@ async fn part(map: Arc<Map>, seq: u64, part: Part, headers: HeaderMap) -> Result
 struct Map {
     mode: Mode,
     stream: StreamId,
+    grid: Grid,
     freshness: Freshness,
     releases: ReleaseReader,
     /// Present when everybody may see it.
@@ -289,6 +290,7 @@ impl Map {
         Ok(Self {
             mode: config.node.mode,
             stream: config.node.stream.clone(),
+            grid: config.project.area.grid(),
             freshness: Freshness {
                 aging_after_h: clock.aging_after_h,
                 stale_after_h: clock.stale_after_h,
@@ -412,7 +414,11 @@ impl Map {
         {
             let found = release.manifest().release();
             let (mode, stream) = (found.mode, &found.stream);
-            let problem = format!("active release belongs to {mode} stream {stream}");
+            let problem = if found.grid == self.grid {
+                format!("active release belongs to {mode} stream {stream}")
+            } else {
+                "active release has another grid than the settings".to_owned()
+            };
             self.report(Some(problem));
             return Err(FOREIGN);
         }
@@ -421,7 +427,7 @@ impl Map {
 
     fn owns(&self, release: &StoredRelease) -> bool {
         let found = release.manifest().release();
-        found.mode == self.mode && found.stream == self.stream
+        found.mode == self.mode && found.stream == self.stream && found.grid == self.grid
     }
 
     /// The release with this number and no other one.

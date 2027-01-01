@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ala::domain::Mode;
-use ala::geo::Grid;
+use ala::geo::{Grid, Zone};
 use ala::store::ReleaseStore;
 use ala::wire::Expected;
 use serde_json::Value;
@@ -500,7 +500,7 @@ fn damaged_active_release_gives_way_to_the_earlier_one() {
     let expected = Expected {
         mode: Mode::Synthetic,
         stream: "demo-area7-v1".parse().unwrap(),
-        grid: Grid::new(459_531, 4_710_825),
+        grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
     };
     // The start of the node does the same.
     let mut store = ReleaseStore::open(&map.edge.root(), expected, 120, 2).unwrap();

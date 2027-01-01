@@ -1,6 +1,6 @@
 //! Weights with which the nodes of a model stand for a place between them.
 
-use super::{LonLat, ProjectionError, Utm43};
+use super::{LonLat, ProjectionError, Utm, Zone};
 
 /// Difference in degrees between equal coordinates of a regular grid.
 const SAME_DEG: f64 = 1e-6;
@@ -55,18 +55,20 @@ impl Stencil {
 pub struct Mesh {
     layout: Layout,
     nodes: Vec<LonLat>,
-    /// The same in metres, empty when the grid is regular.
-    flat: Vec<Utm43>,
+    /// The same in metres of one zone, empty when the grid is regular.
+    flat: Vec<Utm>,
 }
 
 impl Mesh {
     pub fn new(layout: Layout, nodes: Vec<LonLat>) -> Result<Self, ProjectionError> {
-        let flat = match layout {
-            Layout::Regular { .. } => Vec::new(),
-            Layout::Scattered { .. } => nodes
-                .iter()
-                .map(|&node| node.try_into())
-                .collect::<Result<_, _>>()?,
+        let flat = match (layout, nodes.first()) {
+            (Layout::Scattered { .. }, Some(first)) => {
+                // Only the distances matter, so it need not be the zone of the product.
+                let zone = Zone::containing(first.lon);
+                let flat = nodes.iter().map(|node| node.in_zone(zone));
+                flat.collect::<Result<_, _>>()?
+            }
+            _ => Vec::new(),
         };
         Ok(Self {
             layout,
@@ -83,7 +85,10 @@ impl Mesh {
     pub fn stencil(&self, place: LonLat) -> Option<Stencil> {
         match self.layout {
             Layout::Regular { step_deg } => self.bilinear(place, step_deg),
-            Layout::Scattered { step_m } => self.triangle(place.try_into().ok()?, step_m),
+            Layout::Scattered { step_m } => {
+                let zone = self.flat.first()?.zone;
+                self.triangle(place.in_zone(zone).ok()?, step_m)
+            }
         }
     }
 
@@ -113,7 +118,7 @@ impl Mesh {
     ///
     /// Lifted by the square of the distance, the triangles are the lowest surface over
     /// the nodes. From any triangle around the place each step goes to a lower one.
-    fn triangle(&self, place: Utm43, step: f64) -> Option<Stencil> {
+    fn triangle(&self, place: Utm, step: f64) -> Option<Stencil> {
         // From the place, in steps.
         let points: Vec<Point> = self
             .flat
@@ -235,8 +240,9 @@ mod tests {
         }
     }
 
-    fn metres(x: f64, y: f64) -> Utm43 {
-        Utm43 {
+    fn metres(x: f64, y: f64) -> Utm {
+        Utm {
+            zone: Zone::DEFAULT,
             east: 460_000.0 + x,
             north: 4_700_000.0 + y,
         }

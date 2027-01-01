@@ -151,7 +151,7 @@ mod tests {
     // Clippy exempts only test functions, not the helpers they share.
     #![allow(clippy::unwrap_used)]
 
-    use ala::geo::{Grid, SIDE};
+    use ala::geo::{Grid, SIDE, Zone};
 
     use super::*;
 
@@ -171,7 +171,11 @@ mod tests {
         let mut cells = vec![ground(Some((3001.0, Source::Hma))); count];
         let (mut ice, mut tiles) = (vec![0; count], vec![0; count]);
         change(&mut cells, &mut ice, &mut tiles);
-        let surface = Heights::new(Grid::new(459_531, 4_710_825), 0, vec![Some(3000.0); count]);
+        let surface = Heights::new(
+            Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
+            0,
+            vec![Some(3000.0); count],
+        );
         Comparison::new(&cells, &surface.unwrap(), &ice, &tiles)
     }
 

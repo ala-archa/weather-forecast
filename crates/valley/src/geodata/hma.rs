@@ -16,7 +16,7 @@ use ala::geo::{Cell, Grid, LonLat, PIXEL_M, SIDE};
 
 use super::compare::Comparison;
 use super::ice::Ice;
-use super::raster::{PRODUCT_EPSG, RasterFile};
+use super::raster::RasterFile;
 use super::{
     GEOID, GeoError, Geodata, HEIGHTS, NO_HEIGHT, ORIGINALS, SURFACE, check_digest, check_values,
     digest, place, wrong,
@@ -246,7 +246,7 @@ fn open_tile(path: &Path) -> Result<RasterFile, GeoError> {
 fn survey(tiles: &[RasterFile; 2], grid: Grid, halo: u32) -> Result<Vec<Points>, GeoError> {
     let path = tiles[0].path();
     let failed = GeoError::gdal(path);
-    let product = SpatialRef::from_epsg(PRODUCT_EPSG).map_err(&failed)?;
+    let product = SpatialRef::from_epsg(grid.zone().epsg()).map_err(&failed)?;
     // Only places are transformed, a height never passes through GDAL.
     let to_tiles = CoordTransform::new(&product, &tiles[0].system()?).map_err(&failed)?;
     let side = SIDE + 2 * halo;
@@ -427,7 +427,7 @@ fn write_layer<T: GdalType + Copy>(
         let mut file =
             driver.create_with_band_type_with_options::<T, _>(path, side, side, 1, &options)?;
         // The height system is only described: a declared one could be applied once more.
-        file.set_spatial_ref(&SpatialRef::from_epsg(PRODUCT_EPSG)?)?;
+        file.set_spatial_ref(&SpatialRef::from_epsg(grid.zone().epsg())?)?;
         file.set_geo_transform(&[corner.east, pixel, 0.0, corner.north, 0.0, -pixel])?;
         file.set_metadata_item("SOURCE", &CREDITS.join(" "), "")?;
         let mut band = file.rasterband(1)?;
@@ -513,7 +513,7 @@ fn report(
         "west": area.west,
         "north": area.north,
         "pixel_m": area.pixel_m,
-        "crs": area.crs,
+        "crs": area.crs.to_string(),
         "vertical": area.vertical,
         "cells": SIDE,
         "halo_cells": area.halo_cells,

@@ -1,4 +1,4 @@
-use super::Utm43;
+use super::{Utm, Zone};
 
 /// Rows and columns of the grid in format v1.
 pub const SIDE: u32 = 235;
@@ -6,6 +6,7 @@ pub const SIDE: u32 = 235;
 pub const CELLS: usize = SIDE as usize * SIDE as usize;
 /// Side of a cell in metres.
 pub const PIXEL_M: u32 = 30;
+const SIDE_M: f64 = (SIDE * PIXEL_M) as f64;
 
 /// Address inside of the grid, counted from its north-western corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,17 +39,22 @@ impl Cell {
     }
 }
 
-/// Place of the grid. Its size and projection are fixed by format v1.
+/// Place of the grid. Its size is fixed by format v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Grid {
+    zone: Zone,
     west: u32,
     north: u32,
 }
 
 impl Grid {
-    /// Takes the western and the northern edge in metres.
-    pub fn new(west: u32, north: u32) -> Self {
-        Self { west, north }
+    /// Takes the western and the northern edge in metres of the zone.
+    pub fn new(zone: Zone, west: u32, north: u32) -> Self {
+        Self { zone, west, north }
+    }
+
+    pub fn zone(self) -> Zone {
+        self.zone
     }
 
     pub fn west(self) -> u32 {
@@ -64,17 +70,35 @@ impl Grid {
         (0..SIDE).flat_map(|row| (0..SIDE).map(move |col| Cell { row, col }))
     }
 
-    pub fn center(self, cell: Cell) -> Utm43 {
-        let offset = |number: u32| (f64::from(number) + 0.5) * f64::from(PIXEL_M);
-        Utm43 {
-            east: f64::from(self.west) + offset(cell.col),
-            north: f64::from(self.north) - offset(cell.row),
+    /// A point some metres to the east and to the south of the north-western corner.
+    pub fn point(self, east: f64, south: f64) -> Utm {
+        Utm {
+            zone: self.zone,
+            east: f64::from(self.west) + east,
+            north: f64::from(self.north) - south,
         }
     }
 
+    pub fn center(self, cell: Cell) -> Utm {
+        let offset = |number: u32| (f64::from(number) + 0.5) * f64::from(PIXEL_M);
+        self.point(offset(cell.col), offset(cell.row))
+    }
+
+    pub fn middle(self) -> Utm {
+        self.point(SIDE_M / 2.0, SIDE_M / 2.0)
+    }
+
+    pub fn corners(self) -> [Utm; 4] {
+        [(0.0, 0.0), (SIDE_M, 0.0), (0.0, SIDE_M), (SIDE_M, SIDE_M)]
+            .map(|(east, south)| self.point(east, south))
+    }
+
     /// The cell that holds the point. The eastern and the southern edge are outside,
-    /// a point is never moved to the nearest cell.
-    pub fn locate(self, point: Utm43) -> Option<Cell> {
+    /// a point is never moved to the nearest cell. Metres of another zone mean another place.
+    pub fn locate(self, point: Utm) -> Option<Cell> {
+        if point.zone != self.zone {
+            return None;
+        }
         Cell::new(
             steps(f64::from(self.north) - point.north)?,
             steps(point.east - f64::from(self.west))?,

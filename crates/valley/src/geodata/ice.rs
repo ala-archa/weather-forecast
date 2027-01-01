@@ -1,6 +1,6 @@
 //! Share of ice in every cell, from the outlines of glaciers.
 
-use ala::geo::{Grid, PIXEL_M, SIDE, Utm43};
+use ala::geo::{Grid, PIXEL_M, SIDE, Utm};
 
 use super::outlines::Glacier;
 use super::place;
@@ -69,7 +69,7 @@ impl Ice {
 }
 
 /// Tells rows and columns of the points inside of a polygon, its inner rings are holes.
-fn fill(corner: Utm43, side: usize, rings: &[Vec<Utm43>], mut mark: impl FnMut(usize, usize)) {
+fn fill(corner: Utm, side: usize, rings: &[Vec<Utm>], mut mark: impl FnMut(usize, usize)) {
     for row in 0..side {
         let y = corner.north - (row as f64 + 0.5) * STEP_M;
         let mut crossings: Vec<f64> = Vec::new();
@@ -104,6 +104,8 @@ mod tests {
 
     use std::path::Path;
 
+    use ala::geo::Zone;
+
     use super::super::raster::Raster;
     use super::super::{GLACIERS, SURFACE, WGS84_EPSG};
     use super::*;
@@ -120,24 +122,25 @@ mod tests {
     const OLD_DAYS: usize = 5;
 
     fn grid() -> Grid {
-        Grid::new(459_531, 4_710_825)
+        Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
     }
 
     /// Ring from metres to the east and to the south of the corner of the grid.
-    fn ring(corners: &[(f64, f64)]) -> Vec<Utm43> {
-        let place = |(east, south): &(f64, f64)| Utm43 {
+    fn ring(corners: &[(f64, f64)]) -> Vec<Utm> {
+        let place = |(east, south): &(f64, f64)| Utm {
+            zone: Zone::DEFAULT,
             east: 459_531.0 + east,
             north: 4_710_825.0 - south,
         };
         corners.iter().map(place).collect()
     }
 
-    fn square(west: f64, north: f64, side: f64) -> Vec<Utm43> {
+    fn square(west: f64, north: f64, side: f64) -> Vec<Utm> {
         let (east, south) = (west + side, north + side);
         ring(&[(west, north), (east, north), (east, south), (west, south)])
     }
 
-    fn cover(polygons: Vec<Vec<Vec<Utm43>>>) -> Ice {
+    fn cover(polygons: Vec<Vec<Vec<Utm>>>) -> Ice {
         let day = "2002-07-10".to_owned();
         Ice::cover(grid(), 0, &[Glacier { day, polygons }])
     }
@@ -148,10 +151,17 @@ mod tests {
     fn shares_are_those_of_the_reference() {
         let dir = Path::new(DATA);
         let surface = Raster::read(&dir.join(SURFACE), WGS84_EPSG);
-        let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface.unwrap()).unwrap();
+        let glaciers =
+            Glacier::read_all(&dir.join(GLACIERS), &surface.unwrap(), Zone::DEFAULT).unwrap();
         for (name, grid) in [
-            ("compact_glacier.u8", Grid::new(460_551, 4_709_805)),
-            ("glacier_fraction.u8", Grid::new(458_811, 4_711_785)),
+            (
+                "compact_glacier.u8",
+                Grid::new(Zone::DEFAULT, 460_551, 4_709_805),
+            ),
+            (
+                "glacier_fraction.u8",
+                Grid::new(Zone::DEFAULT, 458_811, 4_711_785),
+            ),
         ] {
             let ice = Ice::cover(grid, 0, &glaciers);
             let reference = std::fs::read(Path::new(SPECIFIED).join(name)).unwrap();

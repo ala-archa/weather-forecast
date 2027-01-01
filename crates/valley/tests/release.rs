@@ -17,7 +17,7 @@ use ala::domain::{
     Level, Mode, Origin, Phase, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour,
     UtcInstant, UtcSecond, WindVector,
 };
-use ala::geo::{CELLS, Cell, Grid, LonLat};
+use ala::geo::{CELLS, Cell, Grid, LonLat, Zone};
 use ala::ingest::{
     Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, IFS_ENSEMBLE, IFS_GRID, MODELS, Quantity, Wanted,
     read_models,
@@ -731,7 +731,7 @@ fn library_that_is_not_the_named_one_stops_the_forecast() {
         digest = found;
     };
     put(&Library::even(
-        Grid::new(grid.west() + 30, grid.north()),
+        Grid::new(Zone::DEFAULT, grid.west() + 30, grid.north()),
         &plain,
     ));
     refused("grid");

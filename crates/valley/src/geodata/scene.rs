@@ -12,9 +12,9 @@ use gdal::raster::GdalDataType;
 use gdal::vsi::create_mem_file_from_ref;
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags, Metadata};
 
-use ala::geo::{Frame, Grid, SEEN_PIXEL_M};
+use ala::geo::{Frame, Grid, SEEN_PIXEL_M, Zone};
 
-use super::raster::{PRODUCT_EPSG, check_system, corner};
+use super::raster::{check_system, corner};
 use super::{GeoError, configure, wrong};
 
 /// Files in the memory of GDAL have one directory for all threads.
@@ -41,7 +41,7 @@ impl SceneFile {
     pub fn parts(&mut self, grid: Grid) -> Result<Vec<RangeInclusive<u64>>, GeoError> {
         let size = self.bytes.len() as u64;
         self.with(|path, file| {
-            let (col, row, cut) = frame(file, path)?.cut(grid);
+            let (col, row, cut) = frame(file, path, grid.zone())?.cut(grid);
             if cut.is_empty() {
                 return Ok(Vec::new());
             }
@@ -87,7 +87,7 @@ impl SceneFile {
     /// The pixels that touch the grid, their codes are not changed.
     pub fn cut(&mut self, grid: Grid) -> Result<(Frame, Vec<u8>), GeoError> {
         self.with(|path, file| {
-            let (col, row, cut) = frame(file, path)?.cut(grid);
+            let (col, row, cut) = frame(file, path, grid.zone())?.cut(grid);
             if cut.is_empty() {
                 return Ok((cut, Vec::new()));
             }
@@ -121,9 +121,9 @@ impl SceneFile {
 }
 
 /// Checks that the raster is a classification map in the projection of the grid.
-fn frame(file: &Dataset, path: &Path) -> Result<Frame, GeoError> {
+fn frame(file: &Dataset, path: &Path, zone: Zone) -> Result<Frame, GeoError> {
     let system = file.spatial_ref().map_err(GeoError::gdal(path))?;
-    check_system(&system, path, PRODUCT_EPSG)?;
+    check_system(&system, path, zone.epsg())?;
     let (west, north, step) = corner(file, path)?;
     let pixel = f64::from(SEEN_PIXEL_M);
     if step != (pixel, pixel) {

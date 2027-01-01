@@ -409,7 +409,7 @@ mod tests {
 
     use ala::core::{Ensembles, Inputs, ModelRun, Node, Series, Thresholds, Total};
     use ala::domain::{Family, Interval, SnowState, UtcHour, UtcSecond};
-    use ala::geo::{Layout, Mesh};
+    use ala::geo::{Layout, Mesh, Zone};
     use ala::wire::Object;
 
     use super::*;
@@ -417,7 +417,7 @@ mod tests {
     const HOURS: u32 = 6;
 
     fn grid() -> Grid {
-        Grid::new(459_531, 4_710_825)
+        Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
     }
 
     fn time(hour: i64) -> UtcSecond {

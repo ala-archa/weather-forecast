@@ -8,7 +8,7 @@ use gdal::raster::GdalDataType;
 use gdal::spatial_ref::SpatialRef;
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
 
-use ala::geo::{EPSG, Grid, LonLat, PIXEL_M, ProjectionError, SIDE};
+use ala::geo::{Grid, LonLat, PIXEL_M, ProjectionError, SIDE};
 
 use super::{GeoError, place, wrong};
 
@@ -161,8 +161,8 @@ impl Raster {
         let mut means = Vec::new();
         for (row, col) in (0..side).flat_map(|row| (0..side).map(move |col| (row, col))) {
             let (row, col) = (f64::from(row), f64::from(col));
-            // Meridians turn from the lines of the grid by less than half a degree here,
-            // so a cell is nearly a rectangle between its middles of the sides.
+            // Meridians turn from the lines of the grid by some degrees at most, so a cell
+            // is nearly a rectangle between its middles of the sides.
             let (west, east) = (place(row + 0.5, col)?.lon, place(row + 0.5, col + 1.0)?.lon);
             let (north, south) = (place(row, col + 0.5)?.lat, place(row + 1.0, col + 0.5)?.lat);
             let cols = (west - self.west) / self.step.0..(east - self.west) / self.step.0;
@@ -261,9 +261,6 @@ impl fmt::Display for Range {
         write!(f, "{:.2} to {:.2}", self.0, self.1)
     }
 }
-
-/// System of the prepared rasters.
-pub const PRODUCT_EPSG: u32 = EPSG;
 
 #[cfg(test)]
 mod tests {

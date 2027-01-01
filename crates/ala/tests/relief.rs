@@ -12,7 +12,7 @@ use ala::core::{
     Anchor, GustKind, Inputs, LevelSeries, ModelRun, Node, PointHour, Relief, ReliefError, Series,
 };
 use ala::domain::{Family, Flags, Pressure, PressureUnit, UtcHour, UtcSecond};
-use ala::geo::{CELLS, Cell, Grid, Layout, LonLat, Mesh};
+use ala::geo::{CELLS, Cell, Grid, Layout, LonLat, Mesh, Zone};
 
 use library::{Library, Parts, ROUGHNESS_M, UNKNOWN};
 
@@ -34,7 +34,7 @@ const MODEL_GUST: f64 = 7.0;
 const PLAIN: Parts = (1.0, 0.0, 0.0, 0);
 
 fn grid() -> Grid {
-    Grid::new(460_551, 4_709_805)
+    Grid::new(Zone::DEFAULT, 460_551, 4_709_805)
 }
 
 fn cell() -> Cell {
@@ -644,9 +644,17 @@ fn only_a_whole_library_of_this_area_is_read() {
     };
     assert!(read(&trial).is_trial());
 
-    let place = Grid::new(460_551, 4_709_835);
+    let place = Grid::new(Zone::DEFAULT, 460_551, 4_709_835);
     let other = Relief::read(&good, place, ANCHOR).unwrap_err();
     assert_eq!(other, ReliefError::Grid);
+    // The same metres in another zone, from both sides.
+    let there = Grid::new(Zone::from_epsg(32_644).unwrap(), 460_551, 4_709_805);
+    let other = Library::even(there, &[PLAIN; 8]).bytes();
+    assert!(Relief::read(&other, there, ANCHOR).is_ok());
+    for (bytes, grid) in [(&good, there), (&other, grid())] {
+        let refused = Relief::read(bytes, grid, ANCHOR).unwrap_err();
+        assert_eq!(refused, ReliefError::Grid);
+    }
     let changed = |at: usize, byte: u8| {
         let mut bytes = good.clone();
         bytes[at] ^= byte;
@@ -657,7 +665,7 @@ fn only_a_whole_library_of_this_area_is_read() {
     for at in [0, 7, 12] {
         assert_eq!(changed(at, 1), ReliefError::Format, "{at}");
     }
-    for at in [16, 20, 30, 38, 46] {
+    for at in [16, 20, 30, 38, 46, 92] {
         assert_eq!(changed(at, 1), ReliefError::Grid, "{at}");
     }
     let count = |count| ReliefError::Count { version: 1, count };
@@ -671,7 +679,7 @@ fn only_a_whole_library_of_this_area_is_read() {
     for at in [128, 159, 256, 300, good.len() - 1] {
         assert_eq!(changed(at, 1), ReliefError::Digest, "{at}");
     }
-    for at in [52, 92, 160, 255] {
+    for at in [52, 160, 255] {
         assert!(matches!(changed(at, 2), ReliefError::Value(_)), "{at}");
     }
     let short = &good[..good.len() - 1];

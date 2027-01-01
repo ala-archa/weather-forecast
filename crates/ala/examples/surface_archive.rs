@@ -14,7 +14,7 @@ use ala::core::surface::{
 };
 use ala::core::{Areas, ClassMap};
 use ala::domain::{UtcHour, UtcInstant};
-use ala::geo::{Frame, Grid};
+use ala::geo::{Frame, Grid, Zone};
 
 mod common;
 
@@ -72,7 +72,7 @@ fn covered(cells: Vec<Areas>) -> Vec<Areas> {
 }
 
 fn sights(directory: &Path, cells: Measure, delay_h: i64) -> Result<Vec<Sight>> {
-    let grid = Grid::new(GRID.0, GRID.1);
+    let grid = Grid::new(Zone::DEFAULT, GRID.0, GRID.1);
     let sight = |row: &Row| -> Result<Sight> {
         let codes = fs::read(directory.join(cell(row, "file")))?;
         let created: UtcInstant = cell(row, "created").parse()?;

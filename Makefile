@@ -48,6 +48,7 @@ geo-check:
 	mkdir -p target/geo-check
 	cd target/geo-check && PROJ_NETWORK=OFF python3 -B $(CURDIR)/$(SPEC)/geo/selftest_geo.py
 	PROJ_NETWORK=OFF python3 -B tools/area.py --check
+	python3 -B tools/test_settings.py
 
 # Verifies both pristine spec bundles, build output stays outside of them.
 spec-check:

@@ -71,7 +71,9 @@
       ],
       "properties": {
         "epsg": {
-          "const": 32643
+          "type": "integer",
+          "minimum": 32601,
+          "maximum": 32660
         },
         "west": {
           "type": "integer",

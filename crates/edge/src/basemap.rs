@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 use ala::config::{Area, EdgeSettings, Loaded};
+use ala::geo::Zone;
 use axum::body::Bytes;
 use serde::Deserialize;
 use serde_json::json;
@@ -117,6 +118,8 @@ struct Base {
     size: [i32; 2],
     /// The south-western corner in the coordinates of the grid.
     origin: [i32; 2],
+    /// Zone of these coordinates, left out in the first one.
+    epsg: Option<u32>,
     /// Western and southern edge of the forecast and its side.
     area: [i32; 3],
     layers: BTreeMap<Layer, Vec<Shape>>,
@@ -181,6 +184,12 @@ impl Base {
             [width, height, left, bottom, side].map(i64::from);
         if left < 0 || bottom < 0 || side < 1 || left + side > width || bottom + side > height {
             return Err("the area of the forecast is not inside".to_owned());
+        }
+        let (epsg, own) = (self.epsg.unwrap_or(Zone::DEFAULT.epsg()), area.crs.epsg());
+        if epsg != own {
+            return Err(format!(
+                "is made for EPSG:{epsg}, the settings have EPSG:{own}"
+            ));
         }
         let [west, south] = self.origin.map(i64::from);
         let found = [west + left, south + bottom + side, side];

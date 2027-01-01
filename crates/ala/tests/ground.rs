@@ -6,7 +6,7 @@ use std::fs;
 
 use ala::core::{Areas, ClassError, ClassMap, Ground, GroundState};
 use ala::domain::{Sha256Digest, UtcInstant};
-use ala::geo::{CELLS, Frame, Grid, SIDE};
+use ala::geo::{CELLS, Frame, Grid, SIDE, Zone};
 
 /// For the team only: read here, never copied into a program or a log.
 const PICTURES: &str = concat!(
@@ -22,7 +22,7 @@ const CUT: Frame = Frame {
 };
 
 fn grid() -> Grid {
-    Grid::new(459_531, 4_710_825)
+    Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
 }
 
 /// Place of the station among the covered cells.

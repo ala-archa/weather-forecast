@@ -277,7 +277,10 @@ fn values_out_of_range() {
             "area.pixel_m",
             "must be 30",
         ),
-        ("project", "EPSG:32643", "EPSG:4326", "area.crs", "must be"),
+        ("project", "EPSG:32643", "EPSG:4326", "", "must be"),
+        ("project", "EPSG:32643", "EPSG:3857", "", "must be"),
+        ("project", "EPSG:32643", "EPSG:32661", "", "must be"),
+        ("project", "EPSG:32643", "EPSG:32743", "", "southern"),
         ("project", "EGM2008", "WGS84", "area.vertical", "must be"),
         ("project", "west: 459531", "west: 1", "area.west", "outside"),
         (
@@ -1354,7 +1357,8 @@ fn station_must_be_inside_of_the_area() {
         (lon, "lon: 74.5065", "outside of the area"),
         (lon, "lon: 74.5940", "outside of the area"),
         ("north: 4710825", "north: 4709280", "outside of the area"),
-        (lon, "lon: 71.0", "UTM zone 43"),
+        (lon, "lon: 71.0", "outside of the area"),
+        (lon, "lon: 70.0", "UTM zone 43"),
         (lat, "lat: -42.53494", "UTM zone 43"),
     ] {
         assert_rejected("station-area", "project", &[(from, to)], "station", reason);
@@ -1367,6 +1371,104 @@ fn station_must_be_inside_of_the_area() {
         "station",
         "UTM zone 43",
     );
+}
+
+/// Changes of the settings that put the area and its station elsewhere.
+fn moved(zone: &str, edges: [u32; 2], [lon, lat]: [f64; 2]) -> [(&'static str, String); 5] {
+    [
+        ("EPSG:32643", zone.to_owned()),
+        ("west: 459531", format!("west: {}", edges[0])),
+        ("north: 4710825", format!("north: {}", edges[1])),
+        ("lon: 74.528937", format!("lon: {lon}")),
+        ("lat: 42.53494", format!("lat: {lat}")),
+    ]
+}
+
+#[test]
+fn area_may_lie_in_any_northern_zone() {
+    for (zone, edges, station, cell) in [
+        (
+            "EPSG:32643",
+            [459_531, 4_710_825],
+            [74.528937, 42.53494],
+            (51, 59),
+        ),
+        (
+            "EPSG:32644",
+            [459_531, 4_710_825],
+            [80.528937, 42.53494],
+            (51, 59),
+        ),
+        // Above Zermatt and the top of Everest.
+        (
+            "EPSG:32632",
+            [392_500, 5_096_000],
+            [7.6586, 45.9763],
+            (123, 119),
+        ),
+        (
+            "EPSG:32645",
+            [489_000, 3_099_500],
+            [86.925, 27.9881],
+            (120, 120),
+        ),
+        // Beyond the edge of the zone, but not far.
+        ("EPSG:32632", [754_500, 5_225_500], [12.4, 47.1], (120, 116)),
+        // To the east of the date line.
+        (
+            "EPSG:32601",
+            [433_500, 7_123_500],
+            [-178.3, 64.2],
+            (118, 112),
+        ),
+    ] {
+        let changes = moved(zone, edges, station);
+        let changes = changes.each_ref().map(|(from, to)| (*from, to.as_str()));
+        let file = altered("zones", "project", &changes);
+        let project = load_valley(&file, &original("valley")).unwrap().project;
+        let grid = project.area.grid();
+        assert_eq!(grid.zone().to_string(), zone);
+        assert_eq!((grid.west(), grid.north()), (edges[0], edges[1]));
+        let found = project.station_cell().unwrap().unwrap();
+        assert_eq!((found.row(), found.col()), cell, "{zone}");
+    }
+}
+
+#[test]
+fn area_far_from_its_zone_is_refused() {
+    for (zone, edges, station, reason) in [
+        // 3.7 degrees from the meridian.
+        (
+            "EPSG:32643",
+            [800_000, 4_724_000],
+            [78.7, 42.5],
+            "belongs to EPSG:32644",
+        ),
+        (
+            "EPSG:32643",
+            [743_000, 4_713_000],
+            [78.0, 42.5],
+            "the border of EPSG:32644 and EPSG:32643 goes through it",
+        ),
+        // The date line.
+        (
+            "EPSG:32601",
+            [290_000, 5_762_000],
+            [180.0, 51.9],
+            "the border of",
+        ),
+        ("EPSG:32643", [459_531, 3_000], [74.66, 0.01], "zone 43"),
+    ] {
+        let changes = moved(zone, edges, station);
+        let changes = changes.each_ref().map(|(from, to)| (*from, to.as_str()));
+        let file = altered("far-zones", "project", &changes);
+        let problems = load("project", &file).unwrap_err().problems;
+        let of_area = problems
+            .iter()
+            .find(|one| one.field.as_deref() == Some("area"));
+        let problem = of_area.unwrap_or_else(|| panic!("{zone} {edges:?}: {problems:?}"));
+        assert!(problem.reason.contains(reason), "{problem:?}");
+    }
 }
 
 #[test]

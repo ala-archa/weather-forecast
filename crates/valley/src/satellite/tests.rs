@@ -15,7 +15,7 @@ use gdal::vsi::get_vsi_mem_file_bytes_owned;
 use serde_json::json;
 
 use ala::domain::{Mode, UtcHour};
-use ala::geo::{LonLat, PIXEL_M, SIDE, Utm43};
+use ala::geo::{LonLat, PIXEL_M, SIDE, Utm, Zone};
 use ala::store::{Limits, Traffic};
 
 use super::*;
@@ -37,7 +37,7 @@ fn since() -> UtcSecond {
 }
 
 fn grid() -> Grid {
-    Grid::new(459_531, 4_710_825)
+    Grid::new(Zone::DEFAULT, 459_531, 4_710_825)
 }
 
 fn now() -> Option<UtcInstant> {
@@ -283,7 +283,13 @@ fn request_covers_the_whole_grid() {
     for (right, down) in [(0.0, 0.0), (side, 0.0), (0.0, side), (side, side)] {
         let east = f64::from(grid().west()) + right;
         let north = f64::from(grid().north()) - down;
-        let LonLat { lon, lat } = Utm43 { east, north }.try_into().unwrap();
+        let LonLat { lon, lat } = Utm {
+            zone: Zone::DEFAULT,
+            east,
+            north,
+        }
+        .try_into()
+        .unwrap();
         assert!(edges[0] <= lon && lon <= edges[2], "{lon}");
         assert!(edges[1] <= lat && lat <= edges[3], "{lat}");
     }
@@ -434,6 +440,7 @@ fn picture_of_the_earlier_area_is_of_use_until_it_is_loaded_again() {
     stand.load();
     let all = stand.lines();
     let mut old = stand.latest().remove(0);
+    assert_eq!(old.parser, "scl-1:459531:4710825");
     old.parser = "scl-1:460551:4709805".to_owned();
     old.frame = Frame {
         west: 460_540,
@@ -452,6 +459,28 @@ fn picture_of_the_earlier_area_is_of_use_until_it_is_loaded_again() {
     assert_eq!(stand.load().new, 1);
     assert_eq!(stand.latest()[0].frame.cols, 354);
     assert_eq!(stand.lines(), all);
+}
+
+/// The same metres in another zone are another place.
+#[test]
+fn picture_of_another_zone_is_not_seen() {
+    let stand = Stand::new("zone");
+    stand.add("30", clear());
+    stand.load();
+    let mut other = stand.latest().remove(0);
+    other.parser += ":EPSG:32644";
+    fs::remove_dir_all(stand.dir.join("scenes")).unwrap();
+    stand.scenes().admit(Origin::Live, &other, now).unwrap();
+    assert_eq!(stand.lines(), ["no cell has shown its land"]);
+    // It does not stand in for the one of this zone.
+    assert_eq!(stand.load().new, 1);
+    assert_eq!(stand.latest()[0].parser, "scl-1:459531:4710825");
+
+    let bytes = clear();
+    let mut scene = SceneFile::new("test", &bytes, bytes.len());
+    let there = Grid::new(Zone::from_epsg(32_644).unwrap(), 459_531, 4_710_825);
+    let refused = scene.parts(there).unwrap_err().to_string();
+    assert!(refused.contains("not EPSG:32644"), "{refused}");
 }
 
 /// The same strip made again ten hours later.
@@ -640,7 +669,7 @@ fn block_that_was_not_loaded_never_becomes_pixels() {
     put(&mut scene, 0);
     assert_eq!(scene.cut(grid()).unwrap().1, whole(CLEAR));
     // A tile that does not reach the grid needs no pixels.
-    let elsewhere = Grid::new(600_000, 4_710_825);
+    let elsewhere = Grid::new(Zone::DEFAULT, 600_000, 4_710_825);
     assert!(scene.parts(elsewhere).unwrap().is_empty());
     assert_eq!(
         scene.cut(elsewhere).unwrap(),

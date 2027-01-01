@@ -3,14 +3,14 @@
 
 use std::fs;
 
-use gdal::DriverManager;
 use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
+use gdal::{Dataset, DatasetOptions, DriverManager, GdalOpenFlags};
 
 use ala::config::{Loaded, ValleySettings, load_valley};
 use ala::core::{Slope, drop_m, light, upwind_ice};
 use ala::domain::WindVector;
-use ala::geo::Sun;
+use ala::geo::{Sun, Zone};
 
 use super::*;
 
@@ -140,7 +140,7 @@ fn control_points_have_their_cells_and_heights() {
     let grid = config.project.area.grid();
     for (name, [lon, lat], (row, col), height) in POINTS {
         let cell = grid
-            .locate(Utm43::try_from(LonLat { lon, lat }).unwrap())
+            .locate(LonLat { lon, lat }.in_zone(Zone::DEFAULT).unwrap())
             .unwrap();
         assert_eq!((cell.row(), cell.col()), (row, col), "{name}");
         let found = data.heights.values()[cell.index()];
@@ -204,6 +204,72 @@ fn wrong_heights_are_refused() {
 
     Sketch::new().write::<f64>(&path, f64::from);
     assert!(refusal(&dir).contains("not Float32"));
+}
+
+/// The same ground six degrees to the east: every zone has the same metres around its own
+/// meridian, so nothing may differ but the zone.
+#[test]
+fn ground_of_another_zone_is_the_same_around_its_meridian() {
+    let dir = copy_of_data("geodata-zone");
+    for (name, epsg) in [(SURFACE, 4326), (GEOID, 4979)] {
+        let path = dir.join(name);
+        let edit = DatasetOptions {
+            open_flags: GdalOpenFlags::GDAL_OF_UPDATE,
+            ..DatasetOptions::default()
+        };
+        configure().unwrap();
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let mut file = Dataset::open_ex(&path, edit).unwrap();
+        let mut edges = file.geo_transform().unwrap();
+        edges[0] += 6.0;
+        // The place of the pixels is written together with their system.
+        let system = SpatialRef::from_epsg(epsg).unwrap();
+        file.set_spatial_ref(&system).unwrap();
+        file.set_geo_transform(&edges).unwrap();
+        file.close().unwrap();
+    }
+    let path = dir.join(GLACIERS);
+    let mut outlines: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for one in outlines["features"].as_array_mut().unwrap() {
+        move_east(&mut one["geometry"]["coordinates"]);
+    }
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, outlines.to_string()).unwrap();
+
+    let mut project = config().project;
+    project.area.crs = Zone::from_epsg(32_644).unwrap();
+    project.station.lon += 6.0;
+    let refused = Geodata::read(&dir, &project).unwrap_err().to_string();
+    assert!(refused.contains("not EPSG:32644"), "{refused}");
+    let path = dir.join("area7_dem.tif");
+    let sketch = Sketch {
+        epsg: 32_644,
+        ..Sketch::new()
+    };
+    sketch.write::<f32>(&path, |value| value);
+    let there = Geodata::read(&dir, &project).unwrap();
+
+    let here = Geodata::read(Path::new(DATA), &config().project).unwrap();
+    let heights = |data: &Geodata| data.terrain.heights().values().to_vec();
+    for (one, other) in heights(&here).iter().zip(heights(&there)) {
+        assert!((one.unwrap() - other.unwrap()).abs() < 0.001);
+    }
+    assert_eq!(here.ice.shares, there.ice.shares);
+    assert_eq!(here.ice.days, there.ice.days);
+    let geoid = |data: &Geodata, lon| data.geoid.between(LonLat { lon, lat: 42.5 }).unwrap();
+    assert!((geoid(&here, 74.5) - geoid(&there, 80.5)).abs() < 1e-6);
+}
+
+/// Every pair of numbers is a point, at any depth.
+fn move_east(places: &mut serde_json::Value) {
+    let places = places.as_array_mut().unwrap();
+    match places[0].as_f64() {
+        Some(lon) => places[0] = (lon + 6.0).into(),
+        None => places.iter_mut().for_each(move_east),
+    }
 }
 
 #[test]
@@ -336,7 +402,10 @@ fn hut_has_ice_to_the_south_and_little_winter_sun() {
     let area = &config.project.area;
     let around = Ice::cover(area.grid(), area.halo_cells, &data.glaciers).shares;
     let place = config.project.station.location();
-    let cell = area.grid().locate(place.try_into().unwrap()).unwrap();
+    let cell = area
+        .grid()
+        .locate(place.in_zone(area.crs).unwrap())
+        .unwrap();
     let mut shares = Vec::new();
     for from in [0.0_f64, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
         let (east, north) = from.to_radians().sin_cos();

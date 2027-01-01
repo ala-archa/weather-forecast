@@ -16,7 +16,7 @@ use url::Url;
 
 use ala::core::{Areas, ClassError, ClassMap, Ground, GroundState};
 use ala::domain::{Origin, UtcInstant, UtcSecond};
-use ala::geo::{CELLS, Frame, Grid};
+use ala::geo::{CELLS, Frame, Grid, Zone};
 use ala::ingest::ViirsError;
 use ala::store::{
     Admission, Channel, KnownScene, Purpose, Scene, SceneError, Scenes, SnapshotStore, StoreError,
@@ -243,7 +243,22 @@ impl Loader {
 
     /// The kept pixels are those of one area.
     fn parser(&self) -> String {
-        format!("{PARSER}:{}:{}", self.grid.west(), self.grid.north())
+        let (west, north) = (self.grid.west(), self.grid.north());
+        format!("{PARSER}:{west}:{north}{}", self.zone_mark())
+    }
+
+    /// Ends the name of the parser, the first zone has none.
+    fn zone_mark(&self) -> String {
+        match self.grid.zone() {
+            Zone::DEFAULT => String::new(),
+            zone => format!(":{zone}"),
+        }
+    }
+
+    /// In another zone the same metres are another place.
+    fn is_in_zone(&self, scene: &Scene) -> bool {
+        let mark = scene.parser.find(":EPSG:");
+        mark.map_or("", |at| &scene.parser[at..]) == self.zone_mark()
     }
 
     fn now(&self) -> Result<UtcInstant, LoadError> {
@@ -386,6 +401,9 @@ impl Loader {
         let mut ground = Ground::default();
         let mut lines = Vec::new();
         for KnownScene { scene, .. } in self.scenes.latest(since)? {
+            if !self.is_in_zone(&scene) {
+                continue;
+            }
             let name = format!("{} {}", scene.acquired_at, scene.platform);
             let Some(cells) = self.areas(&scene)? else {
                 let reason = scene.rejection.unwrap_or_default();

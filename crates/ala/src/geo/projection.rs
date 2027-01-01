@@ -1,10 +1,16 @@
+use std::fmt;
+use std::str::FromStr;
+
+use serde::Deserialize;
 use thiserror::Error;
 
-/// Code of the projection of [`Utm43`].
-pub const EPSG: u32 = 32643;
-
-const CENTRAL_MERIDIAN: f64 = 75.0;
-const HALF_WIDTH: f64 = 3.0;
+/// EPSG codes of the northern zones are this number and that of the zone.
+const NORTHERN: u32 = 32_600;
+const SOUTHERN: u32 = 32_700;
+const ZONES: u32 = 60;
+/// How far from its central meridian a zone is used, in degrees. It is wider than the zone
+/// itself: an area near its edge has surroundings.
+const REACH: f64 = 4.5;
 const MAX_LATITUDE: f64 = 84.0;
 const FALSE_EASTING: f64 = 500_000.0;
 const SCALE: f64 = 0.9996;
@@ -22,7 +28,7 @@ const N4: f64 = N3 * N1;
 /// Metres of the projection in one radian of the meridian.
 const RADIUS: f64 = SCALE * SEMI_MAJOR_AXIS / (1.0 + N1) * (1.0 + N2 / 4.0 + N4 / 64.0);
 
-// Krueger series up to the fourth order, below a micrometre inside of the zone.
+// Krueger series up to the fourth order, below a micrometre wherever a zone is used.
 const FORWARD: [f64; 4] = [
     N1 / 2.0 - 2.0 / 3.0 * N2 + 5.0 / 16.0 * N3 + 41.0 / 180.0 * N4,
     13.0 / 48.0 * N2 - 3.0 / 5.0 * N3 + 557.0 / 1440.0 * N4,
@@ -38,12 +44,105 @@ const INVERSE: [f64; 4] = [
 /// Each step of the Newton method doubles the number of correct digits.
 const NEWTON_STEPS: usize = 4;
 
+/// Northern zone of UTM on WGS84, the projection of a grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Zone(u8);
+
+impl Zone {
+    /// Zone of the first area. Files from before there was a choice do not name it.
+    pub const DEFAULT: Self = Self(43);
+
+    pub fn from_epsg(code: u32) -> Option<Self> {
+        let number = code.checked_sub(NORTHERN)?;
+        let number = (1..=ZONES).contains(&number).then_some(number)?;
+        u8::try_from(number).ok().map(Self)
+    }
+
+    /// The zone that a longitude belongs to. The exceptions of Norway are left out.
+    pub fn containing(lon: f64) -> Self {
+        let zone = ((lon + 180.0) / 6.0).floor().rem_euclid(f64::from(ZONES));
+        Self(zone as u8 + 1)
+    }
+
+    pub fn number(self) -> u8 {
+        self.0
+    }
+
+    pub fn epsg(self) -> u32 {
+        NORTHERN + u32::from(self.0)
+    }
+
+    fn central_meridian(self) -> f64 {
+        f64::from(self.0) * 6.0 - 183.0
+    }
+
+    /// Degrees from the central meridian to the east, over the date line as well.
+    pub fn from_meridian(self, lon: f64) -> f64 {
+        around(lon - self.central_meridian())
+    }
+}
+
+/// The same angle from -180 to 180 degrees, one that is there already is not changed.
+fn around(degrees: f64) -> f64 {
+    if degrees > 180.0 {
+        degrees - 360.0
+    } else if degrees < -180.0 {
+        degrees + 360.0
+    } else {
+        degrees
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ZoneError {
+    #[error(
+        "{0} is a UTM zone of the southern hemisphere, only EPSG:32601 to EPSG:32660 are possible"
+    )]
+    Southern(String),
+    #[error("{0} is not a UTM zone, it must be one of EPSG:32601 to EPSG:32660")]
+    NotUtm(String),
+}
+
+impl FromStr for Zone {
+    type Err = ZoneError;
+
+    fn from_str(text: &str) -> Result<Self, ZoneError> {
+        let code = text
+            .strip_prefix("EPSG:")
+            .and_then(|code| code.parse().ok());
+        match code.and_then(Self::from_epsg) {
+            // One zone has only one name, unlike a number with a sign or with zeros.
+            Some(zone) if zone.to_string() == text => Ok(zone),
+            _ if code.is_some_and(|code| (1..=ZONES).contains(&code.saturating_sub(SOUTHERN))) => {
+                Err(ZoneError::Southern(text.to_owned()))
+            }
+            _ => Err(ZoneError::NotUtm(text.to_owned())),
+        }
+    }
+}
+
+impl TryFrom<String> for Zone {
+    type Error = ZoneError;
+
+    fn try_from(text: String) -> Result<Self, ZoneError> {
+        text.parse()
+    }
+}
+
+/// As the settings have it, `EPSG:32643`.
+impl fmt::Display for Zone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "EPSG:{}", self.epsg())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 pub enum ProjectionError {
-    #[error("longitude {lon}, latitude {lat} is outside of the northern UTM zone 43")]
-    OutsideZone { lon: f64, lat: f64 },
-    #[error("easting {east}, northing {north} is outside of the northern UTM zone 43")]
-    NotInZone { east: f64, north: f64 },
+    #[error("longitude {lon}, latitude {lat} is outside of the northern UTM zone {}", zone.0)]
+    OutsideZone { lon: f64, lat: f64, zone: Zone },
+    #[error("easting {east}, northing {north} is outside of the northern UTM zone {}", zone.0)]
+    NotInZone { east: f64, north: f64, zone: Zone },
 }
 
 /// Point on WGS84 in degrees.
@@ -53,9 +152,10 @@ pub struct LonLat {
     pub lat: f64,
 }
 
-/// Point in EPSG:32643 in metres.
+/// Point of a zone in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Utm43 {
+pub struct Utm {
+    pub zone: Zone,
     pub east: f64,
     pub north: f64,
 }
@@ -64,19 +164,18 @@ fn eccentricity() -> f64 {
     (FLATTENING * (2.0 - FLATTENING)).sqrt()
 }
 
-impl TryFrom<LonLat> for Utm43 {
-    type Error = ProjectionError;
-
-    fn try_from(point: LonLat) -> Result<Self, ProjectionError> {
-        let LonLat { lon, lat } = point;
+impl LonLat {
+    /// The same point in metres of a zone.
+    pub fn in_zone(self, zone: Zone) -> Result<Utm, ProjectionError> {
+        let Self { lon, lat } = self;
+        let from_meridian = zone.from_meridian(lon);
         // Written so that NaN is refused as well.
-        let in_zone =
-            (lon - CENTRAL_MERIDIAN).abs() <= HALF_WIDTH && (0.0..=MAX_LATITUDE).contains(&lat);
-        if !in_zone {
-            return Err(ProjectionError::OutsideZone { lon, lat });
+        let is_near = from_meridian.abs() <= REACH && (0.0..=MAX_LATITUDE).contains(&lat);
+        if !is_near {
+            return Err(ProjectionError::OutsideZone { lon, lat, zone });
         }
         let e = eccentricity();
-        let (sin_lon, cos_lon) = (lon - CENTRAL_MERIDIAN).to_radians().sin_cos();
+        let (sin_lon, cos_lon) = from_meridian.to_radians().sin_cos();
         let sin_lat = lat.to_radians().sin();
         // Tangent of the conformal latitude.
         let tan = (sin_lat.atanh() - e * (e * sin_lat).atanh()).sinh();
@@ -88,21 +187,22 @@ impl TryFrom<LonLat> for Utm43 {
             north += factor * (double * xi).sin() * (double * eta).cosh();
             east += factor * (double * xi).cos() * (double * eta).sinh();
         }
-        Ok(Self {
+        Ok(Utm {
+            zone,
             east: FALSE_EASTING + RADIUS * east,
             north: RADIUS * north,
         })
     }
 }
 
-impl TryFrom<Utm43> for LonLat {
+impl TryFrom<Utm> for LonLat {
     type Error = ProjectionError;
 
-    fn try_from(point: Utm43) -> Result<Self, ProjectionError> {
-        let Utm43 { east, north } = point;
-        // The zone is never wider than at the equator nor longer than to its last parallel.
-        if !(166_000.0..=834_000.0).contains(&east) || !(0.0..=9_330_000.0).contains(&north) {
-            return Err(ProjectionError::NotInZone { east, north });
+    fn try_from(point: Utm) -> Result<Self, ProjectionError> {
+        let Utm { zone, east, north } = point;
+        // Nothing is wider than at the equator nor longer than to the last parallel.
+        if !(-2_000.0..=1_002_000.0).contains(&east) || !(0.0..=9_350_000.0).contains(&north) {
+            return Err(ProjectionError::NotInZone { east, north, zone });
         }
         let e = eccentricity();
         let (y, x) = (north / RADIUS, (east - FALSE_EASTING) / RADIUS);
@@ -123,7 +223,7 @@ impl TryFrom<Utm43> for LonLat {
             tan += (conformal - reached) / (reached.hypot(1.0) * slope);
         }
         Ok(Self {
-            lon: CENTRAL_MERIDIAN + eta.sinh().atan2(xi.cos()).to_degrees(),
+            lon: around(zone.central_meridian() + eta.sinh().atan2(xi.cos()).to_degrees()),
             lat: tan.atan().to_degrees(),
         })
     }

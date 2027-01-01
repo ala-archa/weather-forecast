@@ -21,7 +21,7 @@ use thiserror::Error;
 
 use ala::config::ProjectSettings;
 use ala::domain::Sha256Digest;
-use ala::geo::{CELLS, Grid, Heights, LonLat, PIXEL_M, SIDE, Terrain, Utm43};
+use ala::geo::{CELLS, Grid, Heights, LonLat, PIXEL_M, SIDE, Terrain, Utm};
 use ala::store::read_bounded;
 
 pub use self::granule::read_granule;
@@ -29,7 +29,7 @@ pub use self::hma::prepare;
 
 use self::ice::Ice;
 use self::outlines::Glacier;
-use self::raster::{PRODUCT_EPSG, Range, Raster};
+use self::raster::{Range, Raster};
 pub use self::scene::SceneFile;
 
 const SURFACE: &str = "cop_all.tif";
@@ -133,11 +133,11 @@ impl Geodata {
         check_values(&path, &geoid, UNDULATIONS)?;
         check_cover(&path, &geoid, &area)?;
 
-        let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface)?;
+        let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface, grid.zone())?;
         let ice = Ice::cover(grid, 0, &glaciers);
 
         let path = dir.join(format!("{}_dem.tif", project.area.id));
-        let heights = Raster::read(&path, PRODUCT_EPSG)?;
+        let heights = Raster::read(&path, grid.zone().epsg())?;
         check_prepared(&path, &heights, grid)?;
         check_values(&path, &heights, HEIGHTS)?;
         check_place(&path, &heights, terrain.heights())?;
@@ -301,12 +301,9 @@ fn digest(path: &Path) -> Result<Sha256Digest, Box<dyn Error>> {
 }
 
 /// Point in cells from the north-western corner of the surroundings.
-fn place(grid: Grid, halo: u32, row: f64, col: f64) -> Utm43 {
+fn place(grid: Grid, halo: u32, row: f64, col: f64) -> Utm {
     let (halo, pixel) = (f64::from(halo), f64::from(PIXEL_M));
-    Utm43 {
-        east: f64::from(grid.west()) + (col - halo) * pixel,
-        north: f64::from(grid.north()) - (row - halo) * pixel,
-    }
+    grid.point((col - halo) * pixel, (row - halo) * pixel)
 }
 
 /// Corners of all cells of the grid with its surroundings.

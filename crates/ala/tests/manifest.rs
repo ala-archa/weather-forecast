@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use ala::domain::{Mode, Seq, UtcInstant};
-use ala::geo::Grid;
+use ala::geo::{Grid, Zone};
 use ala::wire::{AdmissionError, Expected, MANIFEST_MAX_BYTES, Manifest, ManifestError, ObjectId};
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ fn example_is_read_with_its_exact_bytes() {
     assert_eq!(release.seq, Seq::FIRST);
     assert_eq!(release.anchor.to_string(), "2026-01-01T00:00:00Z");
     assert_eq!(release.generated.to_string(), "2026-01-01T00:02:00Z");
-    assert_eq!(release.grid, Grid::new(459_531, 4_710_825));
+    assert_eq!(release.grid, Grid::new(Zone::DEFAULT, 459_531, 4_710_825));
     assert_eq!((manifest.hours(), manifest.objects().len()), (84, 85));
 
     let again = Manifest::build(release.clone(), manifest.objects().to_vec()).unwrap();
@@ -180,7 +180,11 @@ fn values_have_bounds() {
         ManifestError::Schema(2)
     ));
     for (path, value) in [
-        ("/grid/epsg", json!(32642)),
+        ("/grid/epsg", json!(0)),
+        ("/grid/epsg", json!(4326)),
+        ("/grid/epsg", json!(32_600)),
+        ("/grid/epsg", json!(32_661)),
+        ("/grid/epsg", json!(32_743)),
         ("/grid/size", json!(31)),
         ("/grid/cols", json!(234)),
         ("/grid/rows", json!(167)),
@@ -366,7 +370,7 @@ fn a_node_takes_only_its_own_current_releases() {
     let own = Expected {
         mode: Mode::Synthetic,
         stream: "demo-compact-v1".parse().unwrap(),
-        grid: Grid::new(459_531, 4_710_825),
+        grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_825),
     };
     let admit = |expected: &Expected, now: &str| {
         let now: UtcInstant = now.parse().unwrap();
@@ -401,7 +405,7 @@ fn a_node_takes_only_its_own_current_releases() {
     };
     assert!(matches!(admit(&other, now), Err(AdmissionError::Stream(_))));
     let other = Expected {
-        grid: Grid::new(459_531, 4_710_855),
+        grid: Grid::new(Zone::DEFAULT, 459_531, 4_710_855),
         ..own
     };
     assert_eq!(admit(&other, now), Err(AdmissionError::Grid));
@@ -443,6 +447,59 @@ fn contracts_agree_with_each_other_and_with_the_code() {
     schema.as_object_mut().unwrap().remove("$schema");
     for document in [&map, &sync] {
         assert_eq!(document["components"]["schemas"]["Manifest"], schema);
+    }
+}
+
+/// The example was written before there was a choice of zones.
+#[test]
+fn manifest_of_the_first_zone_keeps_its_bytes() {
+    let manifest = Manifest::parse(DEMO.to_vec()).unwrap();
+    assert_eq!(manifest.release().grid.zone(), Zone::DEFAULT);
+    let again = Manifest::build(manifest.release().clone(), manifest.objects().to_vec());
+    let written = String::from_utf8(again.unwrap().body().to_vec()).unwrap();
+    assert!(written.contains(
+        r#""grid":{"epsg":32643,"west":459531,"north":4710825,"size":30,"cols":235,"rows":235},"#
+    ));
+    assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), demo());
+}
+
+#[test]
+fn zone_of_the_grid_goes_with_the_release() {
+    let grid_rule = |document: &str, path: &str| {
+        let document: Value = serde_json::from_str(document).unwrap();
+        document.pointer(path).unwrap().clone()
+    };
+    let rule = grid_rule(
+        include_str!("../../../contracts/manifest.schema.json"),
+        "/properties/grid/properties/epsg",
+    );
+    assert_eq!(
+        rule,
+        json!({ "type": "integer", "minimum": 32_601, "maximum": 32_660 })
+    );
+    for code in [32_601, 32_644, 32_660] {
+        let mut body = demo();
+        body["grid"]["epsg"] = json!(code);
+        let manifest = parse(&body).unwrap();
+        let grid = manifest.release().grid;
+        assert_eq!(grid.zone().epsg(), code);
+        let again = Manifest::build(manifest.release().clone(), manifest.objects().to_vec());
+        assert_eq!(again.unwrap().release(), manifest.release());
+
+        // Both nodes must have the same zone, equal metres do not help.
+        let own = Expected {
+            mode: Mode::Synthetic,
+            stream: "demo-compact-v1".parse().unwrap(),
+            grid,
+        };
+        let now = "2026-01-01T00:02:00Z".parse().unwrap();
+        assert_eq!(manifest.admit(&own, now, 120), Ok(()));
+        let other = Expected {
+            grid: Grid::new(Zone::DEFAULT, grid.west(), grid.north()),
+            ..own
+        };
+        let refused = Err(AdmissionError::Grid);
+        assert_eq!(manifest.admit(&other, now, 120), refused, "{code}");
     }
 }
 

@@ -3,20 +3,21 @@
     python3 -B tools/basemap.py <answer of Overpass> <cop_all.tif> <directory> [<project.yaml> <west,south,width,height>]
 
 Writes relief.jpg, the shaded terrain, and base.json: contours and OpenStreetMap in whole metres of
-EPSG:32643 from the south-west corner. The query is crates/edge/web/terrain/osm.overpassql, where
+the grid from the south-west corner. The query is crates/edge/web/terrain/osm.overpassql, where
 the date and the checksum of its answer are told. Another area is given by its settings and the frame
-of the background around it, metres of EPSG:32643. Needs Python with GDAL and NumPy.
+of the background around it, metres of the zone `area.crs` there. Needs Python with GDAL and NumPy.
 """
 
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 from osgeo import gdal, ogr, osr
 
-PROJECT = Path(__file__).parents[1] / "config/weather-forecast-project.yaml"
+from settings import FIRST_EPSG, PROJECT, area_of
+
+AREA = area_of(sys.argv[4] if len(sys.argv) == 6 else PROJECT)
 WEST, SOUTH, WIDTH, HEIGHT = map(int, sys.argv[5].split(",")) if len(sys.argv) == 6 else (454200, 4699200, 14400, 18600)
 PIXEL_M = 15
 CONTOUR_M, BOLD_CONTOUR_M, SHORTEST_CONTOUR_M = 40, 200, 250
@@ -48,7 +49,7 @@ def reference(code):
     return made
 
 
-GRID = reference(32643)
+GRID = reference(AREA["epsg"])
 TO_GRID = osr.CoordinateTransformation(reference(4326), GRID)
 FRAME = ogr.CreateGeometryFromWkt(
     f"POLYGON(({WEST} {SOUTH},{WEST + WIDTH} {SOUTH},{WEST + WIDTH} {SOUTH + HEIGHT},"
@@ -207,21 +208,18 @@ def write_relief(terrain, path):
     gdal.GetDriverByName("JPEG").CreateCopy(str(path), picture, options=["QUALITY=82"])
 
 
-def area_of(project):
+def inside_of_frame():
     """West, south and side of the forecast inside of the frame."""
-    text = Path(project).read_text()
-    west, north, cells, pixel = (
-        int(re.search(rf"^  {key}: (\d+)$", text, re.M)[1]) for key in ("west", "north", "cols", "pixel_m"))
-    side = cells * pixel
-    area = [west - WEST, north - side - SOUTH, side]
+    side = AREA["cols"] * AREA["pixel_m"]
+    area = [AREA["west"] - WEST, AREA["north"] - side - SOUTH, side]
     if min(area) < 0 or area[0] + side > WIDTH or area[1] + side > HEIGHT:
         sys.exit("the area of the forecast is not inside of the frame")
     return area
 
 
-def main(answer, dem, out, project=PROJECT, _frame=None):
-    area = area_of(project)
-    terrain = gdal.Warp("", dem, format="MEM", dstSRS="EPSG:32643", xRes=PIXEL_M, yRes=PIXEL_M,
+def main(answer, dem, out):
+    area = inside_of_frame()
+    terrain = gdal.Warp("", dem, format="MEM", dstSRS=f"EPSG:{AREA['epsg']}", xRes=PIXEL_M, yRes=PIXEL_M,
                         outputBounds=(WEST, SOUTH, WEST + WIDTH, SOUTH + HEIGHT), resampleAlg="cubicspline")
     base = Base()
     add_contours(base, terrain)
@@ -233,6 +231,9 @@ def main(answer, dem, out, project=PROJECT, _frame=None):
         "layers": base.layers,
         "points": base.points,
     }
+    # Without it the node takes the background for one in the first zone.
+    if AREA["epsg"] != FIRST_EPSG:
+        made["epsg"] = AREA["epsg"]
     write_relief(terrain, Path(out, "relief.jpg"))
     Path(out, "base.json").write_text(json.dumps(made, ensure_ascii=False, separators=(",", ":")) + "\n")
     print({kind: len(found) for kind, found in base.layers.items()}, len(base.points), "names")
@@ -241,4 +242,4 @@ def main(answer, dem, out, project=PROJECT, _frame=None):
 if __name__ == "__main__":
     if len(sys.argv) not in (4, 6):
         sys.exit(__doc__)
-    main(*sys.argv[1:])
+    main(*sys.argv[1:4])

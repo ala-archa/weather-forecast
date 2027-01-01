@@ -14,7 +14,7 @@ use serde::Deserialize;
 use url::Url;
 
 use ala::domain::{Origin, UtcInstant, UtcSecond};
-use ala::geo::{Grid, LonLat, PIXEL_M, SIDE, Utm43};
+use ala::geo::{Grid, LonLat};
 use ala::ingest::{Area, GranuleName, Product, Satellite, Sight, Window};
 use ala::store::{Admission, Channel, Granule, Purpose, Scenes, SnapshotStore};
 
@@ -337,14 +337,8 @@ impl Loader {
 
 /// Around the whole grid, in degrees.
 fn area(grid: Grid) -> Result<Area, LoadError> {
-    let side = f64::from(SIDE * PIXEL_M);
-    let (west, north) = (f64::from(grid.west()), f64::from(grid.north()));
     let mut found: Option<Area> = None;
-    for (x, y) in [(0.0, 0.0), (side, 0.0), (0.0, side), (side, side)] {
-        let corner = Utm43 {
-            east: west + x,
-            north: north - y,
-        };
+    for corner in grid.corners() {
         let LonLat { lon, lat } = corner.try_into().map_err(|_| LoadError::Place)?;
         let one = found.unwrap_or(Area {
             west: lon,

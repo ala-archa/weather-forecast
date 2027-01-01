@@ -2,7 +2,7 @@
 //! follows tools/flow/LIBRARY.md and LIBRARY-2.md and not the code that reads them.
 
 use ala::domain::Sha256Digest;
-use ala::geo::{CELLS, Grid, SIDE};
+use ala::geo::{CELLS, Grid, SIDE, Zone};
 
 /// Over the plain of the calculation, in metres above sea level.
 const PLAIN_M: f64 = 3372.0;
@@ -67,7 +67,16 @@ impl Library {
         for number in [PLAIN_M, ROUGHNESS_M, 0.0159, 30.0] {
             file.extend(number.to_le_bytes());
         }
-        file.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        // Of the ground and of the zone, the first one is not named.
+        let zone = self.grid.zone();
+        let zone = if zone == Zone::DEFAULT {
+            0
+        } else {
+            zone.epsg()
+        };
+        for number in [1, zone] {
+            file.extend(number.to_le_bytes());
+        }
         file.extend([7; 32]);
         let digest = Sha256Digest::of(&body).to_string();
         let digits = digest.as_bytes().as_chunks::<2>().0.iter();
