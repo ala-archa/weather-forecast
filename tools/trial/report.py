@@ -352,6 +352,8 @@ class Report:
             self.add("Журнала хижины нет.", "")
         else:
             down, off, last, boots = {}, {}, {}, self.all.boot_ends()
+            packages = [(moment(one["utc"]).timestamp(), one["version"])
+                        for one in self.all.json(self.all.last, "hut/packages.json") or []]
             for one in self.journal:
                 unit, text = one["unit"], one["text"]
                 if unit not in (*SERVICES, "weather-forecast-clock.service"):
@@ -365,12 +367,16 @@ class Report:
                     off.setdefault(unit, ended)
                 last[unit] = one
                 if one["is_own"]:
-                    version = re.search(r"/versions/([^/]+)/", one["exe"])
+                    told = re.search(r"/versions/([^/]+)/", one["exe"])
+                    version = told[1] if told else None
+                    if one["exe"].startswith("/usr/bin/"):
+                        # Both are told by the clock of the machine, right or wrong.
+                        version = next((name for at, name in reversed(packages) if at <= one["shown"]), None)
                     if unit == SERVICES[0] and version:
                         # The term may begin while a build has been running for long.
-                        is_new = self.versions and self.versions[-1][1] != version[1]
+                        is_new = self.versions and self.versions[-1][1] != version
                         if not self.versions or is_new and text == "ready":
-                            self.versions.append((one["time"], version[1]))
+                            self.versions.append((one["time"], version))
                     continue
                 if "code=" in text and "exited" in text:
                     rows.append((short(one["time"]), one["boot"], unit, text.split(": ", 1)[-1]))

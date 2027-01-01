@@ -94,6 +94,7 @@ class Trial:
         self.kernel = ""
         # Number of the last release of the later stream of a node, when it has one.
         self.later = {}
+        self.packages = []
         self.boots = f"  0 {BOOT} Sat 2027-01-09 06:00:00 +06—Sun 2027-01-17 06:30:00 +06\n"
         self.integrity = "ok"
 
@@ -164,6 +165,7 @@ class Trial:
         journal = sorted((one for one in self.journal if one[0] <= end), key=lambda one: one[0])
         (place / "hut/journal.jsonl").write_text("".join(json.dumps(one) + "\n" for _, one in journal))
         (place / "hut/kernel.jsonl").write_text(self.kernel)
+        (place / "hut/packages.json").write_text(json.dumps(self.packages))
         (place / "hut/boots.txt").write_text(self.boots)
         (place / "hut/services.txt").write_text("\n\n".join(
             f"NRestarts={count}\nId={name}\nActiveState={state}\nUnitFileState=enabled"
@@ -349,6 +351,28 @@ class Reports(unittest.TestCase):
         self.trial.start(START + timedelta(days=5.5), "weather-forecast-edge-1.2.0-aarch64", stopped=True)
         self.check(self.report(), WEEK="нет")
         self.assertIn("с 15.01 12:00", self.text)
+
+    def packaged(self, *setups):
+        """The node comes from the package: its path is always the same. Set up so many days later."""
+        for _, entry in self.trial.journal:
+            if "/versions/" in entry["_EXE"]:
+                entry["_EXE"] = "/usr/bin/weather-forecast-edge"
+        self.trial.packages = [
+            {"utc": (START + timedelta(days=day, minutes=20, seconds=-2)).strftime("%Y-%m-%dT%H:%M:%SZ"), "version": one}
+            for day, one in setups]
+
+    def test_versions_of_the_package_are_known_by_the_time(self):
+        self.packaged((-1, "1.1.0"), (5, "1.0.0"), (5.1, "1.1.0"))
+        self.check(self.report())
+        self.assertIn("1.1.0 (10.01 00:00) → 1.0.0 (15.01 00:20) → 1.1.0 (15.01 02:44)", self.text)
+
+    def test_newer_package_begins_the_week_again(self):
+        self.packaged((-1, "1.1.0"), (5, "1.2.0"))
+        self.check(self.report(), WEEK="нет", ROLLBACK="нет")
+
+    def test_package_without_a_record_has_no_version(self):
+        self.packaged()
+        self.check(self.report(), ROLLBACK="данных нет")
 
     def test_rollback_that_was_left_begins_the_week_again(self):
         back = START + timedelta(days=5.05)

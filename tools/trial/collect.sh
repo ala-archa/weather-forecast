@@ -17,7 +17,7 @@ mkdir -- "$dir"
 # Runs on a node with Python 3.9 and an SQLite that may not know the schemas: a copy goes page
 # by page. It is made in memory, the disk of the node stays as it is.
 cat > "$dir/gather.py" <<'PY'
-import json, os, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time
+import gzip, json, os, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -102,6 +102,20 @@ def journal(name, keep, *options):
         notes["problems"].append(f"{name}: journalctl ended with {reader.returncode}")
 
 
+def packages():
+    """When the versions of the package were set up, by the clock of the machine: the services
+    start anew right after that. The journal itself does not name the version."""
+    found = []
+    for path in Path("/var/log").glob("dpkg.log*"):
+        with (gzip.open if path.suffix == ".gz" else open)(path, "rt", errors="replace") as file:
+            for line in file:
+                told = re.match(r"(\S+ \S+) configure weather-forecast-edge:\S+ (\S+) ", line)
+                if told:
+                    at = datetime.strptime(told[1], "%Y-%m-%d %H:%M:%S").astimezone(timezone.utc)
+                    found.append({"utc": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "version": told[2]})
+    return sorted(found, key=lambda one: one["utc"])
+
+
 def bytes_of(top):
     total = 0
     for place, _, names in os.walk(top):
@@ -121,7 +135,7 @@ try:
             save("watch.csv", watch.read_bytes())
         else:
             notes["problems"].append("watch.csv: absent")
-        journal("journal.jsonl", lambda _: True, "-u", "ala-*")
+        journal("journal.jsonl", lambda _: True, "-u", "weather-forecast-*")
         trouble = re.compile(rb"out of memory|oom-kill|under-?voltage|i/o error|ext4-fs|mmc\d.*error", re.I)
         journal("kernel.jsonl", trouble.search, "-k")
         save("boots.txt", run("journalctl", "--list-boots", "--no-pager").stdout)
@@ -129,7 +143,9 @@ try:
                                  "-p", "SubState", "-p", "NRestarts", "-p", "UnitFileState").stdout)
         states(state)
         database(state / "journal/journal.db", "journal.db")
-        notes["version"] = os.readlink("/opt/weather-forecast/current")
+        # One or the other, see deploy/README.md.
+        archive = Path("/opt/weather-forecast/current")
+        save("packages.json", json.dumps([] if archive.is_symlink() else packages()).encode())
     else:
         state = Path.home() / "ala-trial/state"
         names = run("docker", "ps", "-a", "--filter", "name=weather-forecast-valley", "--format", "{{.Names}}")
