@@ -19,7 +19,8 @@ use ala::domain::{
 };
 use ala::geo::{Cell, LonLat};
 use ala::ingest::{
-    Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, MODELS, Quantity, Wanted, read_models,
+    Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, IFS_ENSEMBLE, IFS_GRID, MODELS, Quantity, Wanted,
+    read_models,
 };
 use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore};
 use ala::wire::{Expected, Hour, HourField, Object, ObjectId, StaticField};
@@ -107,8 +108,14 @@ impl Stand {
                     }
                     _ if !GUSTS.contains(&field.variable) => Timing::Instant(time(lead)),
                     (_, None) => continue,
-                    (_, Some(_)) => {
-                        let last = Interval::new(time(lead - 1), time(lead)).unwrap();
+                    (_, Some(before)) => {
+                        // The outings know the gusts of the members only by the whole step.
+                        let start = if one.source == IFS_ENSEMBLE {
+                            before
+                        } else {
+                            lead - 1
+                        };
+                        let last = Interval::new(time(start), time(lead)).unwrap();
                         Timing::Over(last, Statistic::Max)
                     }
                 };
@@ -118,7 +125,7 @@ impl Stand {
                     key: FieldKey {
                         source: one.source.parse().unwrap(),
                         access: Access::NativeGrib,
-                        grid: "test".to_owned(),
+                        grid: IFS_GRID.to_owned(),
                         place: geometry.place(),
                         run: time(0),
                         member: one.member,
@@ -274,10 +281,17 @@ fn values(
         Quantity::Speed => SourceUnit::MetrePerSecond,
         Quantity::Direction => SourceUnit::Degree,
         Quantity::Percent => SourceUnit::Percent,
+        Quantity::Water if run.source == IFS_ENSEMBLE => SourceUnit::MetreOfWater,
         Quantity::Water => SourceUnit::KilogramPerSquareMetre,
     };
+    let scale = if unit == SourceUnit::MetreOfWater {
+        0.001
+    } else {
+        1.0
+    };
     let nodes = geometry.nodes().iter();
-    let values = nodes.map(|one| Some(value(one.lat, one.lon, one.surface_m.unwrap()) as f32));
+    let values =
+        nodes.map(|one| Some((value(one.lat, one.lon, one.surface_m.unwrap()) * scale) as f32));
     (unit, values.collect())
 }
 

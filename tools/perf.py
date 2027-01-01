@@ -429,12 +429,15 @@ def one_hour(stand, seq, has_shadow):
     stand.wait("valley", f"release {seq} is delivered", 600)
     delivered_s = time.time() - ready
     cutoff = re.search(r"from (\S+):", line)[1]
-    has_outings = has_shadow and "T12:" in cutoff
+    has_outings, outings_s = has_shadow and "T12:" in cutoff, None
     if has_shadow:
         stand.wait("valley", f"candidates of the temperature for {cutoff}", 120)
     if has_outings:
         told = stand.wait("valley", f"outings after {cutoff}", 120)
-        if "left out" in told:
+        outings_s = time.time() - begin
+        found = re.search(r": (\d+) forecasts, (\d+) without a share", told)
+        # Without the ensemble there is nothing to measure.
+        if not found or int(found[2]) > int(found[1]) // 2:
             raise SystemExit(told)
     answers, _ = client.communicate(timeout=700)
     if client.returncode:
@@ -449,7 +452,7 @@ def one_hour(stand, seq, has_shadow):
                 bytes=int(re.search(r"(\d+) bytes", line)[1]),
                 sources=int(re.search(r"(\d+) sources", line)[1]),
                 shown_s=answers.pop("seen") - begin, used=used, delivered_s=delivered_s,
-                outings=has_outings, kept_bytes=size(stand.state / "valley") - kept,
+                outings=has_outings, outings_s=outings_s, kept_bytes=size(stand.state / "valley") - kept,
                 peak_mib={name: status_kib(pid, "VmHWM") / 1024 for name, pid in pids.items()},
                 **answers)
 
@@ -812,6 +815,8 @@ def report(paths):
             evenings = [one["used"]["valley"]["cpu_s"] for one in found if one["outings"]]
             if evenings:
                 row(f"{title}: valley, processor in the hour of the outings, s", evenings, 2)
+                row(f"{title}: from the hour to the outings, not more than, s",
+                    [one["outings_s"] for one in found if one["outings"]])
             row(f"{title}: release, MB", [one["bytes"] / 1e6 for one in found], 2)
             for name in ("valley", "edge", "map"):
                 used = [one["used"][name] for one in found]
