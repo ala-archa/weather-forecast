@@ -51,7 +51,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 rb sh tools/check-all.sh  # всё перечисленное ниже до plan-status, параллельно
 make check          # fmt, clippy, тесты
 make check-offline  # то же без доступа к сети
-make check-page CHROME=chromium  # страница карты в настоящем Chrome, без вкладки выходов и с ней, и на стенде с обрывом связи, нужен Node
+make check-page CHROME=chromium  # страница карты в настоящем Chrome, с вкладкой выходов и без неё, и на стенде с обрывом связи, нужен Node
 make page-stand CHROME=chromium  # только сценарий на стенде
 make spec-check     # целостность ТЗ и дополнений, эталонные расчёты, нужен Node
 make basemap OSM=<ответ Overpass>  # заново подготовить подложку карты, нужен Python с GDAL и numpy, см. crates/edge/web/terrain/README.md
@@ -107,7 +107,7 @@ sh tools/turn.sh shared rb sh tools/rollback-check.sh
 cargo run --release -p valley -- model config/weather-forecast-project.yaml config/weather-forecast-valley.yaml show|back|choose <sha256>|judge <sha256> <until>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
 cargo run -p edge -- map --lab config/weather-forecast-lab.yaml config/weather-forecast-project.yaml config/weather-forecast-edge.yaml
-# С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
+# Вкладка «На время выхода» включается ключом map.departures в weather-forecast-edge.yaml
 # Сервер долины без стенда. Нужны файлы terrain.geodata_dir, сертификаты и mode: shadow. Источники включаются в разделе sources, по умолчанию выключены все
 cargo run --release -p valley -- run config/weather-forecast-project.yaml config/weather-forecast-valley.yaml
 # Снова обращаться к хосту после 401/403, сервер остановлен
@@ -171,7 +171,7 @@ sh lab/make-test-pki.sh <NEW_DIR>
 | Вопрос | Документ в `$WINDOWS` |
 |---|---|
 | Ключи, снимок на 12:00 UTC, события и время фиксации, хранение | `DATA.md` |
-| Вкладка «По времени выхода» | `CLIENT.md`, пример в `client/` |
+| Вкладка «На время выхода», в ТЗ «По времени выхода» | `CLIENT.md`, пример в `client/` |
 | События ветра, холода и осадков, поправка T21, выбор даты | `ALGORITHM.md`, эталон в `kernel/` |
 | IFS ENS, Адыгене, станция 38486, проверка профилей, снег | `SOURCES.md` |
 | Отчёт и решение | `EVALUATION.md` |
@@ -209,11 +209,13 @@ Prometheus, камера → edge (RPi 4: журнал наблюдений, п�
 - **Сетка.** Строки с севера на юг, столбцы с запада на восток, индексы с нуля. Станция — `[row 51, col 59]`. Другая сетка — другой `stream`, прежний называет `state_stream`, см. `config/README.md`. Восточная и южная границы исключены.
 - **Режимы** `synthetic`, `shadow`, `operational` не смешиваются. Бит 64 (synthetic) обязателен в синтетике и запрещён в остальных.
 - **`seq` и `high_water` никогда не уменьшаются.** Откат данных — новый выпуск с большим `seq`.
+- **Район** описан в настройках: `area.name`, `station.name`, `timezone`, `map.basemap_dir`, порядок в `config/README.md`. В коде страницы названия, ячейку станции и размер сетки не писать, брать из `PLACE` в `data.js`. Новый ключ настроек делать необязательным.
 - **Ветер по рельефу** включается разделом `terrain.wind` в `weather-forecast-valley.yaml`, порядок в `config/README.md`. T1, W1 и журнал хижины берут прежний ветер.
 - **Кандидаты температуры** считаются только в журнал `valley`. Они не меняют карту, `seq`, пакет и ответы API, даже при успешном отчёте.
 - **Три разных режима.** `mode` поставки, `mode` в `weather-forecast-temp-eval.yaml` и `availability_mode` отчёта не связаны.
 - **Расчёт W1 из `$WINDOWS`** остаётся в долине, выключен или в тени. Он не меняет карту, `seq`, пакет и ответы API, его режим не зависит от режима T1. Публичны только сводки уже выданных часов в отдельной вкладке, без общего балла, вероятности за выход и совета, когда идти.
 - **Репозиторий открытый** (`origin` — `ala-archa/weather-forecast`), из него собирает Guix. Измерения из `reference/` и `evidence/` публиковать можно, но в приложение и образ их не включать: они нужны только тестам. Секреты, рабочие ключи и сборы испытаний в git не класть, перед отправкой проверять `ripsecrets`.
 - **По умолчанию выключены** ледниковая поправка, поправка по местному датчику, RH, свет, признаки камеры и обученные модели. Включать только по критериям `docs/04-test-release.md`; отрицательный результат эксперимента тоже завершает шаг.
+- **Способ загрузки — не источник.** GFS из NOMADS и из S3 — один `gfs025`, различаются только `parser` и адрес. Строки GRIB с юга на север переворачивает только `grib.rs`. `ensemble_wind`, `gfs_window` и `mirrors` описаны в `config/README.md`. Запуск ансамбля без ветра целый, вместо него не брать старый с ветром.
 - **Загрузка моделей.** На Range-запрос принимать только 206, при 200 сразу прерывать чтение. Все источники делят один суточный бюджет трафика.
 - Время внутри — UTC через внедряемый `Clock`, в интерфейсе Asia/Bishkek. Неизвестный или повторный ключ YAML — ошибка старта.
