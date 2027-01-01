@@ -493,6 +493,145 @@ fn places_where_the_air_goes_back_are_marked() {
     );
 }
 
+/// Directions of the second version.
+const ELEVEN: [f32; 11] = [
+    0.0, 45.0, 90.0, 135.0, 180.0, 202.5, 225.0, 247.5, 270.0, 292.5, 315.0,
+];
+
+/// The same parts everywhere in every of these directions.
+fn of_degrees(degrees: &[f32], parts: impl Fn(usize) -> Parts) -> Library {
+    let parts: Vec<_> = (0..degrees.len()).map(parts).collect();
+    Library {
+        uneven: Some(degrees.to_vec()),
+        ..Library::even(grid(), &parts)
+    }
+}
+
+#[test]
+fn directions_with_different_steps_are_joined_by_their_own_gaps() {
+    let relief = read(&of_degrees(&ELEVEN, |number| (number as f32, 0.0, 0.0, 0)));
+    let share = 44.0 / 45.0;
+    for (degrees, expected) in [
+        (213.75, 4.5 + 1.0),
+        (337.5, 5.0),
+        (359.0, 10.0 * (1.0 - share)),
+        (22.5, 0.5),
+        (247.5, 7.0),
+        (185.625, 4.25),
+        (315.0, 10.0),
+    ] {
+        // Many times the usual wind, a part of it stays within the limits of the numbers.
+        let hour = over(&relief, &same(from(degrees, 10.0 * growth(1000.0))));
+        blows(&hour, from(degrees, 10.0 * expected));
+    }
+
+    // Everywhere the same is the same as with an even step.
+    let parts = (0.6, 0.3, 0.1, 0);
+    let (one, other) = (even(parts), read(&of_degrees(&ELEVEN, |_| parts)));
+    for degrees in (0..720).map(|half| f64::from(half) / 2.0) {
+        let winds = same(from(degrees, 15.0));
+        let [one, other] = [&one, &other].map(|relief| over(relief, &winds));
+        let [u, v] = one.wind.values.unwrap();
+        blows(&other, [u, v]);
+        assert!((gust(&one) - gust(&other)).abs() < 1e-9, "{degrees}");
+        assert_eq!(one.wind.flags, other.wind.flags);
+    }
+}
+
+#[test]
+fn rules_of_the_cells_hold_with_different_steps_too() {
+    let marked = |library: &Library, degrees: f64| {
+        let hour = over(&read(library), &same(from(degrees, 20.0)));
+        hour.wind.flags.contains(Flags::WITHOUT_RELIEF)
+    };
+    // A direction without an answer takes both gaps next to it and no others.
+    let mut absent = of_degrees(&ELEVEN, |_| PLAIN);
+    absent.directions[1] = (0, vec![UNKNOWN; CELLS]);
+    let back = of_degrees(&ELEVEN, |number| match number {
+        1 => (-0.5, 0.25, 0.0, 2),
+        _ => PLAIN,
+    });
+    for library in [&absent, &back] {
+        for (degrees, expected) in [
+            (0.0, false),
+            (1.0, true),
+            (45.0, true),
+            (89.0, true),
+            (90.0, false),
+            (91.0, false),
+            (350.0, false),
+        ] {
+            assert_eq!(marked(library, degrees), expected, "{degrees}");
+        }
+    }
+    let [usual, hour] = both(&read(&back), &same(from(45.0, 20.0)), (cell(), HEIGHT));
+    assert!(gust(&hour) >= gust(&usual));
+    assert!(hour.chilling >= usual.chilling);
+}
+
+#[test]
+fn only_a_full_circle_of_different_steps_is_read() {
+    let found = |degrees: &[f32]| {
+        let library = of_degrees(degrees, |_| PLAIN);
+        Relief::read(&library.bytes(), grid(), ANCHOR).map(|_| ())
+    };
+    let changed = |number: usize, degrees: f32| {
+        let mut all = ELEVEN;
+        all[number] = degrees;
+        found(&all)
+    };
+    let order = |number| Err(ReliefError::Order(number));
+    let gap = |from, to| Err(ReliefError::Gap { from, to });
+    assert_eq!(found(&ELEVEN), Ok(()));
+    let eighths: [f32; 8] = std::array::from_fn(|number| number as f32 * 45.0);
+    assert_eq!(found(&eighths), Ok(()));
+    assert_eq!(found(&eighths.map(|one| one + 10.0)), Ok(()));
+    let many =
+        |count: usize| -> Vec<f32> { (0..count).map(|number| (number * 15) as f32).collect() };
+    assert_eq!(found(&many(24)), Ok(()));
+
+    // A wrong order, a repeat and what is not a direction.
+    assert_eq!(changed(5, 226.0), order(6));
+    assert_eq!(changed(5, 180.0), order(5));
+    assert_eq!(changed(0, -1.0), order(0));
+    assert_eq!(changed(10, 360.0), order(10));
+    for (number, degrees) in [(0, f32::NAN), (4, f32::NAN), (10, f32::INFINITY)] {
+        assert_eq!(changed(number, degrees), order(number));
+    }
+    assert_eq!(changed(1, 46.0), gap(0.0, 46.0));
+    assert_eq!(changed(9, 269.0), order(9));
+    // Over the north.
+    assert_eq!(changed(10, 314.0), gap(314.0, 0.0));
+    assert_eq!(changed(0, 1.0), gap(315.0, 1.0));
+
+    let counted = |count| Err(ReliefError::Count { version: 2, count });
+    assert_eq!(found(&eighths[..7]), counted(7));
+    let closer: Vec<_> = (0..25).map(|number| number as f32 * 14.0).collect();
+    assert_eq!(found(&closer), counted(25));
+
+    let good = of_degrees(&ELEVEN, |_| PLAIN).bytes();
+    let error = |bytes: &[u8]| Relief::read(bytes, grid(), ANCHOR).unwrap_err();
+    for wrong in [&good[..good.len() - 1], &[&good[..], &[0]].concat()] {
+        assert!(matches!(error(wrong), ReliefError::Size { .. }));
+    }
+    // One direction more or less than there are bytes for.
+    for count in [10, 12] {
+        let mut bytes = good.clone();
+        bytes[48] = count;
+        assert!(matches!(error(&bytes), ReliefError::Size { .. }), "{count}");
+    }
+    // The directions of one version are not those of the other one.
+    let mut bytes = good.clone();
+    bytes[8] = 1;
+    assert_eq!(error(&bytes), ReliefError::Uneven);
+    bytes[8] = 3;
+    assert_eq!(error(&bytes), ReliefError::Version(3));
+    assert_eq!(
+        ReliefError::Version(3).to_string(),
+        "it is a library of version 3, only 1 and 2 can be read"
+    );
+}
+
 #[test]
 fn only_a_whole_library_of_this_area_is_read() {
     let library = Library::even(grid(), &[PLAIN; 8]);
@@ -513,13 +652,21 @@ fn only_a_whole_library_of_this_area_is_read() {
         bytes[at] ^= byte;
         error(&bytes)
     };
-    for at in [0, 7, 8, 12] {
+    assert_eq!(changed(8, 1), ReliefError::Version(0));
+    assert_eq!(changed(8, 1 ^ 3), ReliefError::Version(3));
+    for at in [0, 7, 12] {
         assert_eq!(changed(at, 1), ReliefError::Format, "{at}");
     }
     for at in [16, 20, 30, 38, 46] {
         assert_eq!(changed(at, 1), ReliefError::Grid, "{at}");
     }
-    assert_eq!(changed(48, 8 ^ 3), ReliefError::Directions);
+    let count = |count| ReliefError::Count { version: 1, count };
+    assert_eq!(changed(48, 8 ^ 3), count(3));
+    assert_eq!(changed(48, 8 ^ 73), count(73));
+    // No memory is taken for a count that cannot be.
+    let mut bytes = good.clone();
+    bytes[48..52].fill(255);
+    assert_eq!(error(&bytes), count(u32::MAX as usize));
     assert!(matches!(changed(48, 8 ^ 9), ReliefError::Size { .. }));
     for at in [128, 159, 256, 300, good.len() - 1] {
         assert_eq!(changed(at, 1), ReliefError::Digest, "{at}");
@@ -565,6 +712,6 @@ fn impossible_numbers_are_refused_even_with_a_right_digest() {
     ));
     for first in [-1.0, 45.0] {
         let found = error(&|library| library.first_deg = first);
-        assert_eq!(found, ReliefError::Directions);
+        assert_eq!(found, ReliefError::Uneven);
     }
 }

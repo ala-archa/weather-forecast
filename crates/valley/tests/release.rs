@@ -708,6 +708,19 @@ fn library_that_is_not_the_named_one_stops_the_forecast() {
         ..Library::even(grid, &plain)
     });
     refused("trial");
+    let degrees: Vec<_> = (0..8).map(|number| number as f32 * 45.0).collect();
+    put(&Library {
+        is_trial: true,
+        uneven: Some(degrees.clone()),
+        ..Library::even(grid, &[plain[0]; 8])
+    });
+    refused("trial");
+    let gap = degrees.iter().map(|one| one * 0.9).collect();
+    put(&Library {
+        uneven: Some(gap),
+        ..Library::even(grid, &[plain[0]; 8])
+    });
+    refused("nothing between 283.5 and 0 degrees");
     // Another good library is not the one that was named.
     stand.put_relief(&Library::even(grid, &plain));
     refused("SHA-256");

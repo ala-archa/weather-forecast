@@ -1,5 +1,5 @@
 //! Writer of small libraries of the wind over the relief, with known numbers in them. It
-//! follows tools/flow/LIBRARY.md and not the code that reads them.
+//! follows tools/flow/LIBRARY.md and LIBRARY-2.md and not the code that reads them.
 
 use ala::domain::Sha256Digest;
 use ala::geo::{CELLS, Grid, SIDE};
@@ -17,6 +17,8 @@ pub const UNKNOWN: Parts = (f32::NAN, f32::NAN, f32::NAN, 1);
 pub struct Library {
     pub grid: Grid,
     pub first_deg: f32,
+    /// Degrees of a file of version 2, otherwise it is version 1 with an even step.
+    pub uneven: Option<Vec<f32>>,
     /// A state and the parts for every direction.
     pub directions: Vec<(u32, Vec<Parts>)>,
     pub is_trial: bool,
@@ -29,6 +31,7 @@ impl Library {
         Self {
             grid,
             first_deg: 0.0,
+            uneven: None,
             directions: directions.iter().map(all).collect(),
             is_trial: false,
         }
@@ -37,10 +40,10 @@ impl Library {
     pub fn bytes(&self) -> Vec<u8> {
         let count = self.directions.len();
         let mut body = Vec::new();
-        for number in 0..count {
-            let degrees = self.first_deg + number as f32 * 360.0 / count as f32;
-            body.extend(degrees.to_le_bytes());
-        }
+        let even = (0..count).map(|number| self.first_deg + number as f32 * 360.0 / count as f32);
+        let degrees = self.uneven.clone().unwrap_or_else(|| even.collect());
+        assert_eq!(degrees.len(), count);
+        body.extend(degrees.iter().flat_map(|one| one.to_le_bytes()));
         for (state, _) in &self.directions {
             body.extend(state.to_le_bytes());
         }
@@ -51,7 +54,8 @@ impl Library {
         body.extend(cells().map(|one| one.3));
 
         let mut file = b"ALAFLOW1".to_vec();
-        for number in [1, 256, SIDE, SIDE] {
+        let version = if self.uneven.is_some() { 2 } else { 1 };
+        for number in [version, 256, SIDE, SIDE] {
             file.extend(number.to_le_bytes());
         }
         for number in [self.grid.west(), self.grid.north(), 30] {

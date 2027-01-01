@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { CHARTS, rangeOf, runsOf } from '../plots.js';
 import {
-  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, bannerOf, cautionOf, cellColor, cellValue, colorOf, credits, decode, describe, emptyText,
+  CELLS, HATCH, LAYERS, MISSING, SIDE, TRUST_MS, agoText, arrowDegrees, bannerOf, cautionOf, cellColor, cellValue, colorOf, credits, decode, describe, emptyText,
   flagNames, frameOf, glance, hourLabel, isDay, lastingTexts, local, moveOffset, passingNames, rgb, shortText, sourcesText, trust, valueAt,
   waterText, windText,
 } from '../data.js';
@@ -25,6 +25,18 @@ test('planes are little-endian and row by row', () => {
 test('an empty layer tells why', () => {
   assert.match(emptyText(layer('freezing')), /мороз на всех высотах/);
   assert.match(emptyText(layer('p_gust')), /не рассчитан/);
+});
+
+test('arrows of wind and gusts point to where the wind goes', () => {
+  // From the west, from the south, from the north-east, a calm and two gaps.
+  const planes = {
+    gust: Array(6).fill(100), u10: [100, 0, -100, 2, MISSING, 100], v10: [0, 100, -100, 2, 100, MISSING],
+  };
+  for (const id of ['wind', 'gust']) {
+    assert.deepEqual([0, 1, 2, 3, 4, 5].map((cell) => arrowDegrees(layer(id), planes, cell)), [90, 0, -135, null, null, null]);
+  }
+  assert.equal(cellValue(layer('gust'), planes, 4), 10);
+  assert.equal(arrowDegrees(layer('p_gust'), planes, 0), null);
 });
 
 test('a gap is never shown as a number', () => {

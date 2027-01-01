@@ -460,7 +460,13 @@ function pinOf(cell) {
 function paint(layer, planes) {
   const empty = map.draw(layer, planes);
   drawLegend(layer);
-  for (const button of el('main-layers').children) button.setAttribute('aria-pressed', button.dataset.layer === layer.id);
+  const row = el('main-layers');
+  for (const button of row.children) {
+    const chosen = button.dataset.layer === layer.id;
+    button.setAttribute('aria-pressed', chosen);
+    // On a phone the row is moved by a finger, and its end fades out.
+    if (chosen) row.scrollLeft = Math.min(button.offsetLeft - row.offsetLeft, Math.max(row.scrollLeft, button.offsetLeft - row.offsetLeft + button.offsetWidth + 24 - row.clientWidth));
+  }
   const inList = !MAIN.includes(layer.id);
   el('layer').value = inList ? layer.id : '';
   el('layer').classList.toggle('on', inList);

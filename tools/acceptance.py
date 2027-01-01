@@ -375,6 +375,8 @@ SCENARIOS = {
 }
 PASSED, FAILED, SKIPPED, ABSENT = "passed", "failed", "not run", "no such test"
 RESULTS = {"ok": PASSED, "FAILED": FAILED, "ignored": SKIPPED}
+# Programs are named after the forecast and their crate.
+PROGRAMS = "weather_forecast_"
 RUNNING = re.compile(r"^ +Running (?:unittests )?(\S+) \((\S+)/deps/(\S+)-[0-9a-f]+\)")
 TEST = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)")
 
@@ -387,7 +389,7 @@ def read(log, found, places):
         if running := RUNNING.match(line):
             target, place, binary = running.groups()
             places.append(Path(place))
-            crate = binary if target.startswith("src/") else crate
+            crate = binary.removeprefix(PROGRAMS) if target.startswith("src/") else crate
         elif test := TEST.match(line):
             found.setdefault((crate, target, test[1]), []).append(RESULTS[test[2]])
 

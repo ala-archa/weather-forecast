@@ -4,19 +4,27 @@
 //! without layers of warmth and a wind that is strong enough, and it is for one wind over
 //! the whole area.
 
+use std::ops::RangeInclusive;
+
 use thiserror::Error;
 
 use crate::domain::Sha256Digest;
 use crate::geo::{CELLS, Cell, Grid, PIXEL_M, SIDE};
 
 const MAGIC: &[u8] = b"ALAFLOW1";
-const VERSION: u32 = 1;
+/// The directions have one step all around the circle.
+const EVEN: u32 = 1;
+/// The steps differ, there are more directions where the flow changes faster.
+const UNEVEN: u32 = 2;
 const HEADER: usize = 256;
 /// Parts of the header that hold nothing yet.
 const SPARE: [(usize, usize); 2] = [(92, 96), (160, HEADER)];
 const TRIAL: u32 = 1;
-const MIN_DIRECTIONS: usize = 4;
-const MAX_DIRECTIONS: usize = 72;
+/// Numbers of directions, of both versions.
+const EVEN_COUNTS: RangeInclusive<usize> = 4..=72;
+const UNEVEN_COUNTS: RangeInclusive<usize> = 8..=24;
+/// Of two neighbours with different steps.
+const WIDEST_GAP_DEG: f64 = 45.0;
 /// States of a direction: without an answer, settled and swaying a little.
 const ABSENT: u32 = 0;
 const SWAYS: u32 = 2;
@@ -36,18 +44,28 @@ const ROUNDING_DEG: f64 = 0.01;
 /// Deviations that a gust is above the mean wind.
 const GUST_DEVIATIONS: f64 = 3.0;
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum ReliefError {
-    #[error("it is not a library of the wind of version {VERSION}")]
+    #[error("it is not a library of the wind")]
     Format,
+    #[error("it is a library of version {0}, only {EVEN} and {UNEVEN} can be read")]
+    Version(u32),
     #[error("its grid is not that of the project")]
     Grid,
     #[error("it has {actual} bytes instead of {expected}")]
     Size { expected: usize, actual: usize },
     #[error("its contents do not match their digest")]
     Digest,
+    #[error("version {version} cannot have {count} directions")]
+    Count { version: u32, count: usize },
     #[error("its directions do not go evenly around the circle")]
-    Directions,
+    Uneven,
+    #[error("direction {0} is not a number from 0 up to 360 above the one before it")]
+    Order(usize),
+    #[error(
+        "it has nothing between {from} and {to} degrees, at most {WIDEST_GAP_DEG} may be left out"
+    )]
+    Gap { from: f64, to: f64 },
     #[error("its {0} is not a possible value")]
     Value(&'static str),
 }
@@ -71,9 +89,8 @@ pub struct Relief {
     /// Speed at the anchor over the one at 10 m, both over the plain.
     growth: f64,
     is_trial: bool,
-    /// Where the first wind comes from, in degrees.
-    first_deg: f64,
-    step_deg: f64,
+    /// Where the winds come from, in degrees from 0 up to 360 and in their order.
+    degrees: Vec<f64>,
     /// Empty for a direction without an answer.
     directions: Vec<Vec<Option<Parts>>>,
 }
@@ -115,8 +132,16 @@ impl Relief {
     /// Reads the whole file and checks everything in it.
     pub fn read(bytes: &[u8], grid: Grid, anchor: Anchor) -> Result<Self, ReliefError> {
         let (header, body) = bytes.split_at_checked(HEADER).ok_or(ReliefError::Format)?;
-        let sizes = [whole(header, 8), whole(header, 12)];
-        if !header.starts_with(MAGIC) || sizes != [VERSION, HEADER as u32] {
+        if !header.starts_with(MAGIC) {
+            return Err(ReliefError::Format);
+        }
+        let version = whole(header, 8);
+        let counts = match version {
+            EVEN => EVEN_COUNTS,
+            UNEVEN => UNEVEN_COUNTS,
+            other => return Err(ReliefError::Version(other)),
+        };
+        if whole(header, 12) != HEADER as u32 {
             return Err(ReliefError::Format);
         }
         let place = [24, 32, 40].map(|at| double(header, at));
@@ -125,8 +150,8 @@ impl Relief {
             return Err(ReliefError::Grid);
         }
         let count = whole(header, 48) as usize;
-        if !(MIN_DIRECTIONS..=MAX_DIRECTIONS).contains(&count) {
-            return Err(ReliefError::Directions);
+        if !counts.contains(&count) {
+            return Err(ReliefError::Count { version, count });
         }
         let expected = HEADER + count * (DIRECTION_BYTES + CELL_BYTES * CELLS);
         if bytes.len() != expected {
@@ -152,7 +177,12 @@ impl Relief {
 
         let (degrees, rest) = body.split_at(4 * count);
         let (states, rest) = rest.split_at(4 * count);
-        let (first_deg, step_deg) = circle(degrees, count)?;
+        let degrees: Vec<_> = (0..count).map(|number| short(degrees, number)).collect();
+        let degrees = if version == EVEN {
+            even(&degrees)?
+        } else {
+            uneven(&degrees)?
+        };
         let (numbers, marks) = rest.split_at(3 * 4 * count * CELLS);
         let cells = |number: usize| {
             let state = whole(states, 4 * number);
@@ -176,8 +206,7 @@ impl Relief {
             plain_m,
             growth: profile(anchor.height_m) / profile(HEIGHT_M),
             is_trial: whole(header, 52) & TRIAL != 0,
-            first_deg,
-            step_deg,
+            degrees,
             directions,
         })
     }
@@ -207,17 +236,12 @@ impl Relief {
         let (towards, from_deg) = if speed > 0.0 {
             ([u / speed, v / speed], (-u).atan2(-v).to_degrees())
         } else {
-            ([0.0, 0.0], self.first_deg)
+            ([0.0, 0.0], self.degrees[0])
         };
-        let count = self.directions.len();
-        // Rounding may bring a tiny negative angle to the whole circle.
-        let place = (from_deg - self.first_deg).rem_euclid(360.0) / self.step_deg;
-        let (before, share) = (place as usize % count, place.fract());
-        let sides = [(before, 1.0 - share), ((before + 1) % count, share)];
         Flow {
             speed: speed / self.growth,
             towards,
-            sides,
+            sides: sides(&self.degrees, from_deg),
         }
     }
 
@@ -255,19 +279,64 @@ fn ensure(ok: bool, what: &'static str) -> Result<(), ReliefError> {
     ok.then_some(()).ok_or(ReliefError::Value(what))
 }
 
-/// The first direction and the step to the next one.
-fn circle(degrees: &[u8], count: usize) -> Result<(f64, f64), ReliefError> {
-    let first = f64::from(short(degrees, 0));
-    let step = 360.0 / count as f64;
-    let is_even = |number| {
-        let expected = first + number as f64 * step;
-        (f64::from(short(degrees, number)) - expected).abs() < ROUNDING_DEG
-    };
-    if (0.0..step).contains(&first) && (0..count).all(is_even) {
-        Ok((first, step))
+/// Directions of the first version without the rounding of the file.
+fn even(degrees: &[f32]) -> Result<Vec<f64>, ReliefError> {
+    let first = degrees.first().map_or(f64::NAN, |&one| one.into());
+    let step = 360.0 / degrees.len() as f64;
+    let exact: Vec<_> = (0..degrees.len())
+        .map(|number| first + number as f64 * step)
+        .collect();
+    let mut pairs = degrees.iter().zip(&exact);
+    let is_even = pairs.all(|(&one, exact)| (f64::from(one) - exact).abs() < ROUNDING_DEG);
+    if (0.0..step).contains(&first) && is_even {
+        Ok(exact)
     } else {
-        Err(ReliefError::Directions)
+        Err(ReliefError::Uneven)
     }
+}
+
+/// Directions of the second version. The circle is closed, so the gap after the last one
+/// counts too.
+fn uneven(degrees: &[f32]) -> Result<Vec<f64>, ReliefError> {
+    let degrees: Vec<f64> = degrees.iter().map(|&one| one.into()).collect();
+    let mut before = None;
+    for (number, &one) in degrees.iter().enumerate() {
+        // None of these holds for what is not a number.
+        if !(0.0..360.0).contains(&one) || before.is_some_and(|before| one <= before) {
+            return Err(ReliefError::Order(number));
+        }
+        before = Some(one);
+    }
+    let next = degrees.iter().cycle().skip(1);
+    for (&from, &to) in degrees.iter().zip(next) {
+        let whole_circle = if to <= from { 360.0 } else { 0.0 };
+        if to + whole_circle - from > WIDEST_GAP_DEG {
+            return Err(ReliefError::Gap { from, to });
+        }
+    }
+    Ok(degrees)
+}
+
+/// Both neighbours of a direction with their weights. One that is met exactly has all of it.
+fn sides(degrees: &[f64], from_deg: f64) -> [(usize, f64); 2] {
+    let from_deg = match from_deg.rem_euclid(360.0) {
+        // Rounding brings a tiny negative angle to the whole circle.
+        360.0.. => 0.0,
+        other => other,
+    };
+    let last = degrees.len() - 1;
+    let after = degrees.partition_point(|&one| one <= from_deg);
+    let (left, left_deg) = match after.checked_sub(1) {
+        Some(left) => (left, degrees[left]),
+        None => (last, degrees[last] - 360.0),
+    };
+    let (right, right_deg) = if after > last {
+        (0, degrees[0] + 360.0)
+    } else {
+        (after, degrees[after])
+    };
+    let share = (from_deg - left_deg) / (right_deg - left_deg);
+    [(left, 1.0 - share), (right, share)]
 }
 
 fn parts(marks: u8, [along, left, energy]: [f32; 3]) -> Result<Option<Parts>, ReliefError> {
@@ -303,4 +372,52 @@ fn double(bytes: &[u8], at: usize) -> f64 {
 /// One of the short numbers that go one after another.
 fn short(bytes: &[u8], number: usize) -> f32 {
     f32::from_le_bytes(part(bytes, 4 * number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ELEVEN: [f64; 11] = [
+        0.0, 45.0, 90.0, 135.0, 180.0, 202.5, 225.0, 247.5, 270.0, 292.5, 315.0,
+    ];
+
+    /// The cases of tools/flow/LIBRARY-2.md. Without a neighbour it has no weight.
+    #[test]
+    fn neighbours_are_those_of_the_description() {
+        for (from_deg, left, right, share) in [
+            (213.75, 202.5, Some(225.0), 0.5),
+            (337.5, 315.0, Some(0.0), 0.5),
+            (359.0, 315.0, Some(0.0), 0.9778),
+            (22.5, 0.0, Some(45.0), 0.5),
+            (247.5, 247.5, None, 0.0),
+        ] {
+            let [(before, rest), (after, found)] = sides(&ELEVEN, from_deg);
+            assert_eq!(ELEVEN[before], left, "{from_deg}");
+            assert!((found - share).abs() < 5e-5, "{from_deg}: {found}");
+            assert_eq!(rest, 1.0 - found);
+            match right {
+                Some(right) => assert_eq!(ELEVEN[after], right, "{from_deg}"),
+                None => assert_eq!(found, 0.0, "{from_deg}"),
+            }
+        }
+    }
+
+    #[test]
+    fn whole_circle_is_the_north() {
+        for from_deg in [0.0, 360.0, -360.0, -1e-20] {
+            assert_eq!(sides(&ELEVEN, from_deg)[0], (0, 1.0), "{from_deg}");
+        }
+        // Every direction of the table is met exactly, whichever way it is told.
+        for (number, one) in ELEVEN.into_iter().enumerate() {
+            assert_eq!(sides(&ELEVEN, one)[0], (number, 1.0));
+            assert_eq!(sides(&ELEVEN, one - 360.0)[0], (number, 1.0));
+        }
+        // Before the first direction goes the last one.
+        let turned = [15.0, 105.0, 195.0, 285.0];
+        assert_eq!(
+            sides(&turned, 0.0),
+            [(3, 1.0 - 75.0 / 90.0), (0, 75.0 / 90.0)]
+        );
+    }
 }

@@ -69,8 +69,20 @@ const OVER_RELIEF = 'Рельеф учтён только при сильном 
 export const emptyText = (layer) => (layer.id === 'freezing'
   ? 'Уровень 0 °C в этот час не найден. Так бывает, когда мороз на всех высотах.' : 'Для этого часа слой не рассчитан.');
 
+/** Models give no direction of a gust itself. */
+const ARROWS = 'Стрелки — направление среднего ветра в начале часа. ';
+
 /** What has to be known about a layer before it is believed. */
-export const cautionOf = (layer, manifest) => (layer.windy ? (manifest.wind ? OVER_RELIEF : FLAT) : '');
+export const cautionOf = (layer, manifest) =>
+  (layer.id === 'gust' ? ARROWS : '') + (layer.windy ? (manifest.wind ? OVER_RELIEF : FLAT) : '');
+
+/** Where the wind goes, degrees from the north, for layers with arrows. Null without data and in a calm. */
+export function arrowDegrees(layer, planes, cell) {
+  if (layer.id !== 'wind' && layer.id !== 'gust') return null;
+  const [u, v] = ['u10', 'v10'].map((field) => valueAt(planes[field], cell, MULTIPLIERS[field]));
+  if (u === null || v === null || Math.hypot(u, v) < 0.5) return null;
+  return Math.round(Math.atan2(u, v) * 180 / Math.PI);
+}
 
 /**
  * Everything that can be chosen. Scales are constant, so hours can be compared.
@@ -83,7 +95,7 @@ export const LAYERS = [
   scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -36, 18, ['t_p90'], cold),
   scale('chill', 'Ветроохлаждение', '°C', -36, 18, ['chill'], cold),
   scale('wind', 'Ветер', 'м/с', 0, 30, ['u10', 'v10'], { ...windy, classes: FORCE, told: true }),
-  scale('gust', 'Порывы', 'м/с', 0, 30, ['gust'], { ...interval, ...windy, classes: FORCE, told: true }),
+  scale('gust', 'Порывы', 'м/с', 0, 30, ['gust', 'u10', 'v10'], { ...interval, ...windy, classes: FORCE, told: true }),
   scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...windy, classes: CHANCE, told: true }),
   scale('precip', 'Осадки, вода за час', 'мм', 0, 5, ['precip'], { ...interval, classes: WATER, told: true }),
   scale('p_wet', 'Вероятность осадков', '%', 0, 100, ['p_wet'], { ...interval, classes: CHANCE, told: true }),
@@ -164,9 +176,10 @@ export const rgb = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2)
 /** Number of a cell of a layer in its unit. Null for a gap and for a layer of names. */
 export function cellValue(layer, planes, cell) {
   if (layer.codes) return null;
-  const [first, second] = (layer.fields.length ? layer.fields : [layer.id])
-    .map((field) => valueAt(planes[field], cell, MULTIPLIERS[field] ?? 1));
-  if (layer.id !== 'wind') return first;
+  const get = (field) => valueAt(planes[field], cell, MULTIPLIERS[field] ?? 1);
+  // Further planes of a layer are only for its arrows or states.
+  if (layer.id !== 'wind') return get(layer.fields[0] ?? layer.id);
+  const [first, second] = layer.fields.map(get);
   return first === null || second === null ? null : Math.hypot(first, second);
 }
 

@@ -258,8 +258,10 @@ await inChrome(async ({
     });
     assert.ok((await text('legend')).length > 0, layer.id);
     assert.equal((await text('note')).includes('Форма рельефа не учтена'), ['wind', 'gust', 'p_gust'].includes(layer.id), layer.id);
+    const arrows = await run(`document.querySelectorAll('#map .value i').length`);
+    assert.equal(arrows > 0, ['wind', 'gust'].includes(layer.id), `${layer.id}: ${arrows} arrows`);
     await fits();
-    if (['wind', 'snowline', 'phase'].includes(layer.id)) await picture(`phone-${layer.id}`);
+    if (['wind', 'gust', 'snowline', 'phase'].includes(layer.id)) await picture(`phone-${layer.id}`);
   }
   const heights = corners.map((corner) => cellColor(LAYERS.find(({ id }) => id === 'height'), terrain, corner).join());
   assert.equal(new Set(heights).size, 4, 'corners do not tell the sides of the map');

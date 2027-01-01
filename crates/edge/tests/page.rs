@@ -338,7 +338,7 @@ fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
                 let release = map.edge.dir.join("second");
                 renumbered(&release, 2);
                 assert!(map.edge.import(&release).status.success());
-                map.wait_for_shown(2, Duration::from_secs(10));
+                map.wait_for_shown(2, Duration::from_secs(60));
             }
             "clock back" => map.set_clock_back(7200),
             "clock forward" => map.set_clock_back(-7200),

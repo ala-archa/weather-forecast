@@ -1,7 +1,7 @@
 // The map: our own copy of OpenStreetMap under one layer of the forecast. Everything is in metres of
 // the forecast grid, so a cell of the layer lies exactly where it has been calculated.
 
-import { CELLS, MULTIPLIERS, SIDE, cellColor, cellValue, shortText, valueAt } from './data.js';
+import { CELLS, SIDE, arrowDegrees, cellColor, cellValue, shortText } from './data.js';
 
 const { L } = window;
 const CELL_M = 30;
@@ -155,7 +155,13 @@ export function createMap(node, { pick, outside }) {
         if (taken.some((other) => box[0] < other[2] && box[2] > other[0] && box[1] < other[3] && box[3] > other[1])) continue;
         const sign = document.createElement('div');
         sign.className = 'value';
-        if (layer.id === 'wind' && text !== '0') sign.append(arrowOf(planes, cell));
+        const degrees = arrowDegrees(layer, planes, cell);
+        if (degrees !== null) {
+          const arrow = document.createElement('i');
+          arrow.textContent = '↑';
+          arrow.style.transform = `rotate(${degrees}deg)`;
+          sign.append(arrow);
+        }
         sign.append(text);
         const icon = L.divIcon({ html: sign, className: '', iconSize: [0, 0] });
         L.marker(place, { pane: 'names', icon, interactive: false, keyboard: false }).addTo(shownNames);
@@ -230,13 +236,4 @@ function drawGaps(context, gaps) {
   }
   context.fillStyle = context.createPattern(tile, 'repeat');
   for (const cell of gaps) context.fillRect((cell % SIDE) * PIXELS, Math.floor(cell / SIDE) * PIXELS, PIXELS, PIXELS);
-}
-
-/** The arrow points to where the wind goes. */
-function arrowOf(planes, cell) {
-  const [u, v] = ['u10', 'v10'].map((field) => valueAt(planes[field], cell, MULTIPLIERS[field]));
-  const arrow = document.createElement('i');
-  arrow.textContent = '↑';
-  arrow.style.transform = `rotate(${Math.round(Math.atan2(u, v) * 180 / Math.PI)}deg)`;
-  return arrow;
 }
