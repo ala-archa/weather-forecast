@@ -95,7 +95,7 @@ export const LAYERS = [
   scale('t2', 'Температура', '°C', -36, 18, ['t2'], cold),
   scale('t_p10', 'Температура, холодный вариант (10 %)', '°C', -36, 18, ['t_p10'], cold),
   scale('t_p90', 'Температура, тёплый вариант (90 %)', '°C', -36, 18, ['t_p90'], cold),
-  scale('chill', 'Ветроохлаждение', '°C', -36, 18, ['chill'], cold),
+  scale('chill', 'Ощущаемая температура', '°C', -36, 18, ['chill'], cold),
   scale('wind', 'Ветер', 'м/с', 0, 30, ['u10', 'v10'], { ...windy, classes: FORCE, told: true }),
   scale('gust', 'Порывы', 'м/с', 0, 30, ['gust', 'u10', 'v10'], { ...interval, ...windy, classes: FORCE, told: true }),
   scale('p_gust', 'Вероятность порыва от 15 м/с', '%', 0, 100, ['p_gust'], { ...interval, ...windy, classes: CHANCE, told: true }),
@@ -333,7 +333,7 @@ export function describe(hour) {
   return [
     ['Температура воздуха', number(hour.t2, '°C', 1)],
     ['Вероятный диапазон', rangeText(hour, 1)],
-    ['Ветроохлаждение, не температура', number(hour.chill, '°C', 1)],
+    ['Ощущается на ветру', number(hour.chill, '°C', 1)],
     ['Ветер', windText(hour.wind_speed, hour.wind_from_deg)],
     ['Порывы за час', number(hour.gust, 'м/с', 1)],
     ['Вероятность порыва от 15 м/с', number(hour.p_gust, '%')],

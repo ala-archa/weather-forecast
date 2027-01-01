@@ -824,7 +824,7 @@ fn wind_turns_through_north_and_calm_as_a_vector() {
     let moved = gust.moved(ms(6.0), calm.speed()).unwrap();
     assert_eq!(moved.speed.ms(), 1.0);
     assert_eq!(published_gust(calm.speed(), &[moved]), Some(moved));
-    assert_eq!(chill(-10.0, calm.speed()), None);
+    assert_eq!(chill(-10.0, calm.speed()), Some(-10.0));
 }
 
 #[test]
@@ -880,11 +880,33 @@ fn chill_agrees_with_the_reference_and_the_canadian_table() {
         for speed in [0.0, 1.0, 1.38, 1.39, 5.0, 40.0] {
             let temperature = f64::from(tenth) / 10.0;
             let found = chill(temperature, ms(speed));
-            assert_eq!(found, reference::chill(temperature, speed));
+            // The reference has nothing for a weak wind and above the frost.
+            if let Some(expected) = reference::chill(temperature, speed) {
+                assert_eq!(found, Some(expected));
+            }
         }
     }
-    assert!(chill(0.0, ms(10.0)).is_some());
-    assert_eq!(chill(0.1, ms(10.0)), None);
-    assert_eq!(chill(-10.0, ms(1.38)), None);
     assert_eq!(chill(f64::NAN, ms(10.0)), None);
+}
+
+#[test]
+fn air_feels_as_it_is_in_a_calm_and_in_the_warmth() {
+    let felt = |temperature, kmh: f64| chill(temperature, ms(kmh / 3.6)).unwrap();
+    for temperature in [-40.0, -10.0, 0.0, 4.0, 10.0] {
+        assert_eq!(felt(temperature, 0.0), temperature);
+        // The two formulas meet: no step on the map where the wind reaches 5 km/h.
+        let step = felt(temperature, 4.999) - felt(temperature, 5.001);
+        assert!(step.abs() < 0.02, "{temperature}: {step}");
+        // Stronger wind is never warmer.
+        let all: Vec<f64> = (0..=150).map(|kmh| felt(temperature, kmh.into())).collect();
+        assert!(
+            all.is_sorted_by(|weak, strong| weak > strong),
+            "{temperature}"
+        );
+    }
+    // Half way to 5 km/h: -10 + (-1.59 - 1.345) / 2.
+    assert!((felt(-10.0, 2.5) + 11.4675).abs() < 1e-9);
+    // Nothing jumps where the frost ends.
+    assert!((felt(-0.01, 30.0) - felt(0.01, 30.0)).abs() < 0.05);
+    assert_eq!(felt(10.1, 30.0), 10.1);
 }

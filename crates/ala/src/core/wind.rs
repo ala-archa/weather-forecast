@@ -48,13 +48,21 @@ pub fn published_gust(wind: WindSpeed, gusts: &[Gust]) -> Option<Gust> {
     })
 }
 
-/// Wind chill in °C, defined only in frost and with enough wind.
+/// What the air feels like in the wind, in °C. Nothing only for a temperature that is no number.
 ///
-/// Takes the mean wind at 10 m, never a gust.
+/// Takes the mean wind at 10 m, never a gust. Both formulas are those of Canada, they meet at
+/// 5 km/h, and a calm takes nothing away. The weather service of the USA has the first one up
+/// to 10 °C. Warmer air feels as warm as it is.
 pub fn chill(temperature: f64, wind: WindSpeed) -> Option<f64> {
     let kmh = wind.ms() * 3.6;
-    if !temperature.is_finite() || temperature > 0.0 || kmh < 5.0 {
+    if !temperature.is_finite() {
         return None;
+    }
+    if temperature > 10.0 {
+        return Some(temperature);
+    }
+    if kmh < 5.0 {
+        return Some(temperature + (-1.59 + 0.1345 * temperature) / 5.0 * kmh);
     }
     let power = kmh.powf(0.16);
     Some(13.12 + 0.6215 * temperature - 11.37 * power + 0.3965 * temperature * power)
