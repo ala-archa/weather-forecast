@@ -1,0 +1,8 @@
+[
+  {"name": "R1", "what": "ровная местность", "state": "passed", "number": "1,9 % при пороге 2 %"},
+  {"name": "R2", "what": "холм Askervein", "state": "passed", "number": "ошибка 0,10 при пороге 0,15"},
+  {"name": "R3", "what": "Askervein за гребнем", "state": "passed", "number": "ошибка 0,07 при пороге 0,20"},
+  {"name": "R4", "what": "холм Bolund", "state": "waiting"},
+  {"name": "R5", "what": "участок, сетки 60 и 40 м", "state": "waiting"},
+  {"name": "R6", "what": "станции района в 2027 году", "state": "waiting", "number": "нужно 60 суток новых измерений"}
+]

@@ -1,0 +1,30 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Пилот: ветер и рельеф, сетка 240 м</title>
+<style>
+:root{color-scheme:light;--bg:#f6f6f6;--card:#fff;--ink:#191919;--soft:#666;--line:#ddd;--s1:#257de0;--s2:#f47230;--s3:#00b894;--good:#0aac23;--bad:#dc3c3d}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111;--card:#191919;--ink:#efefef;--soft:#9c9c9c;--line:#333;--s1:#338ced;--s2:#e76624;--s3:#00a888}}
+*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+main{max-width:1500px;margin:auto;display:grid;gap:12px}h1{font-size:20px;margin:0}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
+.warn{border-left:4px solid var(--bad)}.pilot{font-size:21px;font-weight:600;line-height:1.3}.soft{color:var(--soft);font-size:13px}#stages{display:flex;flex-wrap:wrap;gap:8px 18px}#stages b{white-space:nowrap}
+.controls{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center}button,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 9px;min-height:32px}
+button[aria-pressed=true]{background:var(--ink);color:var(--card)}button:disabled{opacity:.35}button.going{border-style:dashed;color:var(--soft)}button[aria-pressed=true].going{color:var(--card)}button.bad{text-decoration:line-through;border-color:var(--bad)}#dirs{display:flex;flex-wrap:wrap;gap:4px}
+.maps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}@media(max-width:900px){.maps{grid-template-columns:1fr}}
+.maps h2,.below h2,.card h2{font-size:15px;margin:0 0 2px}canvas{width:100%;display:block;border-radius:4px;touch-action:manipulation}.map canvas{aspect-ratio:1;cursor:crosshair}
+.below{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:12px}@media(max-width:900px){.below{grid-template-columns:1fr}}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:3px 8px;text-align:right;border-bottom:1px solid var(--line)}td:nth-child(3){white-space:nowrap}th:first-child,td:first-child{text-align:left}
+.key{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px}#bar{height:14px;border-radius:3px;max-width:420px}.scale{display:flex;justify-content:space-between;max-width:420px;font-size:12px;color:var(--soft)}
+</style>
+<main><h1>Ветер и рельеф: что дал расчёт с импульсом</h1>
+<div class="card warn pilot">Пилот, сетка 240 м. Узкие гребни, кулуары и перевалы сглажены, числа у них занижены или неверны. Проверки на холмах не пройдены.</div>
+<div class="card warn"><strong>Только для просмотра, не прогноз.</strong> Воздух нейтральный до 6 км. Устойчивость, склоновые и стоковые ветры не учтены, а в холодную тихую погоду в Ала-Арче это главное. Измерений ветра на участке нет.</div>
+<div class="card"><div id="stages"></div></div>
+<div class="card controls"><div><div class="soft">Ветер дует с</div><div id="dirs"></div></div>
+<label>Скорость на ровном месте <input id="speed" type="range" min="1" max="25" value="10"> <output id="speedOut"></output></label>
+<div id="what"></div><label><input id="rough" type="checkbox"> Показать среднее незаконченного расчёта</label><label id="thirdBox">Третья карта <select id="third"></select></label></div>
+<div class="maps" id="maps"></div>
+<div class="card"><div id="bar"></div><div class="scale" id="ticks"></div><div class="soft" id="legend"></div></div>
+<div class="card"><h2>Каким расчёт видит рельеф</h2><div class="soft" id="hut"></div></div>
+<div class="maps" id="hills"></div>
+<div class="below"><div class="card"><h2 id="placeTitle"></h2><div class="soft">Нажмите на карту, чтобы выбрать другую точку.</div><table id="place"></table><p class="soft">Числа пилота относятся к ячейке 240 м, в которую попала точка, а не к самой точке.</p></div>
+<div class="card"><h2>Эта точка при всех направлениях ветра</h2><canvas id="around" width="900" height="360" role="img" aria-label="Коэффициент скорости по направлениям, числа в таблице слева для выбранного"></canvas><div class="soft" id="aroundKey"></div><div class="soft" id="aroundNote"></div></div></div>
+<div class="card soft">Рельеф: Copernicus GLO-30, © DLR e.V. 2010–2014, © Airbus Defence and Space GmbH 2014–2018, предоставлено ЕС и ESA. Названия: © участники OpenStreetMap, ODbL. Страница локальная.</div></main>
+<script src="view.js"></script></html>
