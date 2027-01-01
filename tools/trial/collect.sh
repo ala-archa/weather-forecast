@@ -115,7 +115,7 @@ def bytes_of(top):
 
 try:
     if node == "hut":
-        state = Path("/var/lib/ala")
+        state = Path("/var/lib/weather-forecast")
         watch = Path("/root/ala-install/watch.csv")
         if watch.exists():
             save("watch.csv", watch.read_bytes())
@@ -129,10 +129,10 @@ try:
                                  "-p", "SubState", "-p", "NRestarts", "-p", "UnitFileState").stdout)
         states(state)
         database(state / "journal/journal.db", "journal.db")
-        notes["version"] = os.readlink("/opt/ala/current")
+        notes["version"] = os.readlink("/opt/weather-forecast/current")
     else:
         state = Path.home() / "ala-trial/state"
-        names = run("docker", "ps", "-a", "--filter", "name=ala-valley", "--format", "{{.Names}}")
+        names = run("docker", "ps", "-a", "--filter", "name=weather-forecast-valley", "--format", "{{.Names}}")
         rows = []
         for one in names.stdout.decode().split():
             shown = run("docker", "inspect", "-f", "{{json .State}} {{.RestartCount}}", one).stdout

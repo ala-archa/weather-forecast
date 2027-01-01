@@ -26,7 +26,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Порчи кода для отрицательного контроля передаются тому же скрипту аргументом, формат описан в `tools/breakages.py`. Непойманная порча даёт ошибку.
 - Синхронизируется только то, что видит git. Файлы из `target/` и `var/` на сервер не попадают.
 - Правки во время прогона безопасны: следующая команда `rb` в той же копии ждёт, пока он закончится. Но файл, изменённый до конца прошлой сборки, cargo может счесть собранным: перед следующим запуском сделать ему `touch`. Отдельный git worktree получает на сервере свою копию и кеш сборки.
-- Полные прогоны и порчи запускать через очередь: `sh tools/turn.sh shared rb sh tools/check-all.sh …`, она общая для всех worktree и пускает по две задачи сразу. Замеры скорости — `sh tools/turn.sh alone …`, рядом с ними ничего не идёт. Clippy и отдельные тесты — `sh tools/turn.sh short rb …`, они ждут только замеров. Если тесты начнут падать по таймауту, вернуться к одной задаче. Остановленный прогон доживает на сервере и портит следующий, поэтому начатый не обрывать.
+- Полные прогоны и порчи запускать через очередь: `sh tools/turn.sh shared rb sh tools/check-all.sh …`, она общая для всех worktree и пускает по одной: две сразу перегружают сервер, на котором работает и прод долины. Замеры скорости — `sh tools/turn.sh alone …`, рядом с ними ничего не идёт. Clippy и отдельные тесты — `sh tools/turn.sh short rb …`, они ждут только замеров. Остановленный прогон доживает на сервере и портит следующий, поэтому начатый не обрывать.
 - Новый worktree сервер заполняет копией сборки больше часа, поэтому для следующей задачи брать освободившийся, а не создавать новый.
 - Порча с итогом `RAN OUT OF TIME` не засчитана: повторить её отдельно, когда сервер свободен.
 - Образ описан в `tools/rb.Dockerfile`. Новая системная программа или библиотека добавляется туда.
@@ -66,35 +66,37 @@ cargo run -p lab -- advance config 3600  # сдвинуть время стен�
 cargo run -p lab -- link config down     # разорвать связь между узлами, up — восстановить
 cargo run -p lab -- valley config off    # выключить только сервер долины, on — включить
 # Поставить выпуск в очередь долины на остановленном стенде, дальше он доставится сам. Номер должен быть больше уже посчитанных
-cargo run -p valley -- import --lab config/lab.yaml config/project.yaml config/valley.yaml <каталог с manifest.json>
+cargo run -p valley -- import --lab config/weather-forecast-lab.yaml config/weather-forecast-project.yaml config/weather-forecast-valley.yaml <каталог с manifest.json>
 # Синтетический выпуск на всю сетку в новый каталог
 cargo run -p lab -- release config <новый каталог>
 # То же прямо на узел хижины, без доставки
-cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
+cargo run -p edge -- import --lab config/weather-forecast-lab.yaml config/weather-forecast-project.yaml config/weather-forecast-edge.yaml <каталог с manifest.json>
 # Загрузить один запуск GFS в каталог, сервер должен быть остановлен. Идёт в сеть, около 2 ГБ, повтор докачивает недостающее
-cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml gfs025 2026-12-31T00:00:00Z
+cargo run --release -p valley -- fetch config/weather-forecast-project.yaml config/weather-forecast-valley.yaml gfs025 2026-12-31T00:00:00Z
 # Другие источники: ifs025 (IFS 0,25°, около 0,5 ГБ), icon13 (ICON, около 2,5 ГБ), ifs_o1280 (IFS 9 км через Open-Meteo, около 75 кБ)
 # Ансамбли, только запуски 00 и 12 UTC: gefs025 (около 3,4 ГБ, полчаса), ifs_ens025 (около 4,7 ГБ, больше получаса, сначала загрузить ifs025 того же запуска). Для сравнения aifs025 (AIFS Single)
 # Опросить станции и догрузить пропущенное: isoc (ISOC) или wis2 (сводки Кыргызгидромета). Сервер должен быть остановлен. С двумя временами UTC загружается это окно
-cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml isoc|wis2 [<from> <to>]
+cargo run --release -p valley -- fetch config/weather-forecast-project.yaml config/weather-forecast-valley.yaml isoc|wis2 [<from> <to>]
 # Загрузить снимки снега Sentinel-2, снятые с указанного момента. Сервер должен быть остановлен, около 0,1 МБ на снимок
-cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml sentinel2 2026-12-20T00:00:00Z
+cargo run --release -p valley -- fetch config/weather-forecast-project.yaml config/weather-forecast-valley.yaml sentinel2 2026-12-20T00:00:00Z
 # Облачность и снег VIIRS (NOAA-20 и NOAA-21) с указанного момента, для диагностики. Сервер должен быть остановлен, около 0,2 ГБ на пролёт, 3–4 пролёта в сутки у каждого
-cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml viirs 2026-12-30T00:00:00Z
+cargo run --release -p valley -- fetch config/weather-forecast-project.yaml config/weather-forecast-valley.yaml viirs 2026-12-30T00:00:00Z
 # Рассчитать выпуск на всю сетку по загруженным полям в новый каталог, сервер должен быть остановлен. Ничего не публикует
-cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml geo/data 2026-12-31T06:00:00Z <новый каталог>
+cargo run --release -p valley -- forecast config/weather-forecast-project.yaml config/weather-forecast-valley.yaml geo/data 2026-12-31T06:00:00Z <новый каталог>
 # Сравнить прогнозы хижины из журнала с измерениями: первая и последняя отсечка, на какой закрытый час известны измерения, новый каталог. simulated — с допущенными задержками моделей. operational пишет ещё stations.csv, neighbours.csv, station_outages.csv и transfer.csv. Сервер лучше остановить
-cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
+cargo run --release -p valley -- replay config/weather-forecast-project.yaml config/weather-forecast-valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
 # Обучить поправку температуры по журналу и сохранить её в реестр: состав прогноза, первая отсечка, конец обучения. На прогноз не влияет. Сервер остановить
-cargo run --release -p valley -- train config/project.yaml config/valley.yaml <состав> <from> <until>
+cargo run --release -p valley -- train config/weather-forecast-project.yaml config/weather-forecast-valley.yaml <состав> <from> <until>
 # Отчёт по журналу выходов: первый и последний вечер, на какой закрытый час известны измерения, новый каталог. Только читает. Сервер лучше остановить
-cargo run --release -p valley -- outings config/project.yaml config/valley.yaml config/window-eval.yaml <from> <to> <as_of> <новый каталог>
+cargo run --release -p valley -- outings config/weather-forecast-project.yaml config/weather-forecast-valley.yaml config/weather-forecast-window-eval.yaml <from> <to> <as_of> <новый каталог>
 # Калибровка осадков для выходов: записать испытание до его начала, а после конца посчитать. В работу ничего не включает. Сервер остановить
-cargo run --release -p valley -- rain-trial config/project.yaml config/valley.yaml config/window-eval.yaml register <имя> <D> <часов> <первый вечер> <последний> <первый вечер проверки> <последний> <новый файл>
-cargo run --release -p valley -- rain-trial config/project.yaml config/valley.yaml config/window-eval.yaml run <файл> <новый каталог>
+cargo run --release -p valley -- rain-trial config/weather-forecast-project.yaml config/weather-forecast-valley.yaml config/weather-forecast-window-eval.yaml register <имя> <D> <часов> <первый вечер> <последний> <первый вечер проверки> <последний> <новый файл>
+cargo run --release -p valley -- rain-trial config/weather-forecast-project.yaml config/weather-forecast-valley.yaml config/weather-forecast-window-eval.yaml run <файл> <новый каталог>
 # Архив узла для установки (edge — aarch64-unknown-linux-gnu, valley — x86_64-unknown-linux-gnu), инструкция в deploy/README.md. Вторая команда проверяет сборку, установку, откат и смену CA
 rb sh tools/package.sh edge aarch64-unknown-linux-gnu "$(git describe --always --dirty)" <новый каталог>
 sh tools/turn.sh shared rb sh tools/release-check.sh target/checks/<новый каталог>
+# Пакет Debian для хижины из распакованного архива. Тег vX.Y.Z собирает и публикует его сам, .github/workflows/release.yml
+rb sh tools/deb.sh <распакованный архив> <каталог>
 # Замеры шага 64: сначала prepare, потом hours, evenings, map или delivery <профиль>
 sh tools/turn.sh alone rb python3 -B tools/perf.py prepare
 # Сценарии стенда с включёнными тенями T1 и W1
@@ -102,23 +104,23 @@ rb sh -c 'cargo build --workspace && LAB_SHADOW=1 cargo test -p lab --test stand
 # T18 и J23: базы обоих узлов на следующей сборке и обратно, с SIGKILL, узлы разных версий и вкладка выходов. В check-all не входит, около 12 минут. Необязательные аргументы: <коммит старой сборки> <имя теста>. Новый ключ в шаблонах config/ добавлять в NEW_KEYS в crates/lab/tests/stand/rollback.rs
 sh tools/turn.sh shared rb sh tools/rollback-check.sh
 # Показать выбранную модель, вернуть предыдущую, выбрать по SHA-256 или сравнить с её простым контролем на данных после обучения
-cargo run --release -p valley -- model config/project.yaml config/valley.yaml show|back|choose <sha256>|judge <sha256> <until>
+cargo run --release -p valley -- model config/weather-forecast-project.yaml config/weather-forecast-valley.yaml show|back|choose <sha256>|judge <sha256> <until>
 # Карта на 127.0.0.1:9080, на стенде запускается сама третьим процессом (GET /map/v1/status)
-cargo run -p edge -- map --lab config/lab.yaml config/project.yaml config/edge.yaml
+cargo run -p edge -- map --lab config/weather-forecast-lab.yaml config/weather-forecast-project.yaml config/weather-forecast-edge.yaml
 # С вкладкой «По времени выхода»: cargo run -p edge --features departures -- map …
 # Сервер долины без стенда. Нужны файлы terrain.geodata_dir, сертификаты и mode: shadow. Источники включаются в разделе sources, по умолчанию выключены все
-cargo run --release -p valley -- run config/project.yaml config/valley.yaml
+cargo run --release -p valley -- run config/weather-forecast-project.yaml config/weather-forecast-valley.yaml
 # Снова обращаться к хосту после 401/403, сервер остановлен
-cargo run --release -p valley -- allow config/project.yaml config/valley.yaml data.ecmwf.int
+cargo run --release -p valley -- allow config/weather-forecast-project.yaml config/weather-forecast-valley.yaml data.ecmwf.int
 # Узел хижины и карта без стенда, два отдельных процесса. Узлу нужны сертификаты, обоим — mode: shadow
-cargo run --release -p edge -- run config/project.yaml config/edge.yaml
-cargo run --release -p edge -- map config/project.yaml config/edge.yaml
+cargo run --release -p edge -- run config/weather-forecast-project.yaml config/weather-forecast-edge.yaml
+cargo run --release -p edge -- map config/weather-forecast-project.yaml config/weather-forecast-edge.yaml
 # Проверка файлов рельефа, геоида и ледников
-cargo run -p valley -- check-geodata config/project.yaml config/valley.yaml geo/data
+cargo run -p valley -- check-geodata config/weather-forecast-project.yaml config/weather-forecast-valley.yaml geo/data
 # Рельеф HMA над EGM2008 с маской качества, листы скачаны заранее, последний каталог не должен существовать
-cargo run --release -p valley -- prepare-terrain config/project.yaml config/valley.yaml geo/data var/raw-hma var/terrain-hma
+cargo run --release -p valley -- prepare-terrain config/weather-forecast-project.yaml config/weather-forecast-valley.yaml geo/data var/raw-hma var/terrain-hma
 # Проверка конфигурации узла, для edge аналогично
-cargo run -p valley -- check-config config/project.yaml config/valley.yaml
+cargo run -p valley -- check-config config/weather-forecast-project.yaml config/weather-forecast-valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест
 ```
 
@@ -207,9 +209,9 @@ Prometheus, камера → edge (RPi 4: журнал наблюдений, п�
 - **Сетка.** Строки с севера на юг, столбцы с запада на восток, индексы с нуля. Станция — `[row 51, col 59]`. Другая сетка — другой `stream`, прежний называет `state_stream`, см. `config/README.md`. Восточная и южная границы исключены.
 - **Режимы** `synthetic`, `shadow`, `operational` не смешиваются. Бит 64 (synthetic) обязателен в синтетике и запрещён в остальных.
 - **`seq` и `high_water` никогда не уменьшаются.** Откат данных — новый выпуск с большим `seq`.
-- **Ветер по рельефу** включается разделом `terrain.wind` в `valley.yaml`, порядок в `config/README.md`. T1, W1 и журнал хижины берут прежний ветер.
+- **Ветер по рельефу** включается разделом `terrain.wind` в `weather-forecast-valley.yaml`, порядок в `config/README.md`. T1, W1 и журнал хижины берут прежний ветер.
 - **Кандидаты температуры** считаются только в журнал `valley`. Они не меняют карту, `seq`, пакет и ответы API, даже при успешном отчёте.
-- **Три разных режима.** `mode` поставки, `mode` в `temp-eval.yaml` и `availability_mode` отчёта не связаны.
+- **Три разных режима.** `mode` поставки, `mode` в `weather-forecast-temp-eval.yaml` и `availability_mode` отчёта не связаны.
 - **Расчёт W1 из `$WINDOWS`** остаётся в долине, выключен или в тени. Он не меняет карту, `seq`, пакет и ответы API, его режим не зависит от режима T1. Публичны только сводки уже выданных часов в отдельной вкладке, без общего балла, вероятности за выход и совета, когда идти.
 - **Репозиторий открытый** (`origin` — `ala-archa/weather-forecast`), из него собирает Guix. Измерения из `reference/` и `evidence/` публиковать можно, но в приложение и образ их не включать: они нужны только тестам. Секреты, рабочие ключи и сборы испытаний в git не класть, перед отправкой проверять `ripsecrets`.
 - **По умолчанию выключены** ледниковая поправка, поправка по местному датчику, RH, свет, признаки камеры и обученные модели. Включать только по критериям `docs/04-test-release.md`; отрицательный результат эксперимента тоже завершает шаг.

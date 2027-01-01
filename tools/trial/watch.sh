@@ -15,13 +15,13 @@ value() { echo "$(printf "%s" "$status" | sed -n "s/.*\"$1\":\"\{0,1\}\([^,\"}]*
     cut -d. -f1 /proc/uptime
     timedatectl show -p NTPSynchronized --value
     value state; value seq; value first_offset; value usable_hours
-    for one in ala-edge ala-map; do
+    for one in weather-forecast-edge weather-forecast-map; do
         unit $one NRestarts; memory $one VmRSS; memory $one VmHWM; unit $one CPUUsageNSec
     done
     awk '/^MemAvailable/ {print $2}' /proc/meminfo
     cut -d' ' -f2 /proc/loadavg
-    df -Pk /var/lib/ala | awk 'NR == 2 {print $4}'
-    du -sk /var/lib/ala | cut -f1
+    df -Pk /var/lib/weather-forecast | awk 'NR == 2 {print $4}'
+    du -sk /var/lib/weather-forecast | cut -f1
     vcgencmd get_throttled 2>/dev/null | cut -d= -f2 || echo
     # The last one: a file that was begun without it goes on.
     value stream

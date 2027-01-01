@@ -473,7 +473,11 @@ pub(crate) mod tests {
 
     pub fn config(root: &Root) -> Loaded<ValleySettings> {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"));
-        let mut config = load_valley(&dir.join("project.yaml"), &dir.join("valley.yaml")).unwrap();
+        let mut config = load_valley(
+            &dir.join("weather-forecast-project.yaml"),
+            &dir.join("weather-forecast-valley.yaml"),
+        )
+        .unwrap();
         config.node.root.clone_from(&root.0);
         config
     }

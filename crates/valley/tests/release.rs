@@ -67,14 +67,18 @@ impl Stand {
         let root = base.join("root");
         fs::create_dir_all(&root).unwrap();
         fs::copy(
-            Path::new(CONFIG).join("project.yaml"),
-            base.join("project.yaml"),
+            Path::new(CONFIG).join("weather-forecast-project.yaml"),
+            base.join("weather-forecast-project.yaml"),
         )
         .unwrap();
-        let node = fs::read_to_string(Path::new(CONFIG).join("valley.yaml")).unwrap();
-        let node = node.replace("root: /srv/ala", &format!("root: {}", root.display()));
+        let node =
+            fs::read_to_string(Path::new(CONFIG).join("weather-forecast-valley.yaml")).unwrap();
+        let node = node.replace(
+            "root: /srv/weather-forecast",
+            &format!("root: {}", root.display()),
+        );
         let node = node.replace("threads: 20", &format!("threads: {threads}"));
-        fs::write(base.join("valley.yaml"), node).unwrap();
+        fs::write(base.join("weather-forecast-valley.yaml"), node).unwrap();
         Self {
             cutoff: cutoff(),
             store: SnapshotStore::open(&root, Mode::Shadow).unwrap(),
@@ -181,11 +185,11 @@ impl Stand {
     }
 
     fn forecast(&self, cutoff: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_valley"))
+        Command::new(env!("CARGO_BIN_EXE_weather-forecast-valley"))
             .arg("forecast")
             .args([
-                self.base.join("project.yaml"),
-                self.base.join("valley.yaml"),
+                self.base.join("weather-forecast-project.yaml"),
+                self.base.join("weather-forecast-valley.yaml"),
             ])
             .args([GEODATA, cutoff])
             .arg(self.base.join("new"))
@@ -346,8 +350,8 @@ fn map_agrees_with_points_and_is_accepted() {
 
     // The store of the hut applies all rules of the format.
     let config = load_valley(
-        &stand.base.join("project.yaml"),
-        &stand.base.join("valley.yaml"),
+        &stand.base.join("weather-forecast-project.yaml"),
+        &stand.base.join("weather-forecast-valley.yaml"),
     );
     let config = config.unwrap();
     let grid = config.project.area.grid();
@@ -663,7 +667,7 @@ fn relief_changes_the_wind_of_the_release_and_nothing_else() {
 
     // Without the library everything is as it was, to the byte.
     let digest = format!("sha256: \"{digest}\"");
-    let file = stand.base.join("valley.yaml");
+    let file = stand.base.join("weather-forecast-valley.yaml");
     let node = fs::read_to_string(&file).unwrap();
     let kept = node.lines().filter(|line| !line.contains(&digest));
     fs::write(&file, kept.collect::<Vec<_>>().join("\n")).unwrap();
@@ -721,22 +725,26 @@ impl Drop for Server {
 
 impl Stand {
     fn grid(&self) -> Grid {
-        let [project, node] = ["project.yaml", "valley.yaml"].map(|name| self.base.join(name));
+        let [project, node] = [
+            "weather-forecast-project.yaml",
+            "weather-forecast-valley.yaml",
+        ]
+        .map(|name| self.base.join(name));
         load_valley(&project, &node).unwrap().project.area.grid()
     }
 
     fn change(&self, from: &str, to: &str) {
-        let file = self.base.join("valley.yaml");
+        let file = self.base.join("weather-forecast-valley.yaml");
         let node = fs::read_to_string(&file).unwrap();
         assert_eq!(node.matches(from).count(), 1, "{from}");
         fs::write(file, node.replace(from, to)).unwrap();
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_valley"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_weather-forecast-valley"));
         command.arg("run").args([
-            self.base.join("project.yaml"),
-            self.base.join("valley.yaml"),
+            self.base.join("weather-forecast-project.yaml"),
+            self.base.join("weather-forecast-valley.yaml"),
         ]);
         command
     }
@@ -764,9 +772,9 @@ impl Stand {
             .unwrap();
         assert!(made.status.success(), "{}", text(&made.stderr));
         let set = |from: &str, name: &str| self.change(from, pem(name).to_str().unwrap());
-        set("/run/credentials/ala/server.pem", "own.pem");
-        set("/run/credentials/ala/server.key", "key.pem");
-        set("/etc/ala/sync-ca.pem", "own.pem");
+        set("/run/credentials/weather-forecast/server.pem", "own.pem");
+        set("/run/credentials/weather-forecast/server.key", "key.pem");
+        set("/etc/weather-forecast/sync-ca.pem", "own.pem");
     }
 }
 
@@ -783,7 +791,7 @@ fn server_does_not_start_without_what_it_needs() {
     stand.change(set, unset);
 
     let data = stand.base.join("geodata");
-    stand.change("/srv/ala-geodata", "geodata");
+    stand.change("/srv/weather-forecast-geodata", "geodata");
     let error = stand.refusal();
     assert!(error.contains("geodata/cop_all.tif: No such"), "{error}");
     fs::create_dir(&data).unwrap();
@@ -799,13 +807,13 @@ fn server_does_not_start_without_what_it_needs() {
     )
     .unwrap();
     // The server looks for the library before it starts, and not at the first release.
-    let node = fs::read(stand.base.join("valley.yaml")).unwrap();
+    let node = fs::read(stand.base.join("weather-forecast-valley.yaml")).unwrap();
     stand.name_relief(&"0".repeat(64));
     let error = stand.refusal();
     assert!(error.contains("relief.bin: No such"), "{error}");
-    fs::write(stand.base.join("valley.yaml"), node).unwrap();
+    fs::write(stand.base.join("weather-forecast-valley.yaml"), node).unwrap();
     let error = stand.refusal();
-    let secret = "/run/credentials/ala/server.pem: ";
+    let secret = "/run/credentials/weather-forecast/server.pem: ";
     assert!(error.contains(secret), "{error}");
     // Another surface is refused, however well it reads.
     let surface = data.join("cop_all.tif");
@@ -827,7 +835,7 @@ fn server_runs_by_the_real_clock_and_the_prepared_ground() {
     stand.model("gfs025", -6, 96);
     stand.model("icon13", -6, 96);
     stand.certify();
-    stand.change("/srv/ala-geodata", GEODATA);
+    stand.change("/srv/weather-forecast-geodata", GEODATA);
 
     let journal = stand.base.join("journal");
     let mut command = stand.command();

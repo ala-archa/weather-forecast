@@ -22,7 +22,7 @@ HOUR = timedelta(hours=1)
 SECOND = timedelta(seconds=1)
 HOURS = 7 * 24 + 1
 EDGE, MAP = report.SERVICES
-OLD, NEW = "ala-edge-1.0.0-aarch64", "ala-edge-1.1.0-aarch64"
+OLD, NEW = "weather-forecast-edge-1.0.0-aarch64", "weather-forecast-edge-1.1.0-aarch64"
 EPOCH = "5" * 32
 CURSORS = itertools.count()
 BOOT, NEXT_BOOT = "a" * 32, "b" * 32
@@ -119,7 +119,7 @@ class Trial:
 
     def entry(self, at, unit, text, boot=BOOT, version=None, shown=None):
         began = self.began.get(boot, START - timedelta(days=1))
-        exe = f"/opt/ala/versions/{version}/bin/edge" if version else "/usr/lib/systemd/systemd"
+        exe = f"/opt/weather-forecast/versions/{version}/bin/weather-forecast-edge" if version else "/usr/lib/systemd/systemd"
         self.journal.append((at, {
             "__CURSOR": f"{next(CURSORS)}", "__REALTIME_TIMESTAMP": str(round((shown or at).timestamp() * 1e6)),
             "__MONOTONIC_TIMESTAMP": str(round((at - began).total_seconds() * 1e6)), "_BOOT_ID": boot,
@@ -169,7 +169,7 @@ class Trial:
             f"NRestarts={count}\nId={name}\nActiveState={state}\nUnitFileState=enabled"
             for name, (state, count) in self.services.items()))
         lines = [f"{iso(at)} {text}\n" for at, text in self.valley if at <= end]
-        (place / "valley/ala-valley.log").write_text("".join(lines))
+        (place / "valley/weather-forecast-valley.log").write_text("".join(lines))
         (place / "valley/containers.json").write_text("[]")
         (place / "integrity.csv").write_text(f"database,result\nhut/state.db,{self.integrity}\n")
         kept = [one for one in self.samples if one[1] <= end]
@@ -346,7 +346,7 @@ class Reports(unittest.TestCase):
         self.check(self.report())
 
     def test_new_build_begins_the_week_again(self):
-        self.trial.start(START + timedelta(days=5.5), "ala-edge-1.2.0-aarch64", stopped=True)
+        self.trial.start(START + timedelta(days=5.5), "weather-forecast-edge-1.2.0-aarch64", stopped=True)
         self.check(self.report(), WEEK="нет")
         self.assertIn("с 15.01 12:00", self.text)
 
@@ -544,7 +544,7 @@ class Reports(unittest.TestCase):
 
     def test_cut_last_lines_do_not_count(self):
         def spoil(place):
-            for name in ("hut/watch.csv", "hut/journal.jsonl", "valley/ala-valley.log"):
+            for name in ("hut/watch.csv", "hut/journal.jsonl", "valley/weather-forecast-valley.log"):
                 path = place / name
                 last = path.read_text().splitlines()[-1]
                 path.write_text(path.read_text() + last[:9])

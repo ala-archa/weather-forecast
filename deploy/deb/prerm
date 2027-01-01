@@ -1,0 +1,5 @@
+#!/bin/sh
+# An upgrade does not stop the map: the new version restarts it when its settings are checked.
+set -eu
+[ "$1" = remove ] && [ -d /run/systemd/system ] || exit 0
+systemctl disable --now weather-forecast-map weather-forecast-edge weather-forecast-clock

@@ -63,9 +63,9 @@ impl Stand {
     fn up_of_areas(&self, valley: &str, edge: &str) {
         let bin = self.dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        copy_program(Path::new(LAB), &bin.join("lab"));
+        copy_program(Path::new(LAB), &bin.join("weather-forecast-lab"));
         for (node, build) in [("valley", valley), ("edge", edge)] {
-            let program = programs(build).join(node);
+            let program = program_from(build, node);
             let config = self.dir.join("config");
             let config = config.display();
             // The stand gives every node the settings of the later area.
@@ -80,8 +80,8 @@ impl Stand {
             let script = format!("#!/bin/sh\n{turn}exec '{}' \"$@\"\n", program.display());
             let draft = self.dir.join("script");
             fs::write(&draft, script).unwrap();
-            let _ = fs::remove_file(bin.join(node));
-            copy_program(&draft, &bin.join(node));
+            let _ = fs::remove_file(bin.join(format!("weather-forecast-{node}")));
+            copy_program(&draft, &bin.join(format!("weather-forecast-{node}")));
         }
         self.up();
         for (node, command, build) in [
@@ -91,7 +91,7 @@ impl Stand {
         ] {
             let process = self.process(node, command);
             let program = fs::read_link(format!("/proc/{process}/exe")).unwrap();
-            let wanted = fs::canonicalize(programs(build).join(node)).unwrap();
+            let wanted = fs::canonicalize(program_from(build, node)).unwrap();
             assert_eq!(program, wanted, "{node} {command}");
         }
     }
@@ -247,7 +247,10 @@ fn another_area_begins_beside_the_earlier_one() {
                 .arg("20")
                 .arg(programs("new").join(node))
                 .args(["run", "--lab"])
-                .args(["lab", "project", node].map(|name| config.join(format!("{name}.yaml"))))
+                .args(
+                    ["lab", "project", node]
+                        .map(|name| config.join(format!("weather-forecast-{name}.yaml"))),
+                )
                 .output()
                 .unwrap();
             assert!(!output.status.success(), "{node}: {}", text(&output));

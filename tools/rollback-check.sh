@@ -24,14 +24,19 @@ mkdir -p "$here/src-old" "$here/src-next" "$here/src-earlier"
 build() {
     (cd "$1" && CARGO_TARGET_DIR=$2 cargo build --quiet --offline --locked -p valley -p edge)
 }
+# Programs and settings of the earlier commits had short names.
 take() {
     mkdir -p "$here/$2"
-    cp "$1/debug/valley" "$1/debug/edge" "$here/$2/"
+    for node in valley edge; do
+        from=$1/debug/weather-forecast-$node
+        [ -e "$from" ] || from=$1/debug/$node
+        cp "$from" "$here/$2/weather-forecast-$node"
+    done
 }
 
 if [ -n "${OLD_PROGRAMS:-}" ]; then
     mkdir -p "$here/old"
-    cp "$OLD_PROGRAMS/valley" "$OLD_PROGRAMS/edge" "$here/old/"
+    for node in valley edge; do cp "$OLD_PROGRAMS/$node" "$here/old/weather-forecast-$node"; done
 else
     GIT_INDEX_FILE=$here/old.index git --work-tree="$here/src-old" read-tree --reset -u "$commit"
     grid=$here/src-old/crates/ala/src/geo/grid.rs object=$here/src-old/crates/ala/src/wire/object.rs
@@ -47,7 +52,10 @@ GIT_INDEX_FILE=$here/earlier.index git --work-tree="$here/src-earlier" read-tree
 build "$here/src-earlier" "$here/t-earlier"
 take "$here/t-earlier" earlier
 mkdir -p "$here/earlier/config"
-cp "$here/src-earlier/config/"*.yaml "$here/earlier/config/"
+for file in "$here/src-earlier/config/"*.yaml; do
+    name=$(basename "$file")
+    cp "$file" "$here/earlier/config/weather-forecast-${name#weather-forecast-}"
+done
 
 # Contents decide what is copied. Copied times would hide a change from cargo.
 rsync -rlpc --delete --exclude=/target --exclude=/var --exclude=/.git --exclude=/.claude \

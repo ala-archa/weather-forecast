@@ -51,7 +51,11 @@ impl Drop for Stand {
 impl Stand {
     fn new(name: &str) -> Self {
         let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"));
-        let mut config = load_valley(&dir.join("project.yaml"), &dir.join("valley.yaml")).unwrap();
+        let mut config = load_valley(
+            &dir.join("weather-forecast-project.yaml"),
+            &dir.join("weather-forecast-valley.yaml"),
+        )
+        .unwrap();
         let root = format!("valley-outing-report-{}-{name}", std::process::id());
         let root = std::env::temp_dir().join(root);
         let _ = fs::remove_dir_all(&root);
@@ -61,7 +65,7 @@ impl Stand {
             log: OutingLog::open(&root.join(DIRECTORY)).unwrap(),
             events: EventLog::open(&root).unwrap(),
             stations: Stations::open(&root, config.node.mode).unwrap(),
-            settings: load_window_eval(&dir.join("window-eval.yaml")).unwrap(),
+            settings: load_window_eval(&dir.join("weather-forecast-window-eval.yaml")).unwrap(),
             config,
         }
     }

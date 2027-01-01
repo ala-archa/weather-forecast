@@ -1,13 +1,13 @@
 version: 1
 mode: shadow
 stream: area7-shadow-v1
-root: /var/lib/ala
+root: /var/lib/weather-forecast
 clock_synced_file: null
 sync:
   listen: "127.0.0.1:9443"
-  server_cert: /run/credentials/ala/edge.pem
-  server_key: /run/credentials/ala/edge.key
-  ca: /etc/ala/sync-ca.pem
+  server_cert: /run/credentials/weather-forecast/edge.pem
+  server_key: /run/credentials/weather-forecast/edge.key
+  ca: /etc/weather-forecast/sync-ca.pem
   client_san: valley.test
 map:
   listen: "127.0.0.1:9080"

@@ -35,7 +35,11 @@ const POINTS: [Point; 9] = [
 
 pub fn config() -> Loaded<ValleySettings> {
     let config = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config"));
-    load_valley(&config.join("project.yaml"), &config.join("valley.yaml")).unwrap()
+    load_valley(
+        &config.join("weather-forecast-project.yaml"),
+        &config.join("weather-forecast-valley.yaml"),
+    )
+    .unwrap()
 }
 
 /// Directory that is removed after the test.

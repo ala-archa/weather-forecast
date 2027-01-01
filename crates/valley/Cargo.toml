@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "weather-forecast-valley"
+path = "src/main.rs"
+
 [dependencies]
 ala.workspace = true
 gdal.workspace = true

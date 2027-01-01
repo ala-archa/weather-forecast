@@ -37,9 +37,12 @@ impl Stand {
             .canonicalize()
             .map_err(|error| format!("{}: {error}", config.display()))?;
         let file = |name: &str| config.join(name);
-        let (project, lab) = (file("project.yaml"), file("lab.yaml"));
-        load_valley_in_lab(&project, &file("valley.yaml"), &lab)?;
-        load_edge_in_lab(&project, &file("edge.yaml"), &lab)?;
+        let (project, lab) = (
+            file("weather-forecast-project.yaml"),
+            file("weather-forecast-lab.yaml"),
+        );
+        load_valley_in_lab(&project, &file("weather-forecast-valley.yaml"), &lab)?;
+        load_edge_in_lab(&project, &file("weather-forecast-edge.yaml"), &lab)?;
         let lab = load_lab(&project, &lab)?.node;
         Ok(Self { config, lab })
     }

@@ -29,11 +29,15 @@ impl Drop for Server {
 }
 
 fn command(map: &Map, service: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_edge"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_weather-forecast-edge"));
     let config = map.edge.dir.join("config");
-    command
-        .arg(service)
-        .args(["project.yaml", "edge.yaml"].map(|name| config.join(name)));
+    command.arg(service).args(
+        [
+            "weather-forecast-project.yaml",
+            "weather-forecast-edge.yaml",
+        ]
+        .map(|name| config.join(name)),
+    );
     command
 }
 
@@ -41,10 +45,18 @@ fn command(map: &Map, service: &str) -> Command {
 fn node(test: &str) -> Map {
     let map = Map::start(test);
     let own = |name: &str| map.edge.dir.join(name).to_str().unwrap().to_owned();
-    map.edit("edge", "/var/lib/ala", &own("work"));
-    map.edit("edge", "/run/credentials/ala/edge.pem", &own("own.pem"));
-    map.edit("edge", "/run/credentials/ala/edge.key", &own("key.pem"));
-    map.edit("edge", "/etc/ala/sync-ca.pem", &own("own.pem"));
+    map.edit("edge", "/var/lib/weather-forecast", &own("work"));
+    map.edit(
+        "edge",
+        "/run/credentials/weather-forecast/edge.pem",
+        &own("own.pem"),
+    );
+    map.edit(
+        "edge",
+        "/run/credentials/weather-forecast/edge.key",
+        &own("key.pem"),
+    );
+    map.edit("edge", "/etc/weather-forecast/sync-ca.pem", &own("own.pem"));
     // Nobody listens there, a real server of the hut must not be asked by the tests.
     map.edit("edge", "http://127.0.0.1:9090", "http://127.0.0.1:1");
     map

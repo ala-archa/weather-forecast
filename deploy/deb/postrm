@@ -1,0 +1,4 @@
+#!/bin/sh
+# Neither the observations nor the keys are removed, not even by a purge.
+set -eu
+[ ! -d /run/systemd/system ] || systemctl daemon-reload

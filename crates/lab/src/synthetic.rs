@@ -16,7 +16,7 @@ use ala::wire::{
 
 use crate::Outcome;
 
-/// Corner of the grid of `config/project.yaml`.
+/// Corner of the grid of `config/weather-forecast-project.yaml`.
 pub const GRID: (u32, u32) = (459_531, 4_710_825);
 /// Row and column of the first cell of the specification in this grid.
 pub const SHIFT: u32 = 34;

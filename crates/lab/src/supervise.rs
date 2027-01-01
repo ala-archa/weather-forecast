@@ -224,7 +224,13 @@ fn start_process(stand: &Stand, places: &[Place], lab: &Path, wanted: &str) -> O
     let &(name, node, program, command) = process.ok_or("the process is not known")?;
     let place = places.iter().find(|place| place.name == node);
     let place = place.ok_or("the place is not known")?;
-    let mut child = start_node(stand, place, &lab.with_file_name(program), name, command)?;
+    let mut child = start_node(
+        stand,
+        place,
+        &lab.with_file_name(format!("weather-forecast-{program}")),
+        name,
+        command,
+    )?;
     wait_ready(&mut child, NODE_TIMEOUT)
         .map_err(|error| format!("{name} did not start, {error}, see its log"))?;
     Ok(child)
@@ -248,11 +254,17 @@ fn start_node(
         .args(["--cpu-list", &cpus.join(",")])
         .arg(program)
         .args([subcommand, "--lab"])
-        .arg(stand.config.join("lab.yaml"))
-        .arg(stand.config.join("project.yaml"))
-        .arg(stand.config.join(format!("{}.yaml", place.name)));
+        .arg(stand.config.join("weather-forecast-lab.yaml"))
+        .arg(stand.config.join("weather-forecast-project.yaml"))
+        .arg(
+            stand
+                .config
+                .join(format!("weather-forecast-{}.yaml", place.name)),
+        );
     for experiment in ["temp-eval", "window-eval"] {
-        let file = stand.config.join(format!("{experiment}.yaml"));
+        let file = stand
+            .config
+            .join(format!("weather-forecast-{experiment}.yaml"));
         if name == "valley" && file.exists() {
             command.arg(format!("--{experiment}")).arg(file);
         }

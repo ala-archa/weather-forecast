@@ -25,7 +25,7 @@ IN_TIME = timedelta(seconds=480)
 # The hut looks at its sensor every minute.
 GAP = timedelta(seconds=150)
 MEMORY_KIB = 512 * 1024
-SERVICES = "ala-edge.service", "ala-map.service"
+SERVICES = "weather-forecast-edge.service", "weather-forecast-map.service"
 HUT_COLUMNS = {
     "utc", "boot", "synced", "state", "seq", "edge_rss_kib", "edge_peak_kib", "map_rss_kib",
     "map_peak_kib", "available_kib", "load_5", "free_kib", "state_kib", "throttled",
@@ -354,7 +354,7 @@ class Report:
             down, off, last, boots = {}, {}, {}, self.all.boot_ends()
             for one in self.journal:
                 unit, text = one["unit"], one["text"]
-                if unit not in (*SERVICES, "ala-clock.service"):
+                if unit not in (*SERVICES, "weather-forecast-clock.service"):
                     continue
                 before = last.get(unit)
                 if before and before["boot"] != one["boot"]:
@@ -960,7 +960,7 @@ class Report:
         if self.lost is None:
             return self.decide(what, UNKNOWN, "нет баз наблюдений обеих сторон")
         done = any(one == two for one, two in zip(names, names[2:]))
-        why = "версии: " + " → ".join(one.removeprefix("ala-edge-") for one in names)
+        why = "версии: " + " → ".join(one.removeprefix("weather-forecast-edge-") for one in names)
         self.decide(what, YES if done and not self.lost_releases() and not self.lost else NO, why)
 
     def reasons_to_stop(self):

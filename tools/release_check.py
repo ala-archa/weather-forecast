@@ -18,7 +18,7 @@ import traceback
 import urllib.request
 from pathlib import Path
 
-OPT = Path("/opt/ala")
+OPT = Path("/opt/weather-forecast")
 STATE = Path("/srv/state")
 TOOLS = Path("/srv/tools")
 UNITS = Path("/srv/units")
@@ -45,7 +45,7 @@ case $verb in
     reset-failed) rm -f "$run/$unit.restarts" ;;
     restart)
         stop
-        command=$(sed -n 's/^ExecStart=//p' "$ALA_UNITS_DIR/$unit")
+        command=$(sed -n 's/^ExecStart=//p' "$WEATHER_FORECAST_UNITS_DIR/$unit")
         # systemd starts them itself, they get neither the lock nor the ignored signals.
         env --default-signal=HUP,INT,TERM setsid $command >>"$run/$unit.log" 2>&1 </dev/null 9>&- &
         echo $! > "$run/$unit" ;;
@@ -110,7 +110,7 @@ def status():
                 return json.load(one)
         except OSError:
             time.sleep(0.1)
-    raise AssertionError("the map does not answer: " + log("ala-map.service"))
+    raise AssertionError("the map does not answer: " + log("weather-forecast-map.service"))
 
 
 def log(unit):
@@ -130,12 +130,12 @@ def calls(authority, client):
 
 
 def settle(config):
-    text = (config / "edge.yaml").read_text()
+    text = (config / "weather-forecast-edge.yaml").read_text()
     # As YAML allows to write it.
-    text = text.replace("root: /var/lib/ala", f'root: "{STATE}"  # the card')
-    text = text.replace("/run/credentials/ala-edge.service", str(SECRETS / "node"))
-    text = text.replace("/etc/ala/sync-ca.pem", str(SECRETS / "node/ca.pem"))
-    (config / "edge.yaml").write_text(text)
+    text = text.replace("root: /var/lib/weather-forecast", f'root: "{STATE}"  # the card')
+    text = text.replace("/run/credentials/weather-forecast-edge.service", str(SECRETS / "node"))
+    text = text.replace("/etc/weather-forecast/sync-ca.pem", str(SECRETS / "node/ca.pem"))
+    (config / "weather-forecast-edge.yaml").write_text(text)
 
 
 def certify(side, authorities):
@@ -145,9 +145,9 @@ def certify(side, authorities):
     for name in ("edge.pem", "edge.key"):
         shutil.copy(SECRETS / side / name, node / name)
     (node / "ca.pem").write_text("".join((SECRETS / f"{one}.pem").read_text() for one in authorities))
-    sh("systemctl", "restart", "ala-edge.service")
+    sh("systemctl", "restart", "weather-forecast-edge.service")
     time.sleep(1)
-    sh("systemctl", "is-active", "ala-edge.service")
+    sh("systemctl", "is-active", "weather-forecast-edge.service")
 
 
 def main():
@@ -162,10 +162,10 @@ def main():
     tool("timedatectl", TIMEDATECTL)
     # The units get it from systemd.
     sh("mount", "-t", "tmpfs", "tmpfs", "/run")
-    Path("/run/ala-clock").mkdir()
+    Path("/run/weather-forecast-clock").mkdir()
     tool("systemctl", SYSTEMCTL)
-    os.environ.update(PATH=f"{TOOLS}:{os.environ['PATH']}", ALA_UNITS_DIR=str(UNITS),
-                      ALA_SETTLE_S="2", ALA_SPARE_KIB="1024")
+    os.environ.update(PATH=f"{TOOLS}:{os.environ['PATH']}", WEATHER_FORECAST_UNITS_DIR=str(UNITS),
+                      WEATHER_FORECAST_SETTLE_S="2", WEATHER_FORECAST_SPARE_KIB="1024")
     for side in ("old", "new"):
         sh("sh", authority, str(SECRETS / side))
         shutil.copy(SECRETS / side / "test-ca.pem", SECRETS / f"{side}.pem")
@@ -188,7 +188,7 @@ def main():
     # A changed file is noticed, and nothing is installed.
     broken = Path("/srv/broken") / first
     shutil.copytree(unpacked / first, broken)
-    with (broken / "bin/edge").open("ab") as one:
+    with (broken / "bin/weather-forecast-edge").open("ab") as one:
         one.write(b"\0")
     assert "is damaged" in install("add", str(broken), ok=False)
     assert not (OPT / "versions").exists()
@@ -212,8 +212,8 @@ def main():
 
     install("add", str(unpacked / second))
     # The settings of the node went along.
-    assert str(STATE) in (OPT / "versions" / second / "config/edge.yaml").read_text()
-    config = OPT / "versions" / second / "config/edge.yaml"
+    assert str(STATE) in (OPT / "versions" / second / "config/weather-forecast-edge.yaml").read_text()
+    config = OPT / "versions" / second / "config/weather-forecast-edge.yaml"
     good = config.read_text()
     config.write_text(good + "unheard: 1\n")
     assert "does not accept" in install("use", second, ok=False)
@@ -221,7 +221,7 @@ def main():
     config.write_text(good)
 
     # A program that stops at once is taken back without a word of the operator.
-    binary = OPT / "versions" / second / "bin/edge"
+    binary = OPT / "versions" / second / "bin/weather-forecast-edge"
     whole = binary.read_bytes()
     binary.write_text('#!/bin/sh\n[ "$1" = check-config ]\n')
     assert f"{first} is back" in install("use", second, ok=False)
@@ -232,21 +232,21 @@ def main():
     binary.write_bytes(whole)
 
     # No space for the copy of the state.
-    os.environ["ALA_SPARE_KIB"] = str(1 << 40)
+    os.environ["WEATHER_FORECAST_SPARE_KIB"] = str(1 << 40)
     assert "nothing is changed" in install("use", second, ok=False)
-    os.environ["ALA_SPARE_KIB"] = "1024"
+    os.environ["WEATHER_FORECAST_SPARE_KIB"] = "1024"
     assert f"current {first}" in install("show")
     assert status()["state"] == "empty"
     print("three bad switches have changed nothing")
 
     # A unit that could not be written whole is not left in its place.
-    unit = OPT / "versions" / second / "units/ala-edge.service"
+    unit = OPT / "versions" / second / "units/weather-forecast-edge.service"
     usual = unit.read_text()
     unit.write_text(usual + "# another\n")
     tool("cp", HALF)
     assert f"{first} is back" in install("use", second, ok=False)
     (TOOLS / "cp").unlink()
-    assert (UNITS / "ala-edge.service").read_text() == usual
+    assert (UNITS / "weather-forecast-edge.service").read_text() == usual
     assert not list(UNITS.glob(".*"))
     assert status()["state"] == "empty"
     unit.write_text(usual)
@@ -276,7 +276,7 @@ def main():
 
     # The power is lost while the new version has not shown yet that it works.
     def lose_power():
-        os.environ["ALA_SETTLE_S"] = "60"
+        os.environ["WEATHER_FORECAST_SETTLE_S"] = "60"
         lost = subprocess.Popen(["sh", str(TOOLS / "install.sh"), "use", second],
                                 start_new_session=True)
         while "unchecked" not in install("show"):
@@ -284,7 +284,7 @@ def main():
             time.sleep(0.05)
         os.killpg(lost.pid, signal.SIGKILL)
         lost.wait()
-        os.environ["ALA_SETTLE_S"] = "2"
+        os.environ["WEATHER_FORECAST_SETTLE_S"] = "2"
         assert install("show").startswith(f"current {second}\nprevious ")
 
     (OPT / "previous").unlink()
@@ -308,7 +308,7 @@ def main():
     # A power loss has left a link half way, and the old version was between two attempts
     # to start, so systemd remembers their number.
     (OPT / ".previous.new").symlink_to("versions/nothing")
-    Path("/srv/run/ala-edge.service.restarts").write_text("7")
+    Path("/srv/run/weather-forecast-edge.service.restarts").write_text("7")
     install("use", second)
     assert (OPT / "state-before-switch").stat().st_mode & 0o77 == 0
     kept = sqlite3.connect(OPT / "state-before-switch/state.db")
@@ -376,7 +376,7 @@ def main():
     certify("new", ["new"])
     assert calls("new", "new") and not calls("new", "old")
     print("the authority is changed without a break")
-    for unit in ("ala-clock.service", "ala-edge.service", "ala-map.service"):
+    for unit in ("weather-forecast-clock.service", "weather-forecast-edge.service", "weather-forecast-map.service"):
         sh("systemctl", "stop", unit)
         assert "panicked" not in log(unit)
 

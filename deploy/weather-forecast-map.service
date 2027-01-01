@@ -1,14 +1,12 @@
 [Unit]
-Description=Ala-Archa hut node: journal and receiver
+Description=Weather forecast, node on the spot: map
 After=network.target
 StartLimitIntervalSec=0
 
 [Service]
-User=ala
-Group=ala
-LoadCredential=edge.pem:/etc/ala/secrets/edge.pem
-LoadCredential=edge.key:/etc/ala/secrets/edge.key
-ExecStart=/opt/ala/current/bin/edge run /opt/ala/current/config/project.yaml /opt/ala/current/config/edge.yaml
+User=weather-forecast
+Group=weather-forecast
+ExecStart=/opt/weather-forecast/current/bin/weather-forecast-edge map /opt/weather-forecast/current/config/weather-forecast-project.yaml /opt/weather-forecast/current/config/weather-forecast-edge.yaml
 Restart=always
 RestartSec=5
 UMask=0077
@@ -25,7 +23,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-ReadWritePaths=/var/lib/ala
+ReadWritePaths=/var/lib/weather-forecast
 CPUQuota=200%
 MemoryMax=512M
 

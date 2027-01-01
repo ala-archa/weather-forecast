@@ -16,18 +16,18 @@ sh tools/package.sh edge "$arm" check "$out/arm"
 wait "$again" || { tail -20 "$out/again.log" >&2; exit 1; }
 cmp "$out"/arm/*.tar.gz "$out"/again/*.tar.gz
 tar -tzvf "$(ls "$out"/arm/*.tar.gz)"
-program=$(ls "$out"/arm/*/bin/edge)
+program=$(ls "$out"/arm/*/bin/weather-forecast-edge)
 # No interpreter means that no library of the system is needed.
 if readelf -l "$program" | grep INTERP; then
     echo "the program of the hut needs libraries of the system" >&2
     exit 1
 fi
 qemu-aarch64 "$program" --version
-qemu-aarch64 "$program" check-config "$out"/arm/*/config/project.yaml "$out"/arm/*/config/edge.yaml
+qemu-aarch64 "$program" check-config "$out"/arm/*/config/weather-forecast-project.yaml "$out"/arm/*/config/weather-forecast-edge.yaml
 sh tools/package.sh valley x86_64-unknown-linux-gnu check "$out/valley"
-"$out"/valley/*/bin/valley --version | grep "sources check)"
-"$out"/valley/*/bin/valley check-config \
-    "$out"/valley/*/config/project.yaml "$out"/valley/*/config/valley.yaml
+"$out"/valley/*/bin/weather-forecast-valley --version | grep "sources check)"
+"$out"/valley/*/bin/weather-forecast-valley check-config \
+    "$out"/valley/*/config/weather-forecast-project.yaml "$out"/valley/*/config/weather-forecast-valley.yaml
 mkdir "$out/two"
 for sources in first second; do
     sh tools/package.sh edge x86_64-unknown-linux-gnu "$sources" "$out/$sources"

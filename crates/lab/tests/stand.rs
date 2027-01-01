@@ -29,7 +29,7 @@ mod rollback;
 
 use library::{Library, Parts, UNKNOWN};
 
-const LAB: &str = env!("CARGO_BIN_EXE_lab");
+const LAB: &str = env!("CARGO_BIN_EXE_weather-forecast-lab");
 const SPEC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../doc/ala-archa-rust-spec-v1.0"
@@ -59,6 +59,11 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// Program of the workspace, beside that of the stand.
+fn program_of(node: &str) -> PathBuf {
+    Path::new(LAB).with_file_name(format!("weather-forecast-{node}"))
+}
+
 /// Stand of one test, stopped even when the test fails.
 struct Stand {
     dir: PathBuf,
@@ -67,7 +72,7 @@ struct Stand {
 impl Stand {
     fn prepared(test: &str) -> Self {
         for node in ["valley", "edge"] {
-            let file = Path::new(LAB).with_file_name(node);
+            let file = program_of(node);
             assert!(file.is_file(), "build the whole workspace first");
         }
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
@@ -76,10 +81,16 @@ impl Stand {
         }
         fs::create_dir_all(dir.join("config")).unwrap();
         for name in ["project", "valley", "edge", "lab"] {
-            let text = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
+            let text =
+                fs::read_to_string(format!("{REPOSITORY}/config/weather-forecast-{name}.yaml"))
+                    .unwrap();
             let text = text.replace("root: ../var/lab", "root: ../state");
             let text = text.replace("../geo/", &format!("{REPOSITORY}/geo/"));
-            fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
+            fs::write(
+                dir.join(format!("config/weather-forecast-{name}.yaml")),
+                text,
+            )
+            .unwrap();
         }
         // T17 and J22: the same scenarios with both experiments in the shadow.
         if std::env::var_os("LAB_SHADOW").is_some() {
@@ -145,12 +156,11 @@ impl Stand {
 
     /// Program of the build that this stand runs, usually that of the workspace.
     fn program(&self, name: &str) -> PathBuf {
-        let own = self.dir.join("bin").join(name);
-        if own.exists() {
-            own
-        } else {
-            Path::new(LAB).with_file_name(name)
-        }
+        let own = self
+            .dir
+            .join("bin")
+            .join(format!("weather-forecast-{name}"));
+        if own.exists() { own } else { program_of(name) }
     }
 
     fn lab(&self, command: &str, args: &[&str]) -> Output {
@@ -218,7 +228,9 @@ impl Stand {
 
     /// Changes the configuration of the stopped stand.
     fn configure(&self, name: &str, changes: &[(&str, &str)]) {
-        let file = self.dir.join(format!("config/{name}.yaml"));
+        let file = self
+            .dir
+            .join(format!("config/weather-forecast-{name}.yaml"));
         let mut text = fs::read_to_string(&file).unwrap();
         for (old, new) in changes {
             assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -269,9 +281,12 @@ impl Stand {
 
     fn import_to(&self, node: &str, release: &str) {
         let config = self.dir.join("config");
-        let output = Command::new(Path::new(LAB).with_file_name(node))
+        let output = Command::new(program_of(node))
             .args(["import", "--lab"])
-            .args(["lab", "project", node].map(|name| config.join(format!("{name}.yaml"))))
+            .args(
+                ["lab", "project", node]
+                    .map(|name| config.join(format!("weather-forecast-{name}.yaml"))),
+            )
             .arg(release)
             .output()
             .unwrap();
@@ -566,7 +581,10 @@ fn experiments_do_not_depend_on_each_other() {
     let example = |name: &str| fs::read_to_string(format!("{REPOSITORY}/config/{name}")).unwrap();
     let shadow = |text: &str| text.replace("mode: \"off\"", "mode: shadow");
     let publish = |text: &str| text.replace("mode: \"off\"", "mode: publish");
-    let (temperature, window) = (example("temp-eval.yaml"), example("window-eval.yaml"));
+    let (temperature, window) = (
+        example("weather-forecast-temp-eval.yaml"),
+        example("weather-forecast-window-eval.yaml"),
+    );
     let (off, on) = ("is off\n", "is in shadow, ");
     let mut before = None;
     let states = [
@@ -584,8 +602,16 @@ fn experiments_do_not_depend_on_each_other() {
     let mut seq = 0;
     let mut is_evaluated = false;
     for (temperature, its_state, window, state) in states {
-        fs::write(stand.dir.join("config/temp-eval.yaml"), temperature).unwrap();
-        fs::write(stand.dir.join("config/window-eval.yaml"), window).unwrap();
+        fs::write(
+            stand.dir.join("config/weather-forecast-temp-eval.yaml"),
+            temperature,
+        )
+        .unwrap();
+        fs::write(
+            stand.dir.join("config/weather-forecast-window-eval.yaml"),
+            window,
+        )
+        .unwrap();
         // A delivery takes most of the time, the first and the last state are enough.
         if seq == 0 || state == "is off: " {
             seq += 1;
@@ -810,11 +836,11 @@ fn state_belongs_to_one_process() {
 
     let config = stand.dir.join("config");
     for node in ["valley", "edge"] {
-        let output = Command::new(Path::new(LAB).with_file_name(node))
+        let output = Command::new(program_of(node))
             .args(["run", "--lab"])
-            .arg(config.join("lab.yaml"))
-            .arg(config.join("project.yaml"))
-            .arg(config.join(format!("{node}.yaml")))
+            .arg(config.join("weather-forecast-lab.yaml"))
+            .arg(config.join("weather-forecast-project.yaml"))
+            .arg(config.join(format!("weather-forecast-{node}.yaml")))
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
@@ -876,7 +902,7 @@ fn unsupported_arguments_are_rejected() {
     for args in [&[][..], &["up"], &["advance", "config", "-1"], &["reset"]] {
         let output = Command::new(LAB).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(text(&output).starts_with("Usage: lab"));
+        assert!(text(&output).starts_with("Usage: weather-forecast-lab"));
     }
 }
 
@@ -2185,7 +2211,10 @@ fn published_release_does_not_depend_on_the_candidates() {
     assert!(!own.is_empty());
 
     // Every copy goes on from the same inputs, they are in the catalog already.
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
+    let example = fs::read_to_string(format!(
+        "{REPOSITORY}/config/weather-forecast-temp-eval.yaml"
+    ))
+    .unwrap();
     let shadow = shadow_settings();
     let copy = |name: &str, settings: &str| {
         let dir = original.dir.with_file_name(format!("candidates-{name}"));
@@ -2195,7 +2224,7 @@ fn published_release_does_not_depend_on_the_candidates() {
         let (from, to) = (original.dir.display(), dir.display());
         assert!(sh(&format!("cp -a '{from}' '{to}'")).status.success());
         fs::remove_dir_all(dir.join("state/models")).unwrap();
-        fs::write(dir.join("config/temp-eval.yaml"), settings).unwrap();
+        fs::write(dir.join("config/weather-forecast-temp-eval.yaml"), settings).unwrap();
         Stand { dir }
     };
     let off = copy("off", &example);
@@ -2304,7 +2333,11 @@ fn wind_over_the_relief_is_switched_on_and_off_again() {
     let both = [&stand, &twin];
 
     // Nothing is left of the wind, so it cannot be mistaken for the usual one.
-    let config = ["project.yaml", "valley.yaml"].map(|name| stand.dir.join("config").join(name));
+    let config = [
+        "weather-forecast-project.yaml",
+        "weather-forecast-valley.yaml",
+    ]
+    .map(|name| stand.dir.join("config").join(name));
     let grid = load_valley(&config[0], &config[1]).unwrap();
     let calm: Parts = (0.0, 0.0, 0.0, 0);
     let mut library = Library::even(grid.project.area.grid(), &[calm; 8]);
@@ -2384,8 +2417,17 @@ fn published_release_does_not_depend_on_the_outings() {
     let ensembles = ("ensembles: [ifs_ens025, gefs025]", "ensembles: [gefs025]");
     original.configure("project", &[ensembles]);
     // Whatever LAB_SHADOW says, only the copies begin with the outings.
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/window-eval.yaml")).unwrap();
-    fs::write(original.dir.join("config/window-eval.yaml"), &example).unwrap();
+    let example = fs::read_to_string(format!(
+        "{REPOSITORY}/config/weather-forecast-window-eval.yaml"
+    ))
+    .unwrap();
+    fs::write(
+        original
+            .dir
+            .join("config/weather-forecast-window-eval.yaml"),
+        &example,
+    )
+    .unwrap();
     original.up();
     original.wait_for(FIRST_RUN);
     original.advance(11);
@@ -2403,7 +2445,11 @@ fn published_release_does_not_depend_on_the_outings() {
         let (from, to) = (original.dir.display(), dir.display());
         assert!(sh(&format!("cp -a '{from}' '{to}'")).status.success());
         fs::remove_dir_all(dir.join("state/models")).unwrap();
-        fs::write(dir.join("config/window-eval.yaml"), settings).unwrap();
+        fs::write(
+            dir.join("config/weather-forecast-window-eval.yaml"),
+            settings,
+        )
+        .unwrap();
         Stand { dir }
     };
     let off = copy("off", &example);
@@ -2477,11 +2523,18 @@ fn published_release_does_not_depend_on_the_outings() {
 #[test]
 fn outings_and_then_their_ensemble_are_switched_off_and_on_again() {
     let stand = Stand::with_models("collection");
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/window-eval.yaml")).unwrap();
+    let example = fs::read_to_string(format!(
+        "{REPOSITORY}/config/weather-forecast-window-eval.yaml"
+    ))
+    .unwrap();
     let calculate = |is_on: bool| {
         let shadow = example.replace("mode: \"off\"", "mode: shadow");
         let settings = if is_on { &shadow } else { &example };
-        fs::write(stand.dir.join("config/window-eval.yaml"), settings).unwrap();
+        fs::write(
+            stand.dir.join("config/weather-forecast-window-eval.yaml"),
+            settings,
+        )
+        .unwrap();
     };
     // How often the release uses the ensemble and what the map says about the chances.
     let ensemble = |seq: u64| {
@@ -2657,15 +2710,24 @@ fn add_ensemble(stand: &Stand, run: &str, ready: &str) -> HashSet<Sha256Digest> 
 /// Turns both experiments on.
 fn write_shadows(stand: &Path) {
     for name in ["temp-eval", "window-eval"] {
-        let example = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
+        let example =
+            fs::read_to_string(format!("{REPOSITORY}/config/weather-forecast-{name}.yaml"))
+                .unwrap();
         let shadow = example.replace("mode: \"off\"", "mode: shadow");
         assert_ne!(shadow, example);
-        fs::write(stand.join(format!("config/{name}.yaml")), shadow).unwrap();
+        fs::write(
+            stand.join(format!("config/weather-forecast-{name}.yaml")),
+            shadow,
+        )
+        .unwrap();
     }
 }
 
 fn shadow_settings() -> String {
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/temp-eval.yaml")).unwrap();
+    let example = fs::read_to_string(format!(
+        "{REPOSITORY}/config/weather-forecast-temp-eval.yaml"
+    ))
+    .unwrap();
     assert!(example.contains("mode: \"off\""));
     example.replace("mode: \"off\"", "mode: shadow")
 }
@@ -2709,7 +2771,10 @@ fn another_stream_begins_beside_the_first_one() {
             .arg("20")
             .arg(stand.program(node))
             .args(["run", "--lab"])
-            .args(["lab", "project", node].map(|name| config.join(format!("{name}.yaml"))))
+            .args(
+                ["lab", "project", node]
+                    .map(|name| config.join(format!("weather-forecast-{name}.yaml"))),
+            )
             .output()
             .unwrap();
         assert!(!output.status.success());

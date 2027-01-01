@@ -1,19 +1,19 @@
 version: 1
 mode: shadow
 stream: area7-shadow-v1
-root: /srv/ala
+root: /srv/weather-forecast
 clock_synced_file: null
 threads: 20
 memory_mib: 43008
 terrain:
-  geodata_dir: /srv/ala-geodata
+  geodata_dir: /srv/weather-forecast-geodata
   min_valid_pct: 80
 network:
   all_mbit_s: 40
   nwp_mbit_s: 32
   quota_bytes_24h: 50000000000
   nwp_bytes_24h: 42000000000
-  earthdata_token_file: /run/credentials/ala/earthdata
+  earthdata_token_file: /run/credentials/weather-forecast/earthdata
 sources:
   gfs025: false
   icon13: false
@@ -30,9 +30,9 @@ sources:
   sentinel2_poll_hours: 6
 link:
   url: https://edge.test:9443/sync/v1
-  client_cert: /run/credentials/ala/server.pem
-  client_key: /run/credentials/ala/server.key
-  ca: /etc/ala/sync-ca.pem
+  client_cert: /run/credentials/weather-forecast/server.pem
+  client_key: /run/credentials/weather-forecast/server.key
+  ca: /etc/weather-forecast/sync-ca.pem
   rate_bps: 800000
   poll_seconds: 120
   block_bytes: 262144

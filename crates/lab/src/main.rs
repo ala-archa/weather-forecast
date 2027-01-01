@@ -22,15 +22,15 @@ use lab::synthetic::{Ground, Release};
 
 const USAGE_ERROR: u8 = 2;
 const USAGE: &str = "\
-Usage: lab prepare <config-dir> <spec-dir>
-       lab fixtures <config-dir>
-       lab up <config-dir>
-       lab status <config-dir>
-       lab advance <config-dir> <seconds>
-       lab link <config-dir> <up|down>
-       lab valley <config-dir> <on|off>
-       lab down <config-dir>
-       lab release <config-dir> <new-dir>";
+Usage: weather-forecast-lab prepare <config-dir> <spec-dir>
+       weather-forecast-lab fixtures <config-dir>
+       weather-forecast-lab up <config-dir>
+       weather-forecast-lab status <config-dir>
+       weather-forecast-lab advance <config-dir> <seconds>
+       weather-forecast-lab link <config-dir> <up|down>
+       weather-forecast-lab valley <config-dir> <on|off>
+       weather-forecast-lab down <config-dir>
+       weather-forecast-lab release <config-dir> <new-dir>";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

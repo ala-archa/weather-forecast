@@ -9,8 +9,8 @@
                                                 calculated, --repeats 6 is enough
     python3 -B tools/perf.py delivery PROFILE   30 deliveries over a slow link, see PROFILES
     python3 -B tools/perf.py map [RELEASE]      the map alone, also for the RPi. It needs only
-                                                target/release/edge and a RELEASE, or
-                                                target/release/lab to make one, not `prepare`
+                                                target/release/weather-forecast-edge and a RELEASE, or
+                                                target/release/weather-forecast-lab to make one, not `prepare`
     python3 -B tools/perf.py client URL         only the clients, from another computer
     python3 -B tools/perf.py report             tables out of target/perf/*.jsonl
 
@@ -165,7 +165,7 @@ def find(program, command, config):
             args = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
         except OSError:
             continue
-        if args[0].endswith(f"/{program}") and command in args and str(config) in "\0".join(args):
+        if args[0].endswith(f"/weather-forecast-{program}") and command in args and str(config) in "\0".join(args):
             return int(entry.name)
     raise SystemExit(f"{program} {command} is not running")
 
@@ -301,14 +301,14 @@ class Stand:
         shutil.rmtree(self.dir, ignore_errors=True)
         self.config.mkdir(parents=True)
         for name in ("project", "valley", "edge", "lab"):
-            text = (ROOT / f"config/{name}.yaml").read_text()
+            text = (ROOT / f"config/weather-forecast-{name}.yaml").read_text()
             text = text.replace("root: ../var/lab", "root: ../state")
             text = text.replace("../geo/", f"{ROOT}/geo/")
             for old, new in changes.get(name, {}).items():
                 if text.count(old) != 1:
-                    raise SystemExit(f"{name}.yaml: {old!r} is not there once")
+                    raise SystemExit(f"weather-forecast-{name}.yaml: {old!r} is not there once")
                 text = text.replace(old, new)
-            (self.config / f"{name}.yaml").write_text(text)
+            (self.config / f"weather-forecast-{name}.yaml").write_text(text)
         self.lab("prepare", SPEC)
         # The runs of the stand itself are too small to measure anything.
         shutil.rmtree(self.state / "models")
@@ -334,7 +334,7 @@ class Stand:
         (self.state / "clock.json").write_text(json.dumps(clock))
 
     def lab(self, command, *args):
-        return run(PROGRAMS / "lab", command, self.config, *args)
+        return run(PROGRAMS / "weather-forecast-lab", command, self.config, *args)
 
     def pid(self, program, command):
         return find(program, command, self.config)
@@ -375,7 +375,7 @@ def synthetic():
     if not (made / "manifest.json").exists():
         shutil.rmtree(made, ignore_errors=True)
         OUT.mkdir(parents=True, exist_ok=True)
-        run(PROGRAMS / "lab", "release", ROOT / "config", made)
+        run(PROGRAMS / "weather-forecast-lab", "release", ROOT / "config", made)
     return made
 
 
@@ -475,10 +475,10 @@ def prepared(name):
     """A stand with all the fields, "off" or "shadow"."""
     stand = Stand(OUT / "full").copy(OUT / name)
     for experiment in ("temp-eval", "window-eval"):
-        text = (ROOT / f"config/{experiment}.yaml").read_text()
+        text = (ROOT / f"config/weather-forecast-{experiment}.yaml").read_text()
         if name == "shadow":
             text = text.replace('mode: "off"', "mode: shadow")
-        (stand.config / f"{experiment}.yaml").write_text(text)
+        (stand.config / f"weather-forecast-{experiment}.yaml").write_text(text)
     return stand
 
 
@@ -632,13 +632,13 @@ def network(pid):
 def one_delivery(number, args):
     rate, delay_ms, loss = PROFILES[args.profile]
     stand = Stand(OUT / "empty").copy(OUT / f"delivery-{number}")
-    lab = stand.config / "lab.yaml"
+    lab = stand.config / "weather-forecast-lab.yaml"
     if args.profile == "breaks":
         lab.write_text(lab.read_text().replace("fail_after_blocks: 0", "fail_after_blocks: 7"))
     source = Path(args.release).resolve() if args.release else synthetic()
     release, sizes = release_for(stand, source, args.plain)
-    files = [stand.config / f"{name}.yaml" for name in ("lab", "project", "valley")]
-    run(PROGRAMS / "valley", "import", "--lab", *files, release)
+    files = [stand.config / f"weather-forecast-{name}.yaml" for name in ("lab", "project", "valley")]
+    run(PROGRAMS / "weather-forecast-valley", "import", "--lab", *files, release)
     stand.lab("link", "down")
     # The relay and the server take their speed from the same setting. The relay starts with
     # a fast one, so that only the server itself keeps to the limit.
@@ -724,16 +724,16 @@ def map_alone(args):
     config.mkdir(parents=True)
     (directory / "state").mkdir()
     for name in ("project", "edge", "lab"):
-        text = (ROOT / f"config/{name}.yaml").read_text()
+        text = (ROOT / f"config/weather-forecast-{name}.yaml").read_text()
         text = text.replace("root: ../var/lab", "root: ../state").replace("../geo/", f"{ROOT}/geo/")
-        (config / f"{name}.yaml").write_text(text.replace("127.0.0.1:9080", f"127.0.0.1:{args.port}"))
+        (config / f"weather-forecast-{name}.yaml").write_text(text.replace("127.0.0.1:9080", f"127.0.0.1:{args.port}"))
     manifest = json.loads((source / "manifest.json").read_text())
     # The hour must not change during the series, so everything begins early in it.
     anchor = seconds(manifest["anchor"])
     manifest["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(anchor + 60))
     clock = {"offset_s": anchor + 120 - int(time.time()), "advanced_s": 0}
     (directory / "state/clock.json").write_text(json.dumps(clock))
-    files = [config / f"{name}.yaml" for name in ("lab", "project", "edge")]
+    files = [config / f"weather-forecast-{name}.yaml" for name in ("lab", "project", "edge")]
     cpus = sorted(os.sched_getaffinity(0))
     # On a computer with few processors the clients share them with the map.
     own, rest = cpus[:EDGE_CPUS], cpus[EDGE_CPUS:] or cpus
@@ -746,7 +746,7 @@ def map_alone(args):
         for entry in manifest["objects"]:
             (new / f"{entry['id']}.zst").symlink_to(source / f"{entry['id']}.zst")
         (new / "manifest.json").write_text(json.dumps(dict(manifest, seq=seq)))
-        run(PROGRAMS / "edge", "import", "--lab", *files, new)
+        run(PROGRAMS / "weather-forecast-edge", "import", "--lab", *files, new)
 
     address, seq = f"127.0.0.1:{args.port}", 1
     install(seq)
@@ -903,7 +903,7 @@ def main():
     one = command("map", map_alone, True, True)
     one.add_argument("release", nargs="?")
     one.add_argument("--port", type=int, default=19080)
-    one.add_argument("--edge", default=PROGRAMS / "edge", help="another build of the map")
+    one.add_argument("--edge", default=PROGRAMS / "weather-forecast-edge", help="another build of the map")
     one.add_argument("--name", default="map", help="of the file with the results")
     one = command("client", client)
     one.add_argument("url")

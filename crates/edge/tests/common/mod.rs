@@ -29,9 +29,15 @@ impl Edge {
         fs::create_dir_all(dir.join("config")).unwrap();
         fs::create_dir_all(dir.join("state")).unwrap();
         for name in ["project", "edge", "lab"] {
-            let text = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
+            let text =
+                fs::read_to_string(format!("{REPOSITORY}/config/weather-forecast-{name}.yaml"))
+                    .unwrap();
             let text = text.replace("root: ../var/lab", "root: ../state");
-            fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
+            fs::write(
+                dir.join(format!("config/weather-forecast-{name}.yaml")),
+                text,
+            )
+            .unwrap();
         }
         let start = "2026-01-01T00:02:00Z".parse().unwrap();
         LabClock::create(dir.join("state/clock.json"), start).unwrap();
@@ -47,10 +53,11 @@ impl Edge {
     /// The program with the configuration of this stand.
     pub fn on_stand(&self, subcommand: &str) -> Command {
         let config = self.dir.join("config");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_edge"));
-        command
-            .args([subcommand, "--lab"])
-            .args(["lab", "project", "edge"].map(|name| config.join(format!("{name}.yaml"))));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_weather-forecast-edge"));
+        command.args([subcommand, "--lab"]).args(
+            ["lab", "project", "edge"]
+                .map(|name| config.join(format!("weather-forecast-{name}.yaml"))),
+        );
         command
     }
 

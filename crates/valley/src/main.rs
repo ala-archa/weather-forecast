@@ -67,7 +67,7 @@ fn main() -> ExitCode {
         [flag] if flag == "--version" => {
             println!(
                 "{} {} (package schema {}, sources {SOURCES})",
-                env!("CARGO_PKG_NAME"),
+                env!("CARGO_BIN_NAME"),
                 env!("CARGO_PKG_VERSION"),
                 ala::PACKAGE_SCHEMA
             );
@@ -204,46 +204,56 @@ fn load(
 }
 
 fn usage() -> ExitCode {
-    eprintln!("Usage: valley --version");
-    eprintln!("       valley check-config <project.yaml> <valley.yaml>");
-    eprintln!("       valley check-geodata <project.yaml> <valley.yaml> <directory>");
+    eprintln!("Usage: weather-forecast-valley --version");
+    eprintln!("       weather-forecast-valley check-config <project.yaml> <valley.yaml>");
     eprintln!(
-        "       valley prepare-terrain <project.yaml> <valley.yaml> <directory> \
+        "       weather-forecast-valley check-geodata <project.yaml> <valley.yaml> <directory>"
+    );
+    eprintln!(
+        "       weather-forecast-valley prepare-terrain <project.yaml> <valley.yaml> <directory> \
          <directory of HMA> <new directory>"
     );
     eprintln!(
-        "       valley forecast <project.yaml> <valley.yaml> <directory of geodata> <cutoff> \
+        "       weather-forecast-valley forecast <project.yaml> <valley.yaml> <directory of geodata> <cutoff> \
          <new directory>"
     );
-    eprintln!("       valley fetch <project.yaml> <valley.yaml> <source> <start of the run>");
-    eprintln!("       valley fetch <project.yaml> <valley.yaml> isoc|wis2 [<from> <to>]");
-    eprintln!("       valley fetch <project.yaml> <valley.yaml> sentinel2|viirs <first time>");
-    eprintln!("       valley allow <project.yaml> <valley.yaml> <host>");
     eprintln!(
-        "       valley run [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
+        "       weather-forecast-valley fetch <project.yaml> <valley.yaml> <source> <start of the run>"
+    );
+    eprintln!(
+        "       weather-forecast-valley fetch <project.yaml> <valley.yaml> isoc|wis2 [<from> <to>]"
+    );
+    eprintln!(
+        "       weather-forecast-valley fetch <project.yaml> <valley.yaml> sentinel2|viirs <first time>"
+    );
+    eprintln!("       weather-forecast-valley allow <project.yaml> <valley.yaml> <host>");
+    eprintln!(
+        "       weather-forecast-valley run [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          [--temp-eval <temp-eval.yaml>] [--window-eval <window-eval.yaml>]"
     );
     eprintln!(
-        "       valley replay [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
+        "       weather-forecast-valley replay [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          operational|simulated <first cutoff> <last cutoff> <as of> <new directory>"
     );
     eprintln!(
-        "       valley outings [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
+        "       weather-forecast-valley outings [--lab <lab.yaml>] <project.yaml> <valley.yaml> \
          <window-eval.yaml> <first evening> <last evening> <as of> <new directory>"
     );
     eprintln!(
-        "       valley rain-trial <project.yaml> <valley.yaml> <window-eval.yaml> \
+        "       weather-forecast-valley rain-trial <project.yaml> <valley.yaml> <window-eval.yaml> \
          register <name> <days ahead> <hours> <first evening> <last evening> \
          <first evening of the test> <last one> <new file>|run <file> <new directory>"
     );
     eprintln!(
-        "       valley train <project.yaml> <valley.yaml> <composition> <first cutoff> \
+        "       weather-forecast-valley train <project.yaml> <valley.yaml> <composition> <first cutoff> \
          <end of the training>"
     );
     eprintln!(
-        "       valley model <project.yaml> <valley.yaml> show|back|choose <sha256>|judge <sha256> <until>"
+        "       weather-forecast-valley model <project.yaml> <valley.yaml> show|back|choose <sha256>|judge <sha256> <until>"
     );
-    eprintln!("       valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>");
+    eprintln!(
+        "       weather-forecast-valley import --lab <lab.yaml> <project.yaml> <valley.yaml> <release>"
+    );
     ExitCode::from(USAGE_ERROR)
 }
 

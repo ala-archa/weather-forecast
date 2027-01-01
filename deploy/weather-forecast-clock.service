@@ -1,14 +1,14 @@
 [Unit]
-Description=Ala-Archa: tells when the clock is set after a start
+Description=Weather forecast: tells when the clock is set after a start
 StartLimitIntervalSec=0
 
 [Service]
-User=ala
-Group=ala
-ExecStart=/bin/sh /opt/ala/current/bin/clock-synced.sh /run/ala-clock/synced
+User=weather-forecast
+Group=weather-forecast
+ExecStart=/bin/sh /opt/weather-forecast/current/bin/clock-synced.sh /run/weather-forecast-clock/synced
 Restart=always
 RestartSec=5
-RuntimeDirectory=ala-clock
+RuntimeDirectory=weather-forecast-clock
 # Only a restart of the machine makes the clock doubtful again.
 RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes

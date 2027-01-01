@@ -438,7 +438,7 @@ fn ensemble_is_switched_off_and_on_again() {
             ifs::publish_of(product, &stand, hour, 0, &messages);
         }
     }
-    let config = |name: &str| format!("{ROOT}/config/{name}.yaml");
+    let config = |name: &str| format!("{ROOT}/config/weather-forecast-{name}.yaml");
     let config = load_valley(Path::new(&config("project")), Path::new(&config("valley")));
     let mut sources = config.unwrap().node.sources;
     sources.ifs025 = true;
@@ -698,7 +698,7 @@ fn refused_request_is_not_taken_for_an_absent_run() {
 /// Nothing but the thread itself is absent here: it would go to the real hosts.
 #[test]
 fn every_source_has_its_loader() {
-    let config = |name: &str| format!("{ROOT}/config/{name}.yaml");
+    let config = |name: &str| format!("{ROOT}/config/weather-forecast-{name}.yaml");
     let config = load_valley(Path::new(&config("project")), Path::new(&config("valley")));
     let mut config = config.unwrap();
     assert!(models::switched_on(&config.node.sources).is_empty());

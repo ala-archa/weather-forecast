@@ -420,11 +420,11 @@ def build(place):
 
     sources = [path for top in ("crates", "contracts") for path in Path(top).rglob("*")
                if path.is_file()]
-    facts = {"version": said(str(place / "valley"), "--version"),
+    facts = {"version": said(str(place / "weather-forecast-valley"), "--version"),
              "compiler": said("rustc", "--version"),
              "sources sha256": digest([*sources, Path("Cargo.toml"), Path("Cargo.lock")])}
     for name in ("valley", "edge", "lab"):
-        facts[f"{name} sha256"] = hashlib.sha256((place / name).read_bytes()).hexdigest()
+        facts[f"{name} sha256"] = hashlib.sha256((place / f"weather-forecast-{name}").read_bytes()).hexdigest()
     for path in sorted(Path("doc").glob("*/SHA256SUMS")):
         facts[f"{path.parent} sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     for path in sorted(Path("config").glob("*.yaml")):

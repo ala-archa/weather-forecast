@@ -1,0 +1,77 @@
+# A tag like v0.5.0 checks the code and publishes the package for the Raspberry Pi.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    runs-on: ubuntu-24.04
+    # The compiler itself comes from rust-toolchain.toml, GDAL is that of tools/rb.Dockerfile.
+    container: rust:1-trixie
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version of the workspace
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "the tag is $GITHUB_REF_NAME, Cargo.toml has $version"; exit 1; }
+      - run: apt-get update && apt-get install -y --no-install-recommends libgdal-dev pkg-config cmake clang
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p edge --all-targets --features departures --locked -- -D warnings
+
+  deb:
+    runs-on: ubuntu-24.04
+    container: rust:1-trixie
+    steps:
+      - uses: actions/checkout@v7
+      - run: apt-get update && apt-get install -y --no-install-recommends cmake clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - run: rustup target add aarch64-unknown-linux-gnu
+      # package.sh builds without the network.
+      - run: cargo fetch --locked
+      - name: Static program and its package
+        run: |
+          sh tools/package.sh edge aarch64-unknown-linux-gnu "${GITHUB_SHA::7}" target/dist
+          program=$(ls target/dist/*/bin/weather-forecast-edge)
+          if readelf -l "$program" | grep INTERP; then echo 'the program is not static'; exit 1; fi
+          sh tools/deb.sh "$(dirname "$(dirname "$program")")" target/deb
+          cd target/deb && sha256sum -- *.deb | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: target/deb/
+          if-no-files-found: error
+
+  install:
+    needs: deb
+    # The same processor and the same release of Debian as in the hut.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb
+          path: deb
+      - run: docker run --rm --volume "$PWD:/src:ro" debian:bullseye sh -c 'sh /src/tools/deb-check.sh /src/deb/*.deb'
+
+  publish:
+    needs: [clippy, install]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb
+          path: deb
+      - name: Release with the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes deb/*.deb deb/SHA256SUMS

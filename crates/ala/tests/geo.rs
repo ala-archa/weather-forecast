@@ -29,7 +29,10 @@ fn project() -> &'static ProjectSettings {
     static PROJECT: OnceLock<ProjectSettings> = OnceLock::new();
     PROJECT.get_or_init(|| {
         let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
-        let loaded = load_valley(&config.join("project.yaml"), &config.join("valley.yaml"));
+        let loaded = load_valley(
+            &config.join("weather-forecast-project.yaml"),
+            &config.join("weather-forecast-valley.yaml"),
+        );
         loaded.unwrap().project
     })
 }

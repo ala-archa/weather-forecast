@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 use ala::store::{Limits, Traffic};
 
 fn run(args: &[&str]) -> std::io::Result<Output> {
-    Command::new(env!("CARGO_BIN_EXE_valley"))
+    Command::new(env!("CARGO_BIN_EXE_weather-forecast-valley"))
         .args(args)
         .output()
 }
@@ -14,7 +14,8 @@ fn version_reports_package_schema() {
     assert!(out.status.success());
     let sources = option_env!("ALA_SOURCES").unwrap_or("unknown");
     let version = env!("CARGO_PKG_VERSION");
-    let expected = format!("valley {version} (package schema 1, sources {sources})\n");
+    let expected =
+        format!("weather-forecast-valley {version} (package schema 1, sources {sources})\n");
     assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
 }
 
@@ -27,9 +28,17 @@ fn unsupported_arguments_are_rejected() {
         &["check-config", "one"],
         &["run-lab"],
         &["replay", "a", "b", "operational", "c", "d", "e"],
-        &["outings", "a", "b", "window-eval.yaml", "c", "d", "e"],
+        &[
+            "outings",
+            "a",
+            "b",
+            "weather-forecast-window-eval.yaml",
+            "c",
+            "d",
+            "e",
+        ],
         &["run"],
-        &["run", "project.yaml"],
+        &["run", "weather-forecast-project.yaml"],
         &["run", "--lab", "a", "b"],
         &["run", "a", "b", "--window-eval"],
         &["run", "--lab", "a", "b", "c", "--window-eval"],
@@ -52,14 +61,20 @@ fn unsupported_arguments_are_rejected() {
         assert!(
             String::from_utf8(out.stderr)
                 .unwrap()
-                .starts_with("Usage: valley")
+                .starts_with("Usage: weather-forecast-valley")
         );
     }
 }
 
 #[test]
 fn import_is_refused_outside_of_the_stand() {
-    let out = run(&["import", "project.yaml", "node.yaml", "release"]).unwrap();
+    let out = run(&[
+        "import",
+        "weather-forecast-project.yaml",
+        "node.yaml",
+        "release",
+    ])
+    .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr).unwrap().contains("--lab"));
 }
@@ -71,11 +86,11 @@ fn host_is_allowed_again_only_after_a_refusal() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
-    let project = format!("{config}/project.yaml");
-    let text = std::fs::read_to_string(format!("{config}/valley.yaml")).unwrap();
+    let project = format!("{config}/weather-forecast-project.yaml");
+    let text = std::fs::read_to_string(format!("{config}/weather-forecast-valley.yaml")).unwrap();
     let root = format!("root: {}", dir.display());
-    let text = text.replacen("root: /srv/ala", &root, 1);
-    let node = dir.join("valley.yaml");
+    let text = text.replacen("root: /srv/weather-forecast", &root, 1);
+    let node = dir.join("weather-forecast-valley.yaml");
     std::fs::write(&node, text).unwrap();
     let node = node.to_str().unwrap();
     let limits = Limits {
@@ -102,8 +117,8 @@ fn host_is_allowed_again_only_after_a_refusal() {
 #[test]
 fn fetch_refuses_times_that_are_not_clear() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
-    let project = format!("{config}/project.yaml");
-    let node = format!("{config}/valley.yaml");
+    let project = format!("{config}/weather-forecast-project.yaml");
+    let node = format!("{config}/weather-forecast-valley.yaml");
     for source in ["isoc", "wis2"] {
         let fetch = |times: &[&str]| run(&[&["fetch", &project, &node, source], times].concat());
         let out = fetch(&["2026-12-29", "2026-12-30T00:00:00Z"]).unwrap();
@@ -120,7 +135,7 @@ fn fetch_refuses_times_that_are_not_clear() {
 fn replay_refuses_unclear_questions() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
     let [project, node, lab] =
-        ["project", "valley", "lab"].map(|name| format!("{config}/{name}.yaml"));
+        ["project", "valley", "lab"].map(|name| format!("{config}/weather-forecast-{name}.yaml"));
     let hour = "2026-12-29T06:00:00Z";
     let ask = |kind: &str, to: &str| {
         let out = run(&["replay", &project, &node, kind, hour, to, to, "report"]).unwrap();
@@ -142,8 +157,8 @@ fn replay_refuses_unclear_questions() {
 #[test]
 fn outings_need_whole_evenings_and_sound_settings() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
-    let [project, node, lab, window] =
-        ["project", "valley", "lab", "window-eval"].map(|name| format!("{config}/{name}.yaml"));
+    let [project, node, lab, window] = ["project", "valley", "lab", "window-eval"]
+        .map(|name| format!("{config}/weather-forecast-{name}.yaml"));
     let evening = "2026-12-29T12:00:00Z";
     let ask = |options: &[&str], window: &str, from: &str| {
         let question = [&project, &node, window, from, evening, evening, "report"];
@@ -154,15 +169,15 @@ fn outings_need_whole_evenings_and_sound_settings() {
     let morning = "2026-12-29T06:00:00Z";
     assert!(ask(&[], &window, morning).contains("the evenings are at 12:00 UTC"));
     assert!(ask(&["--lab", &lab], &window, morning).contains("the evenings are at 12:00 UTC"));
-    assert!(ask(&[], &project, evening).contains("project.yaml"));
+    assert!(ask(&[], &project, evening).contains("weather-forecast-project.yaml"));
 }
 
 #[test]
 fn check_config_reports_the_result() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
-    let project = format!("{config}/project.yaml");
-    let node = format!("{config}/valley.yaml");
-    let lab = format!("{config}/lab.yaml");
+    let project = format!("{config}/weather-forecast-project.yaml");
+    let node = format!("{config}/weather-forecast-valley.yaml");
+    let lab = format!("{config}/weather-forecast-lab.yaml");
 
     let good = run(&["check-config", &project, &node]).unwrap();
     assert_eq!(good.status.code(), Some(0));
@@ -174,14 +189,18 @@ fn check_config_reports_the_result() {
     let bad = run(&["check-config", &project, &lab]).unwrap();
     assert_eq!(bad.status.code(), Some(1));
     assert!(bad.stdout.is_empty());
-    assert!(String::from_utf8(bad.stderr).unwrap().contains("lab.yaml"));
+    assert!(
+        String::from_utf8(bad.stderr)
+            .unwrap()
+            .contains("weather-forecast-lab.yaml")
+    );
 }
 
 #[test]
 fn check_geodata_reports_the_files() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let project = format!("{root}/config/project.yaml");
-    let node = format!("{root}/config/valley.yaml");
+    let project = format!("{root}/config/weather-forecast-project.yaml");
+    let node = format!("{root}/config/weather-forecast-valley.yaml");
     let data = format!("{root}/geo/data");
 
     let good = run(&["check-geodata", &project, &node, &data]).unwrap();
@@ -207,8 +226,8 @@ fn check_geodata_reports_the_files() {
 #[test]
 fn prepare_terrain_refuses_unknown_tiles() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let project = format!("{root}/config/project.yaml");
-    let node = format!("{root}/config/valley.yaml");
+    let project = format!("{root}/config/weather-forecast-project.yaml");
+    let node = format!("{root}/config/weather-forecast-valley.yaml");
     let data = format!("{root}/geo/data");
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hma-tiles");
     std::fs::create_dir_all(&dir).unwrap();

@@ -221,7 +221,7 @@ fn page_names_only_files_that_are_there() {
 
 #[test]
 fn tab_of_departures_is_only_in_its_own_build() {
-    let program = fs::read(env!("CARGO_BIN_EXE_edge")).unwrap();
+    let program = fs::read(env!("CARGO_BIN_EXE_weather-forecast-edge")).unwrap();
     let holds = |text: &str| {
         program
             .windows(text.len())

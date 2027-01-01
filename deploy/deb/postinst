@@ -1,0 +1,31 @@
+#!/bin/sh
+# The settings and the state belong to the node: the package adds what is absent and never
+# changes what is there.
+set -eu
+[ "$1" = configure ] || exit 0
+name=weather-forecast config=/etc/weather-forecast state=/var/lib/weather-forecast
+units='weather-forecast-clock weather-forecast-edge weather-forecast-map'
+
+getent passwd "$name" >/dev/null || useradd --system --user-group --home-dir "$state" \
+    --no-create-home --shell /usr/sbin/nologin "$name"
+[ -d "$config/secrets" ] || install -d -m 700 "$config/secrets"
+[ -d "$state" ] || install -d -m 700 -o "$name" -g "$name" "$state"
+for file in /usr/share/weather-forecast-edge/config/*.yaml; do
+    to=$config/$(basename "$file")
+    [ -e "$to" ] || install -m 644 "$file" "$to"
+done
+
+# A program refuses keys it does not know. The services of the version before go on meanwhile.
+if ! weather-forecast-edge check-config "$config/weather-forecast-project.yaml" \
+    "$config/weather-forecast-edge.yaml"; then
+    echo "weather-forecast-edge: correct the settings in $config and call: dpkg --configure weather-forecast-edge" >&2
+    exit 1
+fi
+[ -d /run/systemd/system ] || exit 0
+systemctl daemon-reload
+if systemctl is-enabled --quiet weather-forecast-edge 2>/dev/null; then
+    systemctl restart $units
+else
+    echo "weather-forecast-edge: put the certificates into $config, set the addresses there and call:"
+    echo "  systemctl enable --now $units"
+fi

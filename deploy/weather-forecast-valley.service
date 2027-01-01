@@ -1,14 +1,14 @@
 [Unit]
-Description=Ala-Archa valley server
+Description=Weather forecast, server
 After=network.target
 StartLimitIntervalSec=0
 
 [Service]
-User=ala
-Group=ala
-LoadCredential=server.pem:/etc/ala/secrets/server.pem
-LoadCredential=server.key:/etc/ala/secrets/server.key
-ExecStart=/opt/ala/current/bin/valley run /opt/ala/current/config/project.yaml /opt/ala/current/config/valley.yaml
+User=weather-forecast
+Group=weather-forecast
+LoadCredential=server.pem:/etc/weather-forecast/secrets/server.pem
+LoadCredential=server.key:/etc/weather-forecast/secrets/server.key
+ExecStart=/opt/weather-forecast/current/bin/weather-forecast-valley run /opt/weather-forecast/current/config/weather-forecast-project.yaml /opt/weather-forecast/current/config/weather-forecast-valley.yaml
 Restart=always
 RestartSec=5
 UMask=0077
@@ -25,7 +25,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
-ReadWritePaths=/srv/ala
+ReadWritePaths=/srv/weather-forecast
 MemoryMax=42G
 
 [Install]

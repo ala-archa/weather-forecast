@@ -13,7 +13,7 @@ use ala::domain::Mode;
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
 
 fn original(name: &str) -> PathBuf {
-    Path::new(CONFIG).join(format!("{name}.yaml"))
+    Path::new(CONFIG).join(format!("weather-forecast-{name}.yaml"))
 }
 
 /// Writes a copy of a working file with every `from` replaced by its `to`.
@@ -29,7 +29,7 @@ fn altered(test: &str, name: &str, changes: &[(&str, &str)]) -> PathBuf {
 fn write(test: &str, name: &str, bytes: &[u8]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(format!("{name}.yaml"));
+    let file = dir.join(format!("weather-forecast-{name}.yaml"));
     fs::write(&file, bytes).unwrap();
     file
 }
@@ -180,7 +180,7 @@ fn strict_yaml() {
         ),
         (
             "valley",
-            "root: /srv/ala",
+            "root: /srv/weather-forecast",
             "root: ${HOME}\nx: ${HOME}",
             "unknown field",
         ),
@@ -196,7 +196,7 @@ fn shell_substitution_is_not_performed() {
     let file = altered(
         "shell",
         "valley",
-        &[("root: /srv/ala", "root: /srv/${HOME}")],
+        &[("root: /srv/weather-forecast", "root: /srv/${HOME}")],
     );
     let loaded = load_valley(&original("project"), &file).unwrap();
     assert_eq!(loaded.node.root, Path::new("/srv/${HOME}"));
@@ -452,12 +452,18 @@ fn values_out_of_range() {
         ),
         (
             "valley",
-            "root: /srv/ala",
+            "root: /srv/weather-forecast",
             "root: /srv/..",
             "root",
             "must not be /",
         ),
-        ("valley", "root: /srv/ala", "root: \"\"", "root", "empty"),
+        (
+            "valley",
+            "root: /srv/weather-forecast",
+            "root: \"\"",
+            "root",
+            "empty",
+        ),
         ("valley", "threads: 20", "threads: 0", "threads", "outside"),
         (
             "valley",
@@ -468,7 +474,7 @@ fn values_out_of_range() {
         ),
         (
             "valley",
-            "geodata_dir: /srv/ala-geodata",
+            "geodata_dir: /srv/weather-forecast-geodata",
             "geodata_dir: ''",
             "terrain.geodata_dir",
             "empty",
@@ -559,7 +565,7 @@ fn values_out_of_range() {
         ),
         (
             "valley",
-            "/run/credentials/ala/earthdata",
+            "/run/credentials/weather-forecast/earthdata",
             "earthdata",
             "network.earthdata_token_file",
             "absolute",
@@ -608,21 +614,21 @@ fn values_out_of_range() {
         ),
         (
             "valley",
-            "/run/credentials/ala/server.pem",
+            "/run/credentials/weather-forecast/server.pem",
             "server.pem",
             "link.client_cert",
             "absolute",
         ),
         (
             "valley",
-            "/run/credentials/ala/server.key",
+            "/run/credentials/weather-forecast/server.key",
             "server.key",
             "link.client_key",
             "absolute",
         ),
         (
             "valley",
-            "/etc/ala/sync-ca.pem",
+            "/etc/weather-forecast/sync-ca.pem",
             "sync-ca.pem",
             "link.ca",
             "absolute",
@@ -679,7 +685,7 @@ fn values_out_of_range() {
         ),
         (
             "edge",
-            "root: /var/lib/ala",
+            "root: /var/lib/weather-forecast",
             "root: /",
             "root",
             "must not be /",
@@ -714,21 +720,21 @@ fn values_out_of_range() {
         ),
         (
             "edge",
-            "/run/credentials/ala/edge.pem",
+            "/run/credentials/weather-forecast/edge.pem",
             "edge.pem",
             "sync.server_cert",
             "absolute",
         ),
         (
             "edge",
-            "/run/credentials/ala/edge.key",
+            "/run/credentials/weather-forecast/edge.key",
             "edge.key",
             "sync.server_key",
             "absolute",
         ),
         (
             "edge",
-            "/etc/ala/sync-ca.pem",
+            "/etc/weather-forecast/sync-ca.pem",
             "ca.pem",
             "sync.ca",
             "absolute",
@@ -936,7 +942,7 @@ fn operational_mode_rejects_sample_addresses() {
     let test = "operational";
     let synced = (
         "clock_synced_file: null",
-        "clock_synced_file: /run/ala-clock/synced",
+        "clock_synced_file: /run/weather-forecast-clock/synced",
     );
 
     let url = "https://edge.test:9443";
@@ -990,7 +996,10 @@ fn operational_mode_rejects_sample_addresses() {
 fn releases_of_a_later_stream_have_their_own_place() {
     let plain = load_valley(&original("project"), &original("valley")).unwrap();
     assert_eq!(plain.node.state_stream, plain.node.stream);
-    assert_eq!(plain.node.channel_root(), Path::new("/srv/ala"));
+    assert_eq!(
+        plain.node.channel_root(),
+        Path::new("/srv/weather-forecast")
+    );
     assert_eq!(plain.node.streams(), [&plain.node.stream]);
 
     let later = "stream: area7-shadow-v1\nstate_stream: hut-trial-1";
@@ -998,21 +1007,21 @@ fn releases_of_a_later_stream_have_their_own_place() {
     let valley = altered("later", "valley", &stream);
     let valley = load_valley(&original("project"), &valley).unwrap().node;
     assert_eq!(valley.state_stream.as_str(), "hut-trial-1");
-    assert_eq!(valley.root, Path::new("/srv/ala"));
-    let place = Path::new("/srv/ala/channels/area7-shadow-v1");
+    assert_eq!(valley.root, Path::new("/srv/weather-forecast"));
+    let place = Path::new("/srv/weather-forecast/channels/area7-shadow-v1");
     assert_eq!(valley.channel_root(), place);
     assert_eq!(valley.streams(), [&valley.stream, &valley.state_stream]);
     let edge = altered("later", "edge", &stream);
     let edge = load_edge(&original("project"), &edge).unwrap().node;
     assert_eq!(edge.state_stream.as_str(), "hut-trial-1");
-    let place = Path::new("/var/lib/ala/channels/area7-shadow-v1");
+    let place = Path::new("/var/lib/weather-forecast/channels/area7-shadow-v1");
     assert_eq!(edge.channel_root(), place);
 
     // The same name twice means the same as once.
     let same = "stream: area7-shadow-v1\nstate_stream: area7-shadow-v1";
     let same = altered("later", "edge", &[("stream: area7-shadow-v1", same)]);
     let same = load_edge(&original("project"), &same).unwrap().node;
-    assert_eq!(same.channel_root(), Path::new("/var/lib/ala"));
+    assert_eq!(same.channel_root(), Path::new("/var/lib/weather-forecast"));
 
     for (to, field, reason) in [
         (

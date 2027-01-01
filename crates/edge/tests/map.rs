@@ -124,7 +124,7 @@ fn only_reading_of_known_paths_is_allowed() {
         "/map/v1/status/",
         "/map/v1/../../etc/passwd",
         "/sync/v1/status",
-        "/config/edge.yaml",
+        "/config/weather-forecast-edge.yaml",
     ] {
         let expected = (404, "not_found".to_owned());
         assert_eq!(map.refusal("GET", path), expected, "{path}");

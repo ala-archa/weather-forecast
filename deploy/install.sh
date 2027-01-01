@@ -9,10 +9,10 @@
 # observations and the numbers of the releases must never go back.
 set -eu
 umask 022
-opt=/opt/ala
-units_dir=${ALA_UNITS_DIR:-/etc/systemd/system}
+opt=/opt/weather-forecast
+units_dir=${WEATHER_FORECAST_UNITS_DIR:-/etc/systemd/system}
 # Space that has to stay free after the copy of the state, in KiB.
-SPARE_KIB=${ALA_SPARE_KIB:-524288}
+SPARE_KIB=${WEATHER_FORECAST_SPARE_KIB:-524288}
 
 fail() { echo "install: $*" >&2; exit 1; }
 target() { readlink "$opt/$1" 2>/dev/null | sed 's,^versions/,,'; }
@@ -22,7 +22,7 @@ role() { sed -n 's/^role //p' "$1/BUILD"; }
 units() { for unit in "$1"/units/*.service; do basename "$unit"; done; }
 
 check() {
-    "$1/bin/$(role "$1")" check-config "$1/config/project.yaml" "$1/config/$(role "$1").yaml" \
+    "$1/bin/weather-forecast-$(role "$1")" check-config "$1/config/weather-forecast-project.yaml" "$1/config/weather-forecast-$(role "$1").yaml" \
         >/dev/null || fail "$1 does not accept its configuration"
 }
 
@@ -41,7 +41,7 @@ add() {
     cp -R "$from" "$opt/versions/.new"
     # A node goes on with its own settings, new keys are added by hand before `use`.
     [ -z "$now" ] || cp "$opt/versions/$now"/config/*.yaml "$opt/versions/.new/config/"
-    "$opt/versions/.new/bin/$(role "$from")" --version || fail "$name does not start here"
+    "$opt/versions/.new/bin/weather-forecast-$(role "$from")" --version || fail "$name does not start here"
     sync
     mv -T "$opt/versions/.new" "$opt/versions/$name"
     echo "$name is added, check its config and call: use $name"
@@ -57,7 +57,7 @@ state_root() {
 # Databases with their journals, while nobody writes to them. The shell does not stop at an
 # error in here because the answer is asked for, so every step has to tell of its own.
 keep_state() {
-    root=$(state_root "$1/config/$(role "$1").yaml")
+    root=$(state_root "$1/config/weather-forecast-$(role "$1").yaml")
     # Without it the switch would go on with no copy at all.
     case $root in /*) [ -d "$root" ] ;; *) false ;; esac || {
         echo "install: the root '$root' in the settings of $(basename "$1") is not a directory" >&2
@@ -107,7 +107,7 @@ start() {
         systemctl restart "$unit"
     done
     # Restart=always would hide a program that stops at once.
-    sleep "${ALA_SETTLE_S:-15}"
+    sleep "${WEATHER_FORECAST_SETTLE_S:-15}"
     for unit in $(units "$opt/current"); do
         systemctl is-active --quiet "$unit" && [ "$(systemctl show -P NRestarts "$unit")" = 0 ] || return 1
     done

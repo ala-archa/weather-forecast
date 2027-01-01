@@ -31,7 +31,7 @@ fn main() -> ExitCode {
         [flag] if flag == "--version" => {
             println!(
                 "{} {} (package schema {})",
-                env!("CARGO_PKG_NAME"),
+                env!("CARGO_BIN_NAME"),
                 env!("CARGO_PKG_VERSION"),
                 ala::PACKAGE_SCHEMA
             );
@@ -65,11 +65,17 @@ fn main() -> ExitCode {
             ExitCode::from(USAGE_ERROR)
         }
         _ => {
-            eprintln!("Usage: edge --version");
-            eprintln!("       edge check-config <project.yaml> <edge.yaml>");
-            eprintln!("       edge run [--lab <lab.yaml>] <project.yaml> <edge.yaml>");
-            eprintln!("       edge map [--lab <lab.yaml>] <project.yaml> <edge.yaml>");
-            eprintln!("       edge import --lab <lab.yaml> <project.yaml> <edge.yaml> <release>");
+            eprintln!("Usage: weather-forecast-edge --version");
+            eprintln!("       weather-forecast-edge check-config <project.yaml> <edge.yaml>");
+            eprintln!(
+                "       weather-forecast-edge run [--lab <lab.yaml>] <project.yaml> <edge.yaml>"
+            );
+            eprintln!(
+                "       weather-forecast-edge map [--lab <lab.yaml>] <project.yaml> <edge.yaml>"
+            );
+            eprintln!(
+                "       weather-forecast-edge import --lab <lab.yaml> <project.yaml> <edge.yaml> <release>"
+            );
             ExitCode::from(USAGE_ERROR)
         }
     }

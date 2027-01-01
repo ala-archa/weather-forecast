@@ -607,8 +607,8 @@ fn interrupted_write_leaves_no_snapshot() {
 #[test]
 fn context_comes_from_the_checked_configuration() {
     let config = Path::new(CONFIG);
-    let project = config.join("project.yaml");
-    let loaded = load_valley(&project, &config.join("valley.yaml")).unwrap();
+    let project = config.join("weather-forecast-project.yaml");
+    let loaded = load_valley(&project, &config.join("weather-forecast-valley.yaml")).unwrap();
     let context = loaded.snapshot_context();
     let text = fs::read_to_string(&project).unwrap();
     assert!(text.contains(&format!("algorithm: {}\n", context.algorithm)));

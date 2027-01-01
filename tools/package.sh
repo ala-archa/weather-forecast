@@ -30,18 +30,18 @@ cargo build --release --offline --locked --target "$target" -p "$role"
 
 mkdir "$out"
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-name="ala-$role-$version-$sources-${target%%-*}"
+name="weather-forecast-$role-$version-$sources-${target%%-*}"
 tree="$out/$name"
 mkdir -p "$tree/bin" "$tree/config" "$tree/units"
-cp "$CARGO_TARGET_DIR/$target/release/$role" "$tree/bin/"
+cp "$CARGO_TARGET_DIR/$target/release/weather-forecast-$role" "$tree/bin/"
 cp deploy/clock-synced.sh "$tree/bin/"
-chmod 755 "$tree/bin/$role"
-for unit in $units; do cp "deploy/ala-$unit.service" "$tree/units/"; done
-cp config/project.yaml "$tree/config/"
+chmod 755 "$tree/bin/weather-forecast-$role"
+for unit in $units; do cp "deploy/weather-forecast-$unit.service" "$tree/units/"; done
+cp config/weather-forecast-project.yaml "$tree/config/"
 # There systemd puts the secrets of a service.
-sed -e "s,/run/credentials/ala/,/run/credentials/ala-$role.service/," \
-    -e 's,^clock_synced_file: null$,clock_synced_file: /run/ala-clock/synced,' "config/$role.yaml" \
-    > "$tree/config/$role.yaml"
+sed -e "s,/run/credentials/weather-forecast/,/run/credentials/weather-forecast-$role.service/," \
+    -e 's,^clock_synced_file: null$,clock_synced_file: /run/weather-forecast-clock/synced,' "config/weather-forecast-$role.yaml" \
+    > "$tree/config/weather-forecast-$role.yaml"
 cp deploy/install.sh deploy/README.md "$tree/"
 cat > "$tree/BUILD" <<EOF
 role $role

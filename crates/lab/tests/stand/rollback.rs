@@ -234,8 +234,16 @@ fn node_of(database: &str) -> &str {
 fn programs(name: &str) -> PathBuf {
     let dir = std::env::var_os("ROLLBACK_PROGRAMS").expect("run tools/rollback-check.sh");
     let dir = PathBuf::from(dir).join(name);
-    assert!(dir.join("valley").is_file(), "{}", dir.display());
+    assert!(
+        dir.join("weather-forecast-valley").is_file(),
+        "{}",
+        dir.display()
+    );
     dir
+}
+
+fn program_from(build: &str, node: &str) -> PathBuf {
+    programs(build).join(format!("weather-forecast-{node}"))
 }
 
 /// By another process: a program that a thread of this one still writes cannot be started.
@@ -259,7 +267,7 @@ impl Stand {
         let (from, to) = (self.dir.display(), dir.display());
         assert!(sh(&format!("cp -a '{from}' '{to}'")).status.success());
         // Only this file names the state by its whole path.
-        let alone = dir.join("config/alone.yaml");
+        let alone = dir.join("config/weather-forecast-alone.yaml");
         let settings = fs::read_to_string(&alone).unwrap();
         let moved = settings.replace(&format!("root: {from}/"), &format!("root: {to}/"));
         assert_ne!(moved, settings);
@@ -270,7 +278,8 @@ impl Stand {
     /// Every version has its own configuration and gives it to the next one, see
     /// deploy/install.sh. The old program refuses the keys that it does not know.
     fn forget_new_keys(&self) {
-        let files = ["valley", "edge", "alone"].map(|name| format!("config/{name}.yaml"));
+        let files =
+            ["valley", "edge", "alone"].map(|name| format!("config/weather-forecast-{name}.yaml"));
         for file in files.map(|name| self.dir.join(name)) {
             if !file.exists() {
                 continue;
@@ -296,10 +305,14 @@ impl Stand {
         let bin = self.dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         // It looks for the nodes beside itself, a link would lead it away.
-        copy_program(Path::new(LAB), &bin.join("lab"));
+        copy_program(Path::new(LAB), &bin.join("weather-forecast-lab"));
         for (node, build) in [("valley", valley), ("edge", edge)] {
-            let _ = fs::remove_file(bin.join(node));
-            std::os::unix::fs::symlink(programs(build).join(node), bin.join(node)).unwrap();
+            let _ = fs::remove_file(bin.join(format!("weather-forecast-{node}")));
+            std::os::unix::fs::symlink(
+                program_from(build, node),
+                bin.join(format!("weather-forecast-{node}")),
+            )
+            .unwrap();
         }
     }
 
@@ -314,7 +327,7 @@ impl Stand {
         ] {
             let process = self.process(node, command);
             let program = fs::read_link(format!("/proc/{process}/exe")).unwrap();
-            let wanted = fs::canonicalize(programs(build).join(node)).unwrap();
+            let wanted = fs::canonicalize(program_from(build, node)).unwrap();
             assert_eq!(program, wanted, "{node} {command}");
         }
     }
@@ -323,12 +336,15 @@ impl Stand {
     fn install_with(&self, build: &str, kills: &[Kill]) {
         self.install(build);
         let node = node_of(kills[0].database);
-        self.trace(&programs(build).join(node), kills, node);
+        self.trace(&program_from(build, node), kills, node);
     }
 
     /// Puts a script that runs the program under strace instead of a node.
     fn trace(&self, program: &Path, kills: &[Kill], name: &str) {
-        let bin = self.dir.join("bin").join(name);
+        let bin = self
+            .dir
+            .join("bin")
+            .join(format!("weather-forecast-{name}"));
         let paths: String = kills
             .iter()
             .map(|one| format!(" -P '{}-wal'", self.state(one.database).display()))
@@ -437,9 +453,12 @@ impl Stand {
     /// Runs a command of the valley server that does not belong to the stand.
     fn command(&self, build: &str, args: &[&str]) -> Output {
         let config = self.dir.join("config");
-        Command::new(programs(build).join("valley"))
+        Command::new(program_from(build, "valley"))
             .arg(args[0])
-            .args([config.join("project.yaml"), config.join("alone.yaml")])
+            .args([
+                config.join("weather-forecast-project.yaml"),
+                config.join("weather-forecast-alone.yaml"),
+            ])
             .args(&args[1..])
             .output()
             .unwrap()
@@ -592,14 +611,22 @@ fn filled() -> &'static Stand {
 /// Switches both experiments of the valley server.
 fn experiments(stand: &Stand, is_on: bool) {
     for name in ["temp-eval", "window-eval"] {
-        let example = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
+        let example =
+            fs::read_to_string(format!("{REPOSITORY}/config/weather-forecast-{name}.yaml"))
+                .unwrap();
         assert_eq!(example.matches("mode: \"off\"").count(), 1);
         let settings = if is_on {
             example.replace("mode: \"off\"", "mode: shadow")
         } else {
             example
         };
-        fs::write(stand.dir.join(format!("config/{name}.yaml")), settings).unwrap();
+        fs::write(
+            stand
+                .dir
+                .join(format!("config/weather-forecast-{name}.yaml")),
+            settings,
+        )
+        .unwrap();
     }
 }
 
@@ -693,11 +720,15 @@ fn add_picture(stand: &Stand, day: &str, strip: Option<&str>) {
 fn fill_alone(stand: &Stand) {
     let root = stand.state("shadow");
     fs::create_dir(&root).unwrap();
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/valley.yaml")).unwrap();
-    let alone = example.replace("root: /srv/ala\n", &format!("root: {}\n", root.display()));
+    let example =
+        fs::read_to_string(format!("{REPOSITORY}/config/weather-forecast-valley.yaml")).unwrap();
+    let alone = example.replace(
+        "root: /srv/weather-forecast\n",
+        &format!("root: {}\n", root.display()),
+    );
     assert_ne!(alone, example);
     let config = stand.dir.join("config");
-    fs::write(config.join("alone.yaml"), alone).unwrap();
+    fs::write(config.join("weather-forecast-alone.yaml"), alone).unwrap();
     stand.forget_new_keys();
 
     let now = UtcInstant::from_unix(1_780_000_000, 0).unwrap();
@@ -717,7 +748,11 @@ fn fill_alone(stand: &Stand) {
         traffic.refuse(host, 403, now).unwrap();
     }
 
-    let config = load_valley(&config.join("project.yaml"), &config.join("alone.yaml")).unwrap();
+    let config = load_valley(
+        &config.join("weather-forecast-project.yaml"),
+        &config.join("weather-forecast-alone.yaml"),
+    )
+    .unwrap();
     let station = &config.project.station;
     let models = Models::at(&root);
     for number in 0..2 {
@@ -958,12 +993,15 @@ fn kill_migration(stand: &Stand, first: &State, database: &str, number: usize) -
     let is_killed = if node_of(database) == "shadow" {
         // The same script, but without a stand around it.
         fs::create_dir_all(stand.dir.join("bin")).unwrap();
-        let program = programs("next").join("valley");
+        let program = program_from("next", "valley");
         stand.trace(&program, std::slice::from_ref(&kill), "alone");
         let config = stand.dir.join("config");
-        let output = Command::new(stand.dir.join("bin/alone"))
+        let output = Command::new(stand.dir.join("bin/weather-forecast-alone"))
             .arg("allow")
-            .args([config.join("project.yaml"), config.join("alone.yaml")])
+            .args([
+                config.join("weather-forecast-project.yaml"),
+                config.join("weather-forecast-alone.yaml"),
+            ])
             .arg(HOSTS[0])
             .output()
             .unwrap();

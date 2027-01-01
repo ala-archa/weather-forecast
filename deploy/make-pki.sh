@@ -3,11 +3,11 @@
 # into `link.url` of the valley and `sync.client_san` of the hut.
 #   sh make-pki.sh <new directory> <name of the hut> <name of the valley>
 # With the CA of an earlier directory only new certificates are made:
-#   ALA_CA=<directory with ca.pem and ca.key> sh make-pki.sh <new directory> <hut> <valley>
+#   WEATHER_FORECAST_CA=<directory with ca.pem and ca.key> sh make-pki.sh <new directory> <hut> <valley>
 set -eu
 [ "$#" = 3 ] || { sed -n '4p;6p' "$0" | sed 's/^# *//' >&2; exit 2; }
 umask 077
-ca=${ALA_CA:-}
+ca=${WEATHER_FORECAST_CA:-}
 [ -z "$ca" ] || ca=$(cd "$ca" && pwd)
 mkdir -- "$1"
 cd "$1"
@@ -15,7 +15,7 @@ if [ -n "$ca" ]; then
     cp "$ca/ca.pem" "$ca/ca.key" .
 else
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -days 1825 \
-        -keyout ca.key -out ca.pem -subj "/CN=ala private CA" \
+        -keyout ca.key -out ca.pem -subj "/CN=weather-forecast private CA" \
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign
 fi
 # <file> <name> <role>

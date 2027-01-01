@@ -64,7 +64,10 @@ impl Map {
     }
 
     pub fn edit(&self, file: &str, from: &str, to: &str) {
-        let path = self.edge.dir.join(format!("config/{file}.yaml"));
+        let path = self
+            .edge
+            .dir
+            .join(format!("config/weather-forecast-{file}.yaml"));
         let content = fs::read_to_string(&path).unwrap();
         assert!(content.contains(from));
         fs::write(path, content.replace(from, to)).unwrap();
