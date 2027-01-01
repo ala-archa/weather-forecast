@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -68,6 +69,8 @@ class Trial:
                         for hour in range(HOURS)]
         self.valley += [(START + hour * HOUR, f"valley: cutoff {iso(START + hour * HOUR)} closed") for hour in range(HOURS)]
         self.journal = []
+        # When the machine was switched on.
+        self.began = {NEXT_BOOT: START + timedelta(days=6, hours=2, minutes=49)}
         self.start(START, NEW)
         # Killed at rest, while a release comes, and again at rest.
         self.kill(START + timedelta(days=2, minutes=30))
@@ -113,7 +116,7 @@ class Trial:
         self.events.append((at, contents))
 
     def entry(self, at, unit, text, boot=BOOT, version=None, shown=None):
-        began = START - timedelta(days=1) if boot == BOOT else START + timedelta(days=5)
+        began = self.began.get(boot, START - timedelta(days=1))
         exe = f"/opt/ala/versions/{version}/bin/edge" if version else "/usr/lib/systemd/systemd"
         self.journal.append((at, {
             "__CURSOR": f"{next(CURSORS)}", "__REALTIME_TIMESTAMP": str(round((shown or at).timestamp() * 1e6)),
@@ -154,7 +157,7 @@ class Trial:
             out = csv.DictWriter(file, VALLEY_HEAD, lineterminator="\n")
             out.writeheader()
             for hour in range(hours):
-                told = dict.fromkeys(VALLEY_HEAD, "0") | {"utc": self.rows[hour]["utc"], "state_kib": str(hour * 2048)}
+                told = dict.fromkeys(VALLEY_HEAD, "0") | {"utc": self.row(hour)["utc"], "state_kib": str(hour * 2048)}
                 out.writerow(told | {"peak_kib": "307200"})
         journal = sorted((one for one in self.journal if one[0] <= end), key=lambda one: one[0])
         (place / "hut/journal.jsonl").write_text("".join(json.dumps(one) + "\n" for _, one in journal))
@@ -273,10 +276,55 @@ class Reports(unittest.TestCase):
         self.trial.boots = f" -1 {BOOT} Sat 2027-01-09 06:00:00 +06—Sat 2027-01-16 08:20:00 +06\n"
         self.check(self.report())
         self.assertIn(f"| 16.01 02:50 | {NEXT_BOOT[:8]} | {EDGE} | машина включилась заново |", self.text)
-        self.assertIn("запущена, не работала 30 мин 00 с", self.text)
+        self.assertIn("запущена, машина была выключена 29 мин 00 с", self.text)
+        self.assertIn("ещё 29 мин 00 с машина была выключена", self.text)
 
         # Without the end of the boot only the last line of the service is known.
-        self.check(self.report(lambda place: (place / "hut/boots.txt").write_text("")), WEEK="нет", LONG_STOP="да")
+        self.check(self.report(lambda place: (place / "hut/boots.txt").write_text("")), WEEK="нет")
+
+    def lose_power(self, out, short_boot):
+        """Four hours without power at night, and the machine starts for a minute in between.
+        Both times the clock begins with the same wrong time, so the lines are mixed."""
+        trial, back = self.trial, out + 4 * HOUR
+        trial.journal = [one for one in trial.journal if one[0] < out]
+        trial.rows = [one for one in trial.rows if not out < report.moment(one["utc"]) < back]
+        trial.began = {short_boot: back - 30 * timedelta(minutes=1), NEXT_BOOT: back}
+        for boot, at in trial.began.items():
+            for unit in (EDGE, MAP):
+                trial.entry(at + 40 * SECOND, unit, "Started Ala-Archa hut node.", boot=boot, shown=out)
+            trial.say(at + 42 * SECOND, "ready", boot=boot, shown=out)
+            trial.say(at + 60 * SECOND, "edge: clock is trusted again at 2027-01-16T00:00:00Z", boot=boot)
+        trial.journal.sort(key=lambda one: int(one[1]["__REALTIME_TIMESTAMP"]))
+        # Written in the order of the journal, not of the true time.
+        trial.journal = [(out, one) for _, one in trial.journal]
+        trial.boots = (f" -2 {BOOT} Sat 2027-01-09 06:00:00 +06—{(out + 6 * HOUR):%a %Y-%m-%d %H:%M:%S} +06\n"
+                       f" -1 {short_boot} {(back + 5.5 * HOUR):%a %Y-%m-%d %H:%M:%S} +06—"
+                       f"{(back + 5.5 * HOUR + 60 * SECOND):%a %Y-%m-%d %H:%M:%S} +06\n")
+
+    def test_night_without_power_only_makes_the_term_longer(self):
+        self.lose_power(START + timedelta(days=6, hours=18), "c" * 32)
+        decisions = self.report()
+        self.check(decisions, WEEK="нет")
+        self.assertIn("Машина была выключена: 2 раз, всего 4.0 ч", self.text)
+        self.assertEqual(self.text.count("машина включилась заново"), 4)
+        self.assertNotIn("больше не запускалась", self.text)
+        self.assertNotIn("не работала -", self.text)
+        self.assertRegex(self.text, r"6\.\d сут работы с 10\.01 00:0")
+
+        # The hours without records are explained by the power, they are no hole.
+        with unittest.mock.patch.object(report, "WEEK", timedelta(days=6.5)):
+            self.check(self.report())
+
+    def test_service_that_stays_down_after_the_power_is_back_begins_the_week_again(self):
+        at = START + timedelta(days=6, hours=2, minutes=50)
+        self.trial.boots = f" -1 {BOOT} Sat 2027-01-09 06:00:00 +06—Sat 2027-01-16 08:20:00 +06\n"
+        for unit in (EDGE, MAP):
+            self.trial.entry(at + 2 * HOUR, unit, "Started Ala-Archa hut node.", boot=NEXT_BOOT)
+        self.check(self.report(), WEEK="нет", LONG_STOP="да")
+
+    def test_shadow_that_was_told_before_the_term_is_known(self):
+        self.trial.valley = [(at - 2 * HOUR if "evaluation is in" in text else at, text) for at, text in self.trial.valley]
+        self.check(self.report())
 
     def test_long_stop_begins_the_week_again(self):
         at = START + timedelta(days=3, hours=5)

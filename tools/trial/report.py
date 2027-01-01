@@ -177,6 +177,8 @@ class Collections:
         boots = {one["boot"]: one["shown"] - one["since_boot"] for one in found}
         for one in found:
             one["time"] = datetime.fromtimestamp(boots[one["boot"]] + one["since_boot"], timezone.utc)
+        # Two boots that began with the same wrong clock are mixed line by line.
+        found.sort(key=lambda one: (boots[one["boot"]], one["since_boot"]))
         return found if is_there else None
 
     def boot_ends(self):
@@ -241,6 +243,8 @@ class Report:
             del self.journal[0]
         self.valley = self.all.valley_log()
         self.builds = self.read_builds()
+        # The server tells of its experiments once, and that may be before the term.
+        self.told = [text for _, text in self.valley or []]
         if self.valley is not None:
             self.valley = [one for one in self.valley if one[0] >= start]
         self.events = self.read_events()
@@ -319,12 +323,14 @@ class Report:
         self.add("## Перезапуски", "")
         self.kills = []
         self.stops = []
+        # When the machine itself was off, for every service.
+        self.dark = []
         self.versions = []
         rows = []
         if self.journal is None:
             self.add("Журнала хижины нет.", "")
         else:
-            down, last, boots = {}, {}, self.all.boot_ends()
+            down, off, last, boots = {}, {}, {}, self.all.boot_ends()
             for one in self.journal:
                 unit, text = one["unit"], one["text"]
                 if unit not in (*SERVICES, "ala-clock.service"):
@@ -332,7 +338,10 @@ class Report:
                 before = last.get(unit)
                 if before and before["boot"] != one["boot"]:
                     rows.append((short(one["time"]), one["boot"], unit, "машина включилась заново"))
-                    down.setdefault(unit, max(before["time"], boots.get(before["boot"], before["time"])))
+                    ended = max(before["time"], boots.get(before["boot"], before["time"]))
+                    if unit in down:
+                        self.stops.append((down.pop(unit), ended, unit))
+                    off.setdefault(unit, ended)
                 last[unit] = one
                 if one["is_own"]:
                     version = re.search(r"/versions/([^/]+)/", one["exe"])
@@ -350,16 +359,25 @@ class Report:
                 elif text.startswith("Stopped "):
                     down.setdefault(unit, one["time"])
                 elif text.startswith("Started "):
-                    since = down.pop(unit, None)
-                    span = one["time"] - since if since else None
-                    if span is not None:
-                        self.stops.append((since, one["time"], unit))
-                    told = f"запущена, не работала {length(span)}" if span is not None else "первый запуск"
+                    told = "первый запуск"
+                    if unit in off:
+                        # Without a set clock the time of a short boot is not known well.
+                        ended = off.pop(unit)
+                        began = max(ended, one["time"] - timedelta(seconds=one["since_boot"]))
+                        self.dark.append((ended, began, unit))
+                        down.setdefault(unit, began)
+                        told = f"запущена, машина была выключена {length(began - ended)}"
+                    elif unit in down:
+                        told = f"запущена, не работала {length(one['time'] - down[unit])}"
+                    if unit in down:
+                        self.stops.append((down.pop(unit), one["time"], unit))
                     rows.append((short(one["time"]), one["boot"], unit, told))
-            for unit, since in down.items():
+            for unit, since in (off | down).items():
                 self.stops.append((since, None, unit))
                 rows.append((short(since), last[unit]["boot"], unit, "остановлена и больше не запускалась"))
             self.add("Хижина, время UTC:", "", *table(("Когда", "boot_id", "Служба", "Что"), rows))
+            dark = [two - one for one, two, unit in self.dark if unit == SERVICES[0]]
+            self.add(f"Машина была выключена: {len(dark)} раз, всего {length(sum(dark, timedelta()))}.", "")
             self.add(self.told_versions(self.versions), "")
         containers = self.all.json(self.all.last, "valley/containers.json") or []
         if self.valley is None:
@@ -660,7 +678,7 @@ class Report:
 
     def shadows(self):
         self.add("## Тени T1 и W1", "")
-        lines = [text for _, text in self.valley or []]
+        lines = self.told
         name = "valley/forecasts.db"
         since = self.start.timestamp()
         rows = self.all.rows(self.all.last, name, "SELECT cutoff_s, frozen_at FROM forecasts "
@@ -780,7 +798,7 @@ class Report:
             if self.end - self.valley[-1][0] > 1.5 * HOUR:
                 stops.append((self.valley[-1][0], self.end))
         begin = max([self.start, *(two for _, two in stops)])
-        what = "Прошло 7 суток подряд"
+        what = "Прошло 7 суток работы"
         if not known or not self.watch:
             self.decide(what, UNKNOWN, "не хватает журналов или почасовых записей")
         else:
@@ -792,10 +810,14 @@ class Report:
                 names = [name for _, name in versions]
                 build = names.index(names[-1]) if names else 0
                 begin = max(begin, versions[build][0]) if build else begin
-            span = min(self.end, self.watch[-1]["time"] + HOUR) - begin
+            last = min(self.end, self.watch[-1]["time"] + HOUR)
+            off = self.was_off(begin, last)
+            # The hut has no power on many nights: such hours do not count and do not spoil.
+            span = last - begin - off
             holes = [one["time"] for one, two in zip(self.watch, self.watch[1:])
-                     if two["time"] - one["time"] > 2.5 * HOUR and one["time"] >= begin]
-            why = f"подряд {span / timedelta(days=1):.1f} сут с {short(begin)}"
+                     if two["time"] - one["time"] - self.was_off(one["time"], two["time"]) > 2.5 * HOUR
+                     and one["time"] >= begin]
+            why = f"{span / timedelta(days=1):.1f} сут работы с {short(begin)}, ещё {length(off)} машина была выключена"
             if span >= WEEK and (not self.builds or self.builds[-1][1] == UNNAMED):
                 self.decide(what, UNKNOWN, f"{why}, но сборка долины не названа: её смену не увидеть")
             elif span >= WEEK and holes:
@@ -818,7 +840,7 @@ class Report:
             (UNKNOWN, "нужны сборы в начале и в конце срока") if self.harm is None else
             (NO, "; ".join(self.harm[:3])) if self.harm else (YES, "состояние и перезапуски те же")))
         self.reasons_to_stop()
-        self.decide("Остановка узла больше часа (срок начать заново)", *(
+        self.decide("Остановка узла больше часа при включённой машине (срок начать заново)", *(
             (UNKNOWN, "не хватает журналов") if not known else
             (YES, "; ".join(f"с {short(one)} по {short(two)}" for one, two in stops[:3])) if stops else
             (NO, "по журналам служб, долины и почасовым записям")))
@@ -830,6 +852,10 @@ class Report:
             self.t1, self.t1_hours, sum(kind == "closed" for kind, _ in cutoffs)))
         self.decide("Тень W1 считала каждый вечер (W27)",
                     *self.shadow_decision(self.w1, self.evenings, sum(at.hour == 12 for _, at in cutoffs)))
+
+    def was_off(self, begin, end):
+        spans = [min(two, end) - max(one, begin) for one, two, unit in self.dark if unit == SERVICES[0]]
+        return sum((one for one in spans if one > timedelta()), timedelta())
 
     @staticmethod
     def shadow_decision(state, done, planned):
