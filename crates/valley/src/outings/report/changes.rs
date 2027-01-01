@@ -5,18 +5,18 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::Write as _;
 
-use ala::config::{Loaded, ValleySettings};
+use ala::config::{Loaded, NodeSettings, ValleySettings};
 use ala::core::{
     Change, MAIN_CUT, NoShare, PairKey, Planned, Remembered, Signals, Target, Transition,
     Withdrawal, first_signal, transitions,
 };
-use ala::domain::{Interval, UtcHour};
+use ala::domain::{Interval, StreamId, UtcHour, UtcInstant};
 use ala::store::{Event, Hut, OutageError, ReleaseError, ReleaseReader};
 use ala::wire::Freshness;
 
 use super::facts::STEP;
 use super::{Absent, DAY_H, Findings, MAIN, Period, Row, Slot, cell, event_name, number, outcome};
-use crate::OUTBOX;
+use crate::outbox_of;
 
 /// Version of the comparison.
 const METHOD: &str = "signals-1";
@@ -371,7 +371,8 @@ pub fn hut(
     found: &Findings,
 ) -> Result<String, Box<dyn Error>> {
     let stream = &config.node.stream;
-    let outbox = ReleaseReader::new(config.node.root.join(OUTBOX));
+    // The manifests of an earlier grid cannot be read any more, their releases have none.
+    let outbox = ReleaseReader::new(outbox_of(&config.node));
     let mut manifests = Vec::new();
     for one in &found.events {
         if let Event::Released {
@@ -389,9 +390,10 @@ pub fn hut(
     }
     let clock = &config.project.clock;
     let link = &config.node.link.url;
-    let hut = Hut {
+    let recipient = link.host_str().unwrap_or_default();
+    let hut = |stream| Hut {
         stream,
-        recipient: link.host_str().unwrap_or_default(),
+        recipient,
         freshness: Freshness {
             aging_after_h: clock.aging_after_h,
             stale_after_h: clock.stale_after_h,
@@ -413,7 +415,23 @@ pub fn hut(
                 0 => None,
                 _ => Some(Interval::new(start.checked_add(-hidden_h * 3600)?, start)?),
             };
-            let shown = hut.shown(&found.events, &manifests, outage, (start.into(), true));
+            // The map shows the stream that the hut had confirmed last.
+            let last = |stream: &&StreamId| {
+                let of_it = found.events.iter().filter(|one| {
+                    matches!(&one.event, Event::Confirmed { stream: of, recipient: by, .. }
+                        if of == *stream && by == recipient)
+                });
+                of_it
+                    .map(|one| one.happened_at)
+                    .filter(|time| {
+                        *time <= start.into() && outage.is_none_or(|one| !holds(one, *time))
+                    })
+                    .max()
+            };
+            // Of equal ones the last is taken, that has to be the present stream.
+            let streams = config.node.streams().into_iter().rev();
+            let current = streams.max_by_key(last).unwrap_or(stream);
+            let shown = hut(current).shown(&found.events, &manifests, outage, (start.into(), true));
             let told = match shown {
                 Ok(shown) => format!(
                     "{},{},{}",
@@ -430,6 +448,10 @@ pub fn hut(
         }
     }
     Ok(text)
+}
+
+fn holds(span: Interval, time: UtcInstant) -> bool {
+    (UtcInstant::from(span.start())..UtcInstant::from(span.end())).contains(&time)
 }
 
 impl Slot {

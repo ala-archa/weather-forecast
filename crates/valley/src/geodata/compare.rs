@@ -10,8 +10,8 @@ use super::hma::{Ground, Source};
 const FLAT_DEG: f32 = 10.0;
 /// Cells on each side of the seam between the tiles, 300 m.
 const SEAM_CELLS: usize = 10;
-/// Parts along one side of the area with its surroundings. The usual halo has the size of
-/// the grid, so the middle part is the grid itself.
+/// Parts along one side of the area with its surroundings. The middle part is inside of the
+/// grid.
 const PARTS: usize = 3;
 
 /// Metres.
@@ -171,7 +171,7 @@ mod tests {
         let mut cells = vec![ground(Some((3001.0, Source::Hma))); count];
         let (mut ice, mut tiles) = (vec![0; count], vec![0; count]);
         change(&mut cells, &mut ice, &mut tiles);
-        let surface = Heights::new(Grid::new(460_551, 4_709_805), 0, vec![Some(3000.0); count]);
+        let surface = Heights::new(Grid::new(459_531, 4_710_825), 0, vec![Some(3000.0); count]);
         Comparison::new(&cells, &surface.unwrap(), &ice, &tiles)
     }
 

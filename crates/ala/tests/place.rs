@@ -21,7 +21,7 @@ fn terrain(height: impl Fn(i64, i64) -> Option<f32>) -> Terrain {
     let rows = 0..i64::from(LINE);
     let values = rows.flat_map(|row| (0..i64::from(LINE)).map(move |col| (row, col)));
     let values = values.map(|(row, col)| height(row - middle, col - middle));
-    let heights = Heights::new(Grid::new(460_551, 4_709_805), HALO, values.collect());
+    let heights = Heights::new(Grid::new(459_531, 4_710_825), HALO, values.collect());
     Terrain::new(heights.unwrap())
 }
 
@@ -143,7 +143,7 @@ fn ice_counts_only_where_the_wind_comes_from() {
 fn way_beyond_the_known_ground_is_absent() {
     let side = SIDE * SIDE;
     let values = vec![Some(3000.0); side as usize];
-    let bare = Heights::new(Grid::new(460_551, 4_709_805), 0, values).unwrap();
+    let bare = Heights::new(Grid::new(459_531, 4_710_825), 0, values).unwrap();
     let bare = Terrain::new(bare);
     let corner = Cell::new(0, 0).unwrap();
     let ice = vec![100; side as usize];

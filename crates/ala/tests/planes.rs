@@ -1,14 +1,13 @@
 // Clippy exempts only test functions, not the helpers they share.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::f64::consts::TAU;
-
-use ala::domain::{Flags, Phase, SnowState};
-use ala::geo::{CELLS, Cell, Grid};
+use ala::geo::{Cell, Grid, SIDE};
 use ala::wire::{
     Allowed, Hour, HourField, MISSING, PlaneError, PlaneField, Planes, Static, StaticField,
     TimeOfValue,
 };
+use lab::samples;
+use lab::synthetic::{REFERENCE_SIDE, SHIFT};
 use serde::Deserialize;
 
 macro_rules! spec_file {
@@ -16,9 +15,6 @@ macro_rules! spec_file {
         include_bytes!(concat!("../../../doc/ala-archa-rust-spec-v1.0/", $path))
     };
 }
-
-const DEM: &[u8] = spec_file!("geo/data/compact_dem.f32le");
-const GLACIER: &[u8] = spec_file!("geo/data/compact_glacier.u8");
 
 fn cell(row: u32, col: u32) -> Cell {
     Cell::new(row, col).unwrap()
@@ -28,111 +24,59 @@ fn unpack(bytes: &[u8]) -> Vec<u8> {
     zstd::decode_all(bytes).unwrap()
 }
 
-fn heights() -> Vec<f64> {
-    let (values, rest) = DEM.as_chunks::<4>();
-    assert!(values.len() == CELLS && rest.is_empty());
-    values
-        .iter()
-        .map(|bytes| f64::from(f32::from_le_bytes(*bytes)))
-        .collect()
+/// The cells that the grid of the specification has as well, field by field.
+fn shared<F: PlaneField>(planes: &Planes<F>) -> Vec<u8> {
+    let (side, old) = (SIDE as usize, REFERENCE_SIDE as usize);
+    let rows = SHIFT as usize..SHIFT as usize + old;
+    let mut found = Vec::new();
+    for &field in F::ALL {
+        for row in rows.clone() {
+            let start = row * side + SHIFT as usize;
+            found.extend(&planes.plane(field)[2 * start..2 * (start + old)]);
+        }
+    }
+    found
 }
 
+/// Heights and ice of the new files are those of the specification in every shared cell.
 #[test]
 fn static_example_is_reproduced() {
-    let mut planes = Static::missing();
-    let heights = heights();
-    for cell in Grid::cells() {
-        let height = Some(heights[cell.index()]);
-        planes.set(StaticField::Height, cell, height).unwrap();
-        let ice = Some(f64::from(GLACIER[cell.index()]));
-        planes.set(StaticField::Ice, cell, ice).unwrap();
-    }
+    let planes = samples::ground().unwrap().planes().unwrap();
+    assert_eq!(planes.as_bytes().len(), 220_900);
     let expected = unpack(spec_file!("fixtures/static.zst"));
     assert_eq!(expected.len(), 111_556);
-    assert!(planes.as_bytes() == expected);
-    let height = planes.get(StaticField::Height, cell(17, 25));
+    assert!(shared(&planes) == expected);
+    let height = planes.get(StaticField::Height, cell(51, 59));
     assert_eq!(height, Some(3369.0));
-}
-
-/// Synthetic weather by the formulas of the reference generator.
-fn synthetic(time: f64, cell: Cell, height: f64) -> [Option<f64>; 18] {
-    let day = ((time - 9.) * TAU / 24.).cos();
-    let x = f64::from(cell.col()) / 166.;
-    let y = f64::from(cell.row()) / 166.;
-    let front = ((time - 9. * x + 3. * y) / 6.).sin();
-    let t = 0.2 + 4. * day + 1.2 * front - 0.006 * (height - 3370.);
-    let (u, v) = (5. + 3. * front + 5. * y, -1.5 + 3. * day + 2. * x);
-    let speed = u.hypot(v);
-    let water = (front - 0.22).max(0.) * 2.;
-    let phase = match t {
-        _ if water < 0.005 => Phase::Dry,
-        _ if t < 0.5 => Phase::Snow,
-        _ if t > 1.5 => Phase::Rain,
-        _ => Phase::Mixed,
-    };
-    let zero = 3370. + (0.2 + 4. * day + 1.2 * front) / 0.006;
-    let (snowline, state) = if phase == Phase::Dry {
-        (None, SnowState::Dry)
-    } else {
-        (Some(zero - 250.), SnowState::Found)
-    };
-    let kmh = speed * 3.6;
-    let chill = (t <= 0. && kmh >= 5.).then(|| {
-        let w = kmh.powf(0.16);
-        13.12 + 0.6215 * t - 11.37 * w + 0.3965 * t * w
-    });
-    [
-        Some(t),
-        Some(u),
-        Some(v),
-        Some(1.35 * speed + 2.),
-        Some(65. + 30. * front),
-        Some(1013.25 * (-height / 8100.).exp()),
-        Some(water),
-        Some(f64::from(phase.code())),
-        snowline,
-        Some(zero),
-        Some(55. + 40. * front),
-        Some((0.46 + 0.43 * front) * 100.),
-        Some((0.15 + 0.11 * front) * 100.),
-        chill,
-        Some(t - 1.6),
-        Some(t + 1.6),
-        Some(f64::from(state.code())),
-        Some(f64::from(Flags::SYNTHETIC.code())),
-    ]
 }
 
 #[test]
 fn hourly_examples_are_reproduced() {
-    let heights = heights();
-    let examples: [(f64, &[u8]); 2] = [
-        (0., spec_file!("fixtures/h000.zst")),
-        (1., spec_file!("fixtures/h001.zst")),
+    let ground = samples::ground().unwrap();
+    let examples: [(u32, &[u8]); 2] = [
+        (0, spec_file!("fixtures/h000.zst")),
+        (1, spec_file!("fixtures/h001.zst")),
     ];
-    for (time, packed) in examples {
-        let mut planes = Hour::missing();
-        for cell in Grid::cells() {
-            let values = synthetic(time, cell, heights[cell.index()]);
-            for (&field, value) in HourField::ALL.iter().zip(values) {
-                planes.set(field, cell, value).unwrap();
-            }
-        }
-        let expected = unpack(packed);
+    for (hour, packed) in examples {
+        let planes = ground.hour(hour).unwrap();
+        assert_eq!(planes.as_bytes().len(), 1_988_100);
+        let (expected, found) = (unpack(packed), shared(&planes));
         assert_eq!(expected.len(), 1_004_004);
         for &field in HourField::ALL {
             let start = field.index() * 55_778;
-            let same = planes.plane(field) == &expected[start..start + 55_778];
-            assert!(same, "{field:?} at hour {time}");
+            let place = start..start + 55_778;
+            let same = found[place.clone()] == expected[place];
+            assert!(same, "{field:?} at hour {hour}");
         }
-        assert!(planes.as_bytes() == expected);
+        assert!(found == expected);
     }
 }
 
 #[test]
 fn decoded_values_give_the_same_bytes_again() {
-    fn check<F: PlaneField>(packed: &[u8]) {
-        let bytes = unpack(packed);
+    fn check<F: PlaneField>(name: &str) {
+        let file = samples::release().unwrap().join(name);
+        let bytes = unpack(&std::fs::read(file).unwrap());
         let planes = Planes::<F>::decode(bytes.clone()).unwrap();
         let mut copy = Planes::<F>::missing();
         for &field in F::ALL {
@@ -142,8 +86,8 @@ fn decoded_values_give_the_same_bytes_again() {
         }
         assert!(copy.as_bytes() == bytes);
     }
-    check::<StaticField>(spec_file!("fixtures/static.zst"));
-    check::<HourField>(spec_file!("fixtures/h000.zst"));
+    check::<StaticField>("static.zst");
+    check::<HourField>("h000.zst");
 }
 
 /// Stored number after writing one value.
@@ -221,10 +165,10 @@ fn every_value_has_its_own_place() {
     // Row, column and the byte in the plane, calculated by hand.
     for (row, col, place) in [
         (0, 0, 0),
-        (0, 166, 332),
-        (166, 0, 55_444),
-        (166, 166, 55_776),
-        (17, 25, 5_728),
+        (0, 234, 468),
+        (234, 0, 109_980),
+        (234, 234, 110_448),
+        (51, 59, 24_088),
     ] {
         for (number, &field) in HourField::ALL.iter().enumerate() {
             let mut planes = Hour::missing();
@@ -236,7 +180,7 @@ fn every_value_has_its_own_place() {
                 .filter(|(_, pair)| *pair != [0x00, 0x80])
                 .map(|(index, _)| index * 2)
                 .collect();
-            assert_eq!(changed, [number * 55_778 + place], "{field:?} {row} {col}");
+            assert_eq!(changed, [number * 110_450 + place], "{field:?} {row} {col}");
         }
     }
 }
@@ -273,8 +217,8 @@ fn bounds_hold_for_writing_and_reading() {
                 continue;
             }
             let mut bytes = Hour::missing().as_bytes().to_vec();
-            let index = cell(17, 25).index();
-            let at = field.index() * 55_778 + index * 2;
+            let index = cell(51, 59).index();
+            let at = field.index() * 110_450 + index * 2;
             bytes[at..at + 2].copy_from_slice(&number.to_le_bytes());
             let refused = PlaneError::Forbidden {
                 field: field.spec().id,
@@ -299,10 +243,10 @@ fn bounds_hold_for_writing_and_reading() {
 #[test]
 fn other_lengths_are_refused() {
     let hour = Hour::missing().as_bytes().to_vec();
-    for actual in [0, 1, 111_556, 1_004_003, 1_004_005] {
+    for actual in [0, 1, 220_900, 1_004_004, 1_988_099, 1_988_101] {
         let mut bytes = hour.clone();
         bytes.resize(actual, 0);
-        let expected = 1_004_004;
+        let expected = 1_988_100;
         let error = PlaneError::Length { expected, actual };
         assert_eq!(Hour::decode(bytes), Err(error));
     }

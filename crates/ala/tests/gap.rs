@@ -183,12 +183,9 @@ fn j19_older_forecasts_stay_as_they_were() {
 
 const HOUR_S: i64 = 3600;
 
-/// The reference release starts at midnight of 1 January. The numbered ones follow it.
+/// The synthetic release starts at midnight of 1 January. The numbered ones follow it.
 fn release(seq: u64, start_h: i64, hours: usize) -> Manifest {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../doc/ala-archa-rust-spec-v1.0/fixtures/complete/manifest.json"
-    );
+    let path = lab::samples::release().unwrap().join("manifest.json");
     let whole = Manifest::parse(fs::read(path).unwrap()).unwrap();
     let mut draft = whole.release().clone();
     draft.seq = Seq::try_from(seq).unwrap();

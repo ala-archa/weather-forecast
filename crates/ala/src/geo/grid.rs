@@ -1,7 +1,7 @@
 use super::Utm43;
 
 /// Rows and columns of the grid in format v1.
-pub const SIDE: u32 = 167;
+pub const SIDE: u32 = 235;
 /// All cells of the grid.
 pub const CELLS: usize = SIDE as usize * SIDE as usize;
 /// Side of a cell in metres.

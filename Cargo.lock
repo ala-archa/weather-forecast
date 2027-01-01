@@ -10,8 +10,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ala"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "lab",
  "rusqlite",
  "rustix",
  "rustls",
@@ -301,13 +302,14 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "edge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ala",
  "axum",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "lab",
  "rustls",
  "rustls-webpki",
  "serde",
@@ -757,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "lab"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ala",
  "rusqlite",
@@ -1565,7 +1567,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "valley"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ala",
  "flate2",
@@ -1574,6 +1576,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "lab",
  "rustls",
  "rustls-native-certs",
  "serde",

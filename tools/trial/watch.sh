@@ -8,7 +8,7 @@ memory() { sed -n "s/^$2:[^0-9]*\([0-9]*\).*/\1/p" "/proc/$(unit "$1" MainPID)/s
 unit() { systemctl show -p "$2" --value "$1" 2>/dev/null || true; }
 status=$(curl -s --max-time 10 http://127.0.0.1:9080/map/v1/status || true)
 value() { echo "$(printf "%s" "$status" | sed -n "s/.*\"$1\":\"\{0,1\}\([^,\"}]*\).*/\1/p")"; }
-[ -s "$file" ] || echo 'utc,boot,uptime_s,synced,state,seq,first_offset,usable_hours,edge_restarts,edge_rss_kib,edge_peak_kib,edge_cpu_ns,map_restarts,map_rss_kib,map_peak_kib,map_cpu_ns,available_kib,load_5,free_kib,state_kib,throttled' > "$file"
+[ -s "$file" ] || echo 'utc,boot,uptime_s,synced,state,seq,first_offset,usable_hours,edge_restarts,edge_rss_kib,edge_peak_kib,edge_cpu_ns,map_restarts,map_rss_kib,map_peak_kib,map_cpu_ns,available_kib,load_5,free_kib,state_kib,throttled,stream' > "$file"
 {
     date -u +%Y-%m-%dT%H:%M:%SZ
     cut -c1-8 /proc/sys/kernel/random/boot_id
@@ -23,4 +23,6 @@ value() { echo "$(printf "%s" "$status" | sed -n "s/.*\"$1\":\"\{0,1\}\([^,\"}]*
     df -Pk /var/lib/ala | awk 'NR == 2 {print $4}'
     du -sk /var/lib/ala | cut -f1
     vcgencmd get_throttled 2>/dev/null | cut -d= -f2 || echo
+    # The last one: a file that was begun without it goes on.
+    value stream
 } | paste -sd, >> "$file"

@@ -6,7 +6,7 @@ use super::*;
 const HALO: u32 = SIDE;
 
 fn grid() -> Grid {
-    Grid::new(460_551, 4_709_805)
+    Grid::new(459_531, 4_710_825)
 }
 
 /// Ground whose height depends on metres to the east and to the north of the middle cell,

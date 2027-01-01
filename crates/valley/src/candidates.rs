@@ -146,7 +146,7 @@ impl Worker {
         let clock = &config.project.clock;
         Self {
             root: config.node.root.clone(),
-            stream: config.node.stream.clone(),
+            stream: config.node.state_stream.clone(),
             mode: config.node.mode,
             station: config.project.station.clone(),
             max_init_age_h: config.project.forecast.max_init_age_h,

@@ -12,8 +12,8 @@ use super::*;
 /// Few cells around the grid, the usual surroundings take too long here.
 const HALO: u32 = 2;
 /// Size and the north-western corner of the synthetic tiles in cells of 8 m.
-const COLS: usize = 420;
-const ROWS: usize = 840;
+const COLS: usize = 600;
+const ROWS: usize = 1120;
 const HOLE: f32 = -9999.0;
 
 struct Stand {
@@ -33,7 +33,8 @@ impl Stand {
         let data = Geodata::open(Path::new(DATA), &config.project).unwrap();
         let product = SpatialRef::from_epsg(PRODUCT_EPSG).unwrap();
         let albers = SpatialRef::from_proj4(SYSTEM).unwrap();
-        let middle = place(config.project.area.grid(), 0, 83.5, 83.5);
+        // The seam passes 16 cells to the west of the middle, where much ground is flat.
+        let middle = place(config.project.area.grid(), 0, 117.5, 101.5);
         let (mut x, mut y) = ([middle.east], [middle.north]);
         let to_tiles = CoordTransform::new(&product, &albers).unwrap();
         to_tiles.transform_coords(&mut x, &mut y, &mut []).unwrap();
@@ -184,7 +185,7 @@ fn tiles_give_the_heights_of_the_ground() {
     // change every slope by about as much.
     let mean = sum / prepared.cells.len() as f64;
     assert!(mean < 1.0, "{mean}");
-    let at_station = (17 + HALO as usize) * side + 25 + HALO as usize;
+    let at_station = (51 + HALO as usize) * side + 59 + HALO as usize;
     assert_eq!(prepared.cells[at_station].valid_pct, 0);
     let count = |source| {
         let cells = prepared.cells.iter();
@@ -195,7 +196,7 @@ fn tiles_give_the_heights_of_the_ground() {
     assert!(found.stable.as_ref().unwrap().p50.abs() < 0.3);
     for tile in &found.tiles {
         let near = tile.near_seam.as_ref().unwrap();
-        assert!(near.p50.abs() < 0.3, "{near:?}");
+        assert!(near.cells > 25 && near.p50.abs() < 0.3, "{near:?}");
     }
 
     // The layers have the same cells, and what is not known has no height in them.
@@ -209,7 +210,7 @@ fn tiles_give_the_heights_of_the_ground() {
         let edges = file.geo_transform().unwrap();
         assert_eq!(
             edges,
-            [460_491.0, 30.0, 0.0, 4_709_865.0, 0.0, -30.0],
+            [459_471.0, 30.0, 0.0, 4_710_885.0, 0.0, -30.0],
             "{name}"
         );
         let system = file.spatial_ref().unwrap();
@@ -266,9 +267,9 @@ fn tiles_are_put_side_by_side() {
         assert!(kind == 1 || points.tile * 2 == kind);
         met[kind] += 1;
     }
-    // The seam goes through the middle and crosses every row at least once.
+    // The seam goes near the middle and crosses every row at least once.
     assert!(
-        met[0] > 13_000 && met[2] > 13_000 && met[1] >= 171,
+        met[0] > 22_000 && met[2] > 22_000 && met[1] >= 239,
         "{met:?}"
     );
 }
@@ -309,8 +310,9 @@ fn heights_of_another_datum_are_refused() {
     let stand = Stand::new("hma-datum");
     let height = stand.like_surface();
     let geoid = |point| stand.data.geoid.between(point).unwrap() as f32;
-    // Heights that are above the geoid already, then heights without the geoid.
-    for (sign, by) in [(-1.0, "37."), (1.0, "-37.")] {
+    // Heights that are above the geoid already, then heights without the geoid. On the flat
+    // ground of the whole area it is 36.8 m deep, at the hut 37.4 m.
+    for (sign, by) in [(-1.0, "36."), (1.0, "-36.")] {
         let tiles = stand.tiles(|point| height(point) + sign * geoid(point));
         let refused = stand.prepare(&tiles).unwrap_err();
         assert!(refused.contains(&format!("surface by {by}")), "{refused}");

@@ -40,6 +40,7 @@ UNNAMED = "сборка не названа"
 # Lines of normal work. Everything else is shown as trouble, known or not.
 NORMAL = re.compile(
     r"^(ready$|(edge|valley|map): (started at|clock is trusted again)"
+    r"|(edge|valley): stream \S+$"
     r"|edge: (release \d+ of \S+ is active|there is no release yet)"
     r"|(sync|map): listening on"
     r"|sync: release \d+ is (announced|active|continued.*)$"
@@ -128,9 +129,14 @@ class Collections:
             return []
         for number, row in enumerate(rows[1:], 2):
             try:
+                # The stream was added later, a file that was begun without it goes on.
+                if len(row) == len(head) + 1 and "stream" not in head:
+                    row, stream = row[:-1], row[-1]
+                else:
+                    stream = ""
                 if len(row) != len(head) or number == len(rows) and not text.endswith("\n"):
                     raise ValueError("cut off")
-                one = dict(zip(head, row))
+                one = {"stream": stream, **dict(zip(head, row))}
                 one["time"] = moment(one["utc"])
                 found.append(one)
             except (ValueError, KeyError):
@@ -229,6 +235,9 @@ class Collections:
 
 
 class Report:
+    # Of the last release in the events.
+    stream = None
+
     def __init__(self, start, places):
         self.start = start
         self.all = Collections(places)
@@ -287,7 +296,19 @@ class Report:
         found = [one for one in found if one["time"] >= self.start]
         # Numbers of another stream are not those of the trial.
         stream = next((one["stream"] for one in reversed(found) if "stream" in one), None)
+        self.stream = stream
         return [one for one in found if one.get("stream", stream) == stream]
+
+    def is_other(self, row):
+        """Whether the map has shown another stream then, with numbers of its own."""
+        return bool(row["stream"] and self.stream and row["stream"] != self.stream)
+
+    def states(self, node):
+        """Databases of the numbers of a node with the streams that are not the first one."""
+        found = {path.name for place in self.all.places for path in (place / node).glob("state@*.db")}
+        later = [(f"{node}/{name}", name.removeprefix("state@").removesuffix(".db")) for name in sorted(found)]
+        is_there = any((place / node / "state.db").exists() for place in self.all.places)
+        return ([(f"{node}/state.db", "")] if is_there or not later else []) + later
 
     def add(self, *lines):
         self.lines += lines
@@ -446,6 +467,8 @@ class Report:
         for one in self.watch:
             if hour <= one["time"] < hour + HOUR:
                 seq = one["seq"]
+                if self.is_other(one):
+                    return f"канал {one['stream']}, {one['state']}"
                 cutoff = self.released.get(int(seq), (None,))[0] if seq.isdigit() else None
                 known = f"{length(one['time'] - cutoff)}" if cutoff else "неизвестен"
                 return f"{known}, {one['state']}"
@@ -631,20 +654,32 @@ class Report:
                 if two < one:
                     found.append(f"{what}: {one} ({where}), затем {two} ({there})")
 
-        seen = [(short(one["time"]), int(one["seq"])) for one in self.watch if one["seq"].isdigit()]
-        rising("`seq` на карте", seen)
+        # Every stream has numbers of its own.
+        seen = defaultdict(list)
+        for one in self.watch:
+            if one["seq"].isdigit():
+                seen[one["stream"]].append((short(one["time"]), int(one["seq"])))
+        for stream, values in seen.items():
+            rising(f"`seq` на карте{f', канал {stream}' if stream and len(seen) > 1 else ''}", values)
         if self.events is not None:
             rising("`seq` выпусков долины", [(f"событие {one['number']}", one["seq"]) for one in self.events
                                              if one["event"] == "released"])
-        active = []
+        active, stream = defaultdict(list), ""
         for one in self.journal or []:
+            # A program that does not tell its stream has the first one.
+            if one["text"].startswith("edge: started"):
+                stream = ""
+            elif named := re.match(r"edge: stream (\S+)$", one["text"]):
+                stream = named[1]
             told = re.match(r"(?:sync|edge): release (\d+) (?:of \S+ )?is active", one["text"])
             if told:
-                active.append((short(one["time"]), int(told[1])))
-        rising("действующий выпуск хижины", active)
+                active[stream].append((short(one["time"]), int(told[1])))
+        for stream, values in active.items():
+            rising(f"действующий выпуск хижины{stream and f', канал {stream}'}", values)
+        states = [(name, f"high_water {whose}{stream and f', канал {stream}'}", "SELECT high_water FROM state")
+                  for node, whose in (("hut", "хижины"), ("valley", "долины")) for name, stream in self.states(node)]
         numbers = (
-            ("hut/state.db", "high_water хижины", "SELECT high_water FROM state"),
-            ("valley/state.db", "high_water долины", "SELECT high_water FROM state"),
+            *states,
             ("hut/journal.db", "последний номер журнала", "SELECT last FROM journal"),
             ("hut/journal.db", "подтверждённый номер журнала", "SELECT confirmed FROM journal"),
             ("valley/observations.db", "принятый номер журнала", "SELECT through FROM epochs ORDER BY id DESC LIMIT 1"),
@@ -654,21 +689,24 @@ class Report:
         for name, what, query in numbers:
             values = []
             for number, place in enumerate(self.all.places, 1):
-                got = self.all.rows(place, name, query)
+                # A later stream is not there from the beginning, but it never goes away.
+                got = self.all.rows(place, name, query, is_optional="@" in name and not values)
                 if got and got[0][0] is not None:
                     values.append((f"сбор {number}", got[0][0]))
             rising(what, values)
             sure.append(len(values) >= 2)
             rows.append((what, ", ".join(str(value) for _, value in values) or "данных нет"))
         self.add(*table(("Номер", "По сборам"), rows))
-        top = self.all.rows(self.all.last, "valley/state.db", "SELECT high_water FROM state")
+        own = f"valley/state@{self.stream}.db"
+        own = own if (self.all.last / own).exists() else "valley/state.db"
+        top = self.all.rows(self.all.last, own, "SELECT high_water FROM state")
         if top and self.released and max(self.released) > top[0][0]:
             found.append(f"high_water долины {top[0][0]} меньше выпуска {max(self.released)}")
         self.add(*(f"- **уменьшился** {one}" for one in found) if found else ["Уменьшений не видно."], "")
         if found:
             answer, why = NO, f"уменьшений: {len(found)}, см. «Номера»"
         elif all(sure) and seen and active and self.events and self.is_seen_after_kills():
-            answer, why = YES, f"сборов {len(self.all.places)}, почасовых записей {len(seen)}"
+            answer, why = YES, f"сборов {len(self.all.places)}, почасовых записей {sum(map(len, seen.values()))}"
         else:
             answer, why = UNKNOWN, "уменьшений не видно, но `high_water` и номера журнала "\
                 "сравнимы только между сборами, а нужен сбор до и после каждой аварийной остановки"
@@ -904,7 +942,8 @@ class Report:
         for seq, at in sorted(self.confirmed.items()):
             # Two clocks are compared, they may differ by some seconds.
             after = [one for one in self.watch if one["time"] > at + timedelta(minutes=1)]
-            low = [one for one in after if not one["seq"].isdigit() or int(one["seq"]) < seq]
+            low = [one for one in after if not self.is_other(one)]
+            low = [one for one in low if not one["seq"].isdigit() or int(one["seq"]) < seq]
             low = [one for one in low if one["state"] != "clock_unknown" and one["state"]]
             if low:
                 lost.append(f"выпуск {seq} подтверждён в {short(at)}, а в {short(low[0]['time'])} на карте {low[0]['seq']}")

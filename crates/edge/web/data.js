@@ -1,9 +1,9 @@
 // Pure functions of the map: layers, numbers and time. Nothing here touches the page.
 
-export const SIDE = 167;
+export const SIDE = 235;
 export const CELLS = SIDE * SIDE;
 export const MISSING = -32768;
-export const STATION = 17 * SIDE + 25;
+export const STATION = 51 * SIDE + 59;
 export const HOUR_MS = 3600_000;
 
 /** Stored number = value × multiplier, the same as in contracts/fields.yaml. */

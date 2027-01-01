@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ala::domain::Sha256Digest;
 use ala::wire::{
@@ -11,17 +11,17 @@ use ala::wire::{
     PlaneError, Static, VerifiedRelease, VerifyError,
 };
 
-const STATIC_BYTES: usize = 111_556;
+const STATIC_BYTES: usize = 220_900;
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/ala-archa-rust-spec-v1.0/fixtures")
+fn complete() -> &'static Path {
+    lab::samples::release().unwrap()
 }
 
-fn manifest(path: &str) -> Manifest {
-    Manifest::parse(fs::read(fixtures().join(path)).unwrap()).unwrap()
+fn manifest() -> Manifest {
+    Manifest::parse(fs::read(complete().join("manifest.json")).unwrap()).unwrap()
 }
 
-fn read_from(dir: PathBuf) -> impl Fn(&ObjectEntry) -> io::Result<Vec<u8>> {
+fn read_from(dir: &'static Path) -> impl Fn(&ObjectEntry) -> io::Result<Vec<u8>> {
     move |entry| fs::read(dir.join(format!("{}.zst", entry.id)))
 }
 
@@ -40,10 +40,9 @@ fn compress(raw: &[u8]) -> Vec<u8> {
     zstd::bulk::compress(raw, 3).unwrap()
 }
 
-/// Frame of one uncompressed block with a header that encoders do not write.
+/// Frame of uncompressed blocks with a header that encoders do not write.
 fn frame(window_log: u8, dictionary: u8, raw: &[u8]) -> Vec<u8> {
     let size = u32::try_from(raw.len()).unwrap();
-    assert!(size <= 128 << 10);
     let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd];
     // Four bytes of the size, a window, and one byte of the dictionary if it is used.
     frame.push(0x80 | u8::from(dictionary != 0));
@@ -52,16 +51,21 @@ fn frame(window_log: u8, dictionary: u8, raw: &[u8]) -> Vec<u8> {
         frame.push(dictionary);
     }
     frame.extend(size.to_le_bytes());
-    frame.extend(&(size << 3 | 1).to_le_bytes()[..3]);
-    frame.extend(raw);
+    let mut parts = raw.chunks(128 << 10).peekable();
+    while let Some(part) = parts.next() {
+        let last = u32::from(parts.peek().is_none());
+        let header = last | u32::try_from(part.len()).unwrap() << 3;
+        frame.extend(&header.to_le_bytes()[..3]);
+        frame.extend(part);
+    }
     frame
 }
 
 #[test]
 fn complete_release_is_verified() {
-    let source = manifest("complete/manifest.json");
+    let source = manifest();
     let mut read = Vec::new();
-    let files = read_from(fixtures().join("complete"));
+    let files = read_from(complete());
     let release = VerifiedRelease::check(source.clone(), |entry| {
         read.push(entry.id.to_string());
         files(entry)
@@ -77,7 +81,12 @@ fn complete_release_is_verified() {
 
 #[test]
 fn fragment_is_not_a_release() {
-    let result = VerifiedRelease::check(manifest("manifest.demo.json"), read_from(fixtures()));
+    // Only the first objects, like in the example of the specification.
+    let files = read_from(complete());
+    let result = VerifiedRelease::check(manifest(), |entry| match entry.id.to_string().as_str() {
+        "static" | "h000" | "h001" => files(entry),
+        _ => Err(io::ErrorKind::NotFound.into()),
+    });
     match result {
         Err(VerifyError::Missing(id)) => assert_eq!(id.to_string(), "h002"),
         other => panic!("{other:?}"),
@@ -86,8 +95,8 @@ fn fragment_is_not_a_release() {
 
 #[test]
 fn release_survives_packing_again() {
-    let source = manifest("complete/manifest.json");
-    let files = read_from(fixtures().join("complete"));
+    let source = manifest();
+    let files = read_from(complete());
     let packed: Vec<_> = (0..)
         .zip(source.objects())
         .map(
@@ -105,9 +114,9 @@ fn release_survives_packing_again() {
 
 #[test]
 fn damaged_objects_are_refused() {
-    let source = manifest("manifest.demo.json");
+    let source = manifest();
     let entry = &source.objects()[0];
-    let bytes = read_from(fixtures())(entry).unwrap();
+    let bytes = read_from(complete())(entry).unwrap();
     assert!(entry.unpack(&bytes).is_ok());
 
     let mut long = bytes.clone();
@@ -124,7 +133,7 @@ fn damaged_objects_are_refused() {
 
     // The error of a whole release names the object.
     let result = VerifiedRelease::check(source, |entry| {
-        let mut bytes = read_from(fixtures())(entry)?;
+        let mut bytes = read_from(complete())(entry)?;
         if entry.id != ObjectId::Static {
             bytes[100] ^= 1;
         }

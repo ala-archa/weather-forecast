@@ -14,7 +14,7 @@ use rustix::fs::StatVfsMountFlags;
 use thiserror::Error;
 
 use self::receive::{DELETE_OLD_BLOCKS, SCHEMA_BLOCKS, join_blocks, received_bytes, space_for};
-use super::files::{TEMPORARY_PREFIX, read_bounded, sync_dir, write_atomic};
+use super::files::{TEMPORARY_PREFIX, create_dir_durable, read_bounded, sync_dir, write_atomic};
 use super::schema;
 use crate::domain::{Seq, Sha256Digest, UtcHour, UtcInstant};
 use crate::wire::{
@@ -64,6 +64,12 @@ pub enum ReleaseError {
     Database(#[from] rusqlite::Error),
     #[error("release database of version {0} is not supported")]
     DatabaseVersion(i64),
+    #[error(
+        "{} holds releases of another grid: a new grid needs a new stream, and state_stream \
+         has to name the old one",
+        .0.display()
+    )]
+    OtherGrid(PathBuf),
     #[error("release database is lost, but {} still holds releases", .0.display())]
     DatabaseLost(PathBuf),
     #[error("release database holds a wrong value: {0}")]
@@ -178,7 +184,7 @@ impl ReleaseStore {
         let releases = root.join(RELEASES);
         let pending = root.join(PENDING);
         for dir in [&releases, &pending] {
-            fs::create_dir_all(dir).map_err(at(dir))?;
+            create_dir_durable(dir).map_err(at(dir))?;
         }
         sync_dir(root).map_err(at(root))?;
         let database = open_database(&root.join(DATABASE), &releases)?;
@@ -190,9 +196,37 @@ impl ReleaseStore {
             keep: keep.max(1),
             database,
         };
+        // Before anything is removed: the program of that grid may need it all again.
+        store.require_own_grid()?;
         store.remove_unknown()?;
         store.restore_pending()?;
         Ok(store)
+    }
+
+    /// Refuses releases of another grid. They are whole, so they must not be taken for
+    /// damaged ones and replaced.
+    fn require_own_grid(&self) -> Result<(), ReleaseError> {
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        for seq in self.earlier(Seq::LAST)? {
+            let path = release_dir(&self.releases, seq).join(MANIFEST);
+            if let Some(row) = row_of(&self.database, seq)?
+                && let Ok(body) = read_bounded(&path, MANIFEST_MAX_BYTES as u64)
+                && Sha256Digest::of(&body) == row.manifest_sha256
+            {
+                bodies.push(body);
+            }
+        }
+        bodies.extend(pending_body(&self.database)?);
+        let is_other = |body| match Manifest::parse(body) {
+            Err(ManifestError::Grid) => true,
+            Ok(manifest) => manifest.release().grid != self.expected.grid,
+            Err(_) => false,
+        };
+        if bodies.into_iter().any(is_other) {
+            let root = self.releases.parent().unwrap_or(&self.releases);
+            return Err(ReleaseError::OtherGrid(root.to_owned()));
+        }
+        Ok(())
     }
 
     /// Makes a release durable and then active. After any error the previous one stays.
@@ -796,14 +830,17 @@ fn open_database(path: &Path, releases: &Path) -> Result<Connection, ReleaseErro
     Ok(database)
 }
 
+fn pending_body(database: &Connection) -> Result<Option<Vec<u8>>, ReleaseError> {
+    let mut query = database.prepare("SELECT manifest FROM pending")?;
+    Ok(query.query_row([], |row| row.get(0)).optional()?)
+}
+
 fn pending_manifest(database: &Connection) -> Result<Option<Manifest>, ReleaseError> {
-    let body: Option<Vec<u8>> = database
-        .query_row("SELECT manifest FROM pending", [], |row| row.get(0))
-        .optional()?;
-    body.map(|body| {
-        Manifest::parse(body).map_err(|error| ReleaseError::DatabaseValue(error.to_string()))
-    })
-    .transpose()
+    pending_body(database)?
+        .map(|body| {
+            Manifest::parse(body).map_err(|error| ReleaseError::DatabaseValue(error.to_string()))
+        })
+        .transpose()
 }
 
 fn active_row(database: &Connection) -> Result<Option<Row>, ReleaseError> {

@@ -141,7 +141,7 @@ fn stations(
     let root = &config.node.root;
     let hut = &config.project.station;
     let points = control_points(ControlPoint::hut(hut.location(), hut.elevation_m));
-    let archive = Archive::open(root, config.node.stream.clone())?;
+    let archive = Archive::open(root, config.node.state_stream.clone())?;
     let known = Stations::open(root, config.node.mode)?;
     let source: SourceId = ISOC.parse()?;
     let first = span.from.checked_add(-PAST_H)?;

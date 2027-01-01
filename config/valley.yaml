@@ -1,6 +1,6 @@
 version: 1
 mode: shadow
-stream: compact-shadow-v1
+stream: area7-shadow-v1
 root: /srv/ala
 clock_synced_file: null
 threads: 20

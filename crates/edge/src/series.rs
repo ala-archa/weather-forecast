@@ -14,7 +14,7 @@ const VALUE_BYTES: usize = 2;
 const COLS: usize = SIDE as usize;
 const ROW_BYTES: usize = COLS * VALUE_BYTES;
 /// Rows collected during one reading of the files. Bounds the memory for a rebuild.
-const BAND_ROWS: usize = 42;
+const BAND_ROWS: usize = 59;
 /// Higher levels are slower and save almost nothing.
 const LEVEL: i32 = 1;
 
@@ -222,8 +222,8 @@ mod tests {
         let series = Series::build(digest, Static::missing(), 73, read);
         let series = series.unwrap().unwrap();
         // The first and the last rows of the bands, and all corners.
-        for row in [0, 1, 41, 42, 83, 84, 125, 126, 165, 166] {
-            for col in [0, 1, 25, 165, 166] {
+        for row in [0, 1, 58, 59, 117, 118, 176, 177, 233, 234] {
+            for col in [0, 1, 59, 233, 234] {
                 let cell = Cell::new(row, col).unwrap();
                 let expected: Vec<_> = hours.iter().map(|hour| hour.cell(cell)).collect();
                 assert_eq!(series.cell(cell).unwrap(), expected, "{row} {col}");

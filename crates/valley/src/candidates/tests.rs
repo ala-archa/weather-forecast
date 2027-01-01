@@ -48,6 +48,8 @@ impl Stand {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         config.node.root.clone_from(&root);
+        // What was measured stays with the stream that the directory was made for.
+        config.node.stream = "a-later-one".parse().unwrap();
         Self {
             catalog: Catalog::open(&root, config.node.mode).unwrap(),
             store: SnapshotStore::open(&root, config.node.mode).unwrap(),
@@ -109,11 +111,17 @@ impl Stand {
     }
 
     fn worker(&self) -> Worker {
-        Worker::new(&self.config, "temperature-t1".to_owned())
+        let worker = Worker::new(&self.config, "temperature-t1".to_owned());
+        // The archive of the measurements is that of the directory.
+        assert_eq!(worker.stream, self.config.node.state_stream);
+        worker
     }
 
     fn close(&self) {
-        let (root, stream) = (&self.config.node.root, self.config.node.stream.clone());
+        let (root, stream) = (
+            &self.config.node.root,
+            self.config.node.state_stream.clone(),
+        );
         self.catalog.close(cutoff(6)).unwrap();
         Archive::open(root, stream)
             .unwrap()

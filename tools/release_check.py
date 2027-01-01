@@ -95,8 +95,8 @@ def install(*command, ok=True):
     return sh("sh", str(TOOLS / "install.sh"), *command, ok=ok)
 
 
-def query(name, text):
-    base = sqlite3.connect(next(STATE.rglob(name)), timeout=5)
+def query(name, text, place=STATE):
+    base = sqlite3.connect(place / name, timeout=5)
     with base:
         found = base.execute(text).fetchall()
     base.close()
@@ -207,7 +207,7 @@ def main():
     Path("/srv/clock-is-set").unlink()
     # What must survive: the number of the last release and the journal with its queue.
     query("state.db", "UPDATE state SET high_water = 7")
-    epoch = query("journal.db", "SELECT epoch FROM journal")
+    epoch = query("journal/journal.db", "SELECT epoch FROM journal")
     print("the first version works")
 
     install("add", str(unpacked / second))
@@ -311,10 +311,10 @@ def main():
     Path("/srv/run/ala-edge.service.restarts").write_text("7")
     install("use", second)
     assert (OPT / "state-before-switch").stat().st_mode & 0o77 == 0
-    kept = sqlite3.connect(next((OPT / "state-before-switch").rglob("state.db")))
+    kept = sqlite3.connect(OPT / "state-before-switch/state.db")
     assert kept.execute("SELECT high_water FROM state").fetchall() == [(7,)]
     # The second version adds a table, as `schema.rs` allows.
-    for name in ("state.db", "journal.db"):
+    for name in ("state.db", "journal/journal.db"):
         [(version,)] = query(name, "PRAGMA user_version")
         query(name, "CREATE TABLE of_the_next_version (x INTEGER) STRICT")
         query(name, f"PRAGMA user_version = {version + 1}")
@@ -323,15 +323,45 @@ def main():
     assert f"current {first}\nprevious {second}" in install("show")
     assert status()["state"] == "empty"
     assert query("state.db", "SELECT high_water FROM state") == [(8,)]
-    assert query("journal.db", "SELECT epoch FROM journal") == epoch
-    assert query("journal.db", "SELECT count(*) FROM periods")[0][0] >= 3
+    assert query("journal/journal.db", "SELECT epoch FROM journal") == epoch
+    assert query("journal/journal.db", "SELECT count(*) FROM periods")[0][0] >= 3
     print("the first version goes on with the state of the second one")
+
+    # Another area means another stream: its releases get a place of their own, and the
+    # journal goes on. Nothing of the stream before it changes.
+    earlier = "stream: area7-shadow-v1\n"
+    good = config.read_text()
+    assert good.count(earlier) == 1
+    config.write_text(good.replace(earlier, "stream: later-area-v1\n"))
+    # Without the name of the stream before it nothing starts, and nothing is begun anew.
+    assert f"{first} is back" in install("use", second, ok=False)
+    assert status()["stream"] == "area7-shadow-v1" and not (STATE / "channels").exists()
+    config.write_text(good.replace(earlier, "stream: later-area-v1\nstate_stream: area7-shadow-v1\n"))
+    install("use", second)
+    later = STATE / "channels/later-area-v1"
+    assert (status()["stream"], status()["state"]) == ("later-area-v1", "empty")
+    assert query("state.db", "SELECT high_water FROM state", later) == [(0,)]
+    query("state.db", "UPDATE state SET high_water = 3", later)
+    install("back")
+    assert status()["stream"] == "area7-shadow-v1"
+    # The copy before a switch has the databases of both streams, and they are whole.
+    for place, number in ((".", 8), ("channels/later-area-v1", 3)):
+        for top in (STATE, OPT / "state-before-switch"):
+            assert query("state.db", "SELECT high_water FROM state", top / place) == [(number,)]
+            assert query("state.db", "PRAGMA integrity_check", top / place) == [("ok",)]
+    install("use", second)
+    assert status()["stream"] == "later-area-v1"
+    assert query("state.db", "SELECT high_water FROM state", later) == [(3,)]
+    assert query("journal/journal.db", "SELECT epoch FROM journal") == epoch
+    install("back")
+    config.write_text(good)
+    print("another stream begins beside the first one and both keep their numbers")
 
     # A copy that breaks off must not take the place of the whole one.
     tool("cp", CP)
     assert "nothing is changed" in install("use", second, ok=False)
     (TOOLS / "cp").unlink()
-    kept = sqlite3.connect(next((OPT / "state-before-switch").rglob("state.db")))
+    kept = sqlite3.connect(OPT / "state-before-switch/state.db")
     assert kept.execute("SELECT high_water FROM state").fetchall() == [(8,)]
     assert not (OPT / ".state").exists()
     assert f"current {first}" in install("show")

@@ -37,7 +37,7 @@ const PARSER: &str = "scl-1";
 const BASELINE: &str = "05.";
 
 /// West, south, east and north of the whole grid in degrees, rounded outwards.
-const AREA: &str = "74.5195,42.4945,74.5810,42.5399";
+const AREA: &str = "74.5070,42.4852,74.5934,42.5491";
 /// About half a year of pictures.
 const MAX_ITEMS: u32 = 80;
 /// An item has about 20 kB.

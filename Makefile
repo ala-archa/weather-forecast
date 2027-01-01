@@ -46,10 +46,11 @@ basemap:
 	@test -f "$(OSM)" || { echo 'set OSM to the saved answer of Overpass' >&2; exit 1; }
 	python3 -B tools/basemap.py "$(OSM)" $(SPEC)/geo/data/cop_all.tif crates/edge/web/terrain
 
-# Repeats the preparation of the reference rasters. Needs Python with GDAL and NumPy.
+# Repeats the preparation of the reference rasters and of those of the product area. Needs Python with GDAL and NumPy.
 geo-check:
 	mkdir -p target/geo-check
 	cd target/geo-check && PROJ_NETWORK=OFF python3 -B $(CURDIR)/$(SPEC)/geo/selftest_geo.py
+	PROJ_NETWORK=OFF python3 -B tools/area.py --check
 
 # Verifies both pristine spec bundles, build output stays outside of them.
 spec-check:

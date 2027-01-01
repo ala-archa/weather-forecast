@@ -1,14 +1,14 @@
 version: 1
 timezone: Asia/Bishkek
 area:
-  id: compact
+  id: area7
   pixel_m: 30
   crs: EPSG:32643
   vertical: EGM2008
-  west: 460551
-  north: 4709805
-  cols: 167
-  rows: 167
+  west: 459531
+  north: 4710825
+  cols: 235
+  rows: 235
   halo_cells: 167
   terrain: cop30-rgi7
   ice: rgi7

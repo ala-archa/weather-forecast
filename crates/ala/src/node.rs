@@ -137,15 +137,21 @@ impl Node {
         let owner = Owner {
             node: name.to_owned(),
             mode: config.node.mode(),
-            stream: config.node.stream().to_string(),
+            stream: config.node.state_stream().to_string(),
         };
-        owner.claim(root)?;
+        if config.node.stream() == config.node.state_stream() {
+            owner.claim(root)?;
+        } else {
+            owner.recognise(root)?;
+        }
         match clock.now() {
             Ok(now) => log(name, format_args!("started at {}", now.second())),
             // What needs no time works already, the rest waits.
             Err(ClockError::NotSynced) => log(name, "started, the clock is not set yet"),
             Err(error) => return Err(error.into()),
         }
+        // The numbers of the releases in the lines below belong to it.
+        log(name, format_args!("stream {}", config.node.stream()));
         Ok(Self {
             name,
             clock,

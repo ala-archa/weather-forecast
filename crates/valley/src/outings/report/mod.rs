@@ -24,7 +24,7 @@ use std::process::ExitCode;
 
 use serde_json::json;
 
-use ala::config::{ConfigError, Loaded, ValleySettings, WindowEval};
+use ala::config::{ConfigError, Loaded, NodeSettings, ValleySettings, WindowEval};
 use ala::core::{MAIN_CUT, SampleKind, Target};
 use ala::domain::{Interval, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
 use ala::ingest::LOCAL_FACTS_VERSION;
@@ -297,7 +297,11 @@ fn find(
         let mut entries = log.read(cutoff)?;
         entries.retain(|one| one.frozen_at <= as_of);
         let (state, fixed_at) = state(&entries, *digest);
-        let delivery = Delivery::of(cutoff, (&config.node.stream, recipient), &found.events);
+        let streams = config.node.streams().into_iter();
+        let delivery = streams
+            .map(|stream| Delivery::of(cutoff, (stream, recipient), &found.events))
+            .max_by_key(certainty)
+            .unwrap_or(Delivery::NoRelease);
         found.evenings.push(Evening {
             cutoff,
             state,
@@ -369,6 +373,17 @@ fn find(
     Ok(found)
 }
 
+/// How much is known of a delivery. A cutoff has releases of two streams when the server was
+/// changed for the earlier one and back.
+fn certainty(delivery: &Delivery) -> u8 {
+    match delivery {
+        Delivery::NoRelease => 0,
+        Delivery::Unknown(_) => 1,
+        Delivery::Refused(_) => 2,
+        Delivery::Confirmed(..) => 3,
+    }
+}
+
 /// Everything that an evening should have, whether anything has come out of it or not.
 fn plan(cutoff: UtcHour, settings: &WindowEval) -> Vec<OutingEntry> {
     let nothing = String::new();
@@ -432,7 +447,11 @@ impl Findings {
             first.unwrap_or(part.end().into())
         };
         let observed: Vec<_> = parts.iter().map(observed).collect();
-        match kept.eligible(&observed, &config.node.stream, &self.events) {
+        let streams = config.node.streams().into_iter();
+        let states = streams.map(|one| kept.eligible(&observed, one, &self.events));
+        // A release of either stream shows that the server worked.
+        let state = states.reduce(|one, other| one.or(other));
+        match state.unwrap_or(Err(NotEligible::NoRelease)) {
             Ok(()) => None,
             Err(NotEligible::Late) => Some(Absent::Late),
             Err(NotEligible::NothingMeasured | NotEligible::AfterMeasurement) => {

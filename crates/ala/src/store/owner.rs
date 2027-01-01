@@ -16,6 +16,8 @@ pub enum OwnerError {
     Io { path: PathBuf, source: io::Error },
     #[error("{} belongs to {found}", path.display())]
     Foreign { path: PathBuf, found: Box<Owner> },
+    #[error("{} holds nothing of {wanted} yet, state_stream is only for a directory that does", path.display())]
+    Unmarked { path: PathBuf, wanted: Box<Owner> },
 }
 
 /// Whose data a state directory holds.
@@ -38,6 +40,16 @@ impl Owner {
     ///
     /// The caller has to hold the lock of the directory.
     pub fn claim(&self, dir: &Path) -> Result<(), OwnerError> {
+        self.check(dir, true)
+    }
+
+    /// Accepts only a directory that has this owner already. An empty one would begin the
+    /// history of the observations anew, and nobody would notice.
+    pub fn recognise(&self, dir: &Path) -> Result<(), OwnerError> {
+        self.check(dir, false)
+    }
+
+    fn check(&self, dir: &Path, may_be_new: bool) -> Result<(), OwnerError> {
         let path = dir.join(FILE_NAME);
         let io_error = |source| OwnerError::Io {
             path: path.clone(),
@@ -55,6 +67,12 @@ impl Owner {
                         found: Box::new(found),
                     })
                 }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !may_be_new => {
+                Err(OwnerError::Unmarked {
+                    path: dir.to_owned(),
+                    wanted: Box::new(self.clone()),
+                })
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let bytes = serde_json::to_vec(self).map_err(|error| io_error(error.into()))?;
@@ -79,8 +97,14 @@ mod tests {
             stream: stream.to_owned(),
         };
         let lab = owner("valley", Mode::Synthetic, "a");
+        assert!(matches!(
+            lab.recognise(&dir),
+            Err(OwnerError::Unmarked { .. })
+        ));
+        assert!(!dir.join(FILE_NAME).exists());
         lab.claim(&dir).unwrap();
         lab.claim(&dir).unwrap();
+        lab.recognise(&dir).unwrap();
         for other in [
             owner("valley", Mode::Operational, "a"),
             owner("valley", Mode::Shadow, "a"),
@@ -88,6 +112,10 @@ mod tests {
             owner("valley", Mode::Synthetic, "b"),
         ] {
             assert!(matches!(other.claim(&dir), Err(OwnerError::Foreign { .. })));
+            assert!(matches!(
+                other.recognise(&dir),
+                Err(OwnerError::Foreign { .. })
+            ));
         }
         std::fs::write(dir.join(FILE_NAME), "{}").unwrap();
         assert!(matches!(lab.claim(&dir), Err(OwnerError::Io { .. })));

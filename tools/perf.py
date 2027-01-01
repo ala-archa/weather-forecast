@@ -9,7 +9,8 @@
                                                 calculated, --repeats 6 is enough
     python3 -B tools/perf.py delivery PROFILE   30 deliveries over a slow link, see PROFILES
     python3 -B tools/perf.py map [RELEASE]      the map alone, also for the RPi. It needs only
-                                                target/release/edge, not `prepare`
+                                                target/release/edge and a RELEASE, or
+                                                target/release/lab to make one, not `prepare`
     python3 -B tools/perf.py client URL         only the clients, from another computer
     python3 -B tools/perf.py report             tables out of target/perf/*.jsonl
 
@@ -48,6 +49,7 @@ PROGRAMS = ROOT / "target/release"
 OUT = ROOT / "target/perf"
 START = "2026-01-01T00:00:00Z"
 CLIENTS = 20
+SIDE = 235
 EDGE_CPUS = 2
 EDGE_BYTES = 512 << 20
 STATUS = "/map/v1/status"
@@ -257,7 +259,7 @@ def pages(browsers, seq, wait_s=10):
 
 
 def point(seq):
-    row, col = random.randrange(167), random.randrange(167)
+    row, col = random.randrange(SIDE), random.randrange(SIDE)
     return f"/map/v1/releases/{seq}/point?col={col}&row={row}&first=0&count=72"
 
 
@@ -301,7 +303,7 @@ class Stand:
         for name in ("project", "valley", "edge", "lab"):
             text = (ROOT / f"config/{name}.yaml").read_text()
             text = text.replace("root: ../var/lab", "root: ../state")
-            text = text.replace("../doc/", f"{ROOT}/doc/")
+            text = text.replace("../geo/", f"{ROOT}/geo/")
             for old, new in changes.get(name, {}).items():
                 if text.count(old) != 1:
                     raise SystemExit(f"{name}.yaml: {old!r} is not there once")
@@ -367,8 +369,20 @@ def build():
     run("cargo", "build", "--release", "--locked", "--workspace", cwd=ROOT)
 
 
+def synthetic():
+    """The synthetic release, made by the program of the stand."""
+    made = OUT / "synthetic"
+    if not (made / "manifest.json").exists():
+        shutil.rmtree(made, ignore_errors=True)
+        OUT.mkdir(parents=True, exist_ok=True)
+        run(PROGRAMS / "lab", "release", ROOT / "config", made)
+    return made
+
+
 def prepare(_):
     build()
+    shutil.rmtree(OUT / "synthetic", ignore_errors=True)
+    synthetic()
     stand = Stand(OUT / "full")
     stand.create({"lab": FAST, "valley": EAGER})
     environment = dict(os.environ, PERF_ROOT=str(stand.state / "valley"), PERF_START=START)
@@ -621,8 +635,8 @@ def one_delivery(number, args):
     lab = stand.config / "lab.yaml"
     if args.profile == "breaks":
         lab.write_text(lab.read_text().replace("fail_after_blocks: 0", "fail_after_blocks: 7"))
-    source = Path(args.release) if args.release else SPEC / "fixtures/complete"
-    release, sizes = release_for(stand, source.resolve(), args.plain)
+    source = Path(args.release).resolve() if args.release else synthetic()
+    release, sizes = release_for(stand, source, args.plain)
     files = [stand.config / f"{name}.yaml" for name in ("lab", "project", "valley")]
     run(PROGRAMS / "valley", "import", "--lab", *files, release)
     stand.lab("link", "down")
@@ -703,7 +717,7 @@ def limited(cpus):
 
 
 def map_alone(args):
-    source = Path(args.release).resolve() if args.release else SPEC / "fixtures/complete"
+    source = Path(args.release).resolve() if args.release else synthetic()
     directory = OUT / "map"
     shutil.rmtree(directory, ignore_errors=True)
     config = directory / "config"
@@ -711,7 +725,7 @@ def map_alone(args):
     (directory / "state").mkdir()
     for name in ("project", "edge", "lab"):
         text = (ROOT / f"config/{name}.yaml").read_text()
-        text = text.replace("root: ../var/lab", "root: ../state").replace("../doc/", f"{ROOT}/doc/")
+        text = text.replace("root: ../var/lab", "root: ../state").replace("../geo/", f"{ROOT}/geo/")
         (config / f"{name}.yaml").write_text(text.replace("127.0.0.1:9080", f"127.0.0.1:{args.port}"))
     manifest = json.loads((source / "manifest.json").read_text())
     # The hour must not change during the series, so everything begins early in it.

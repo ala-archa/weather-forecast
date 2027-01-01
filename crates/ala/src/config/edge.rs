@@ -13,6 +13,8 @@ use crate::domain::{Mode, StreamId};
 pub struct EdgeSettings {
     pub mode: Mode,
     pub stream: StreamId,
+    /// Whose the state directory is, see [`super::NodeSettings::state_stream`].
+    pub state_stream: StreamId,
     pub root: PathBuf,
     /// Appears once the clock is set after a start of the machine, see `TrustedClock`.
     pub clock_synced_file: Option<PathBuf>,
@@ -89,6 +91,8 @@ pub(super) struct Raw {
     version: u32,
     mode: Mode,
     stream: String,
+    #[serde(default)]
+    state_stream: Option<String>,
     root: PathBuf,
     #[serde(default)]
     clock_synced_file: Option<PathBuf>,
@@ -119,7 +123,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<EdgeSettings, Vec<Problem>>
     let mut check = Check::new(file);
     check.version(raw.version);
     check.node_mode(raw.mode);
-    let stream = check.stream(&raw.stream);
+    let streams = check.streams(&raw.stream, raw.state_stream.as_deref());
     let root = check.root(&raw.root);
     check.clock_synced_file(raw.clock_synced_file.as_deref(), raw.mode);
     check_sync(&mut check, &raw.sync, raw.mode);
@@ -130,15 +134,18 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<EdgeSettings, Vec<Problem>>
         "must differ from sync.listen",
     );
     let local = check_local(&mut check, &raw.local);
-    let settings = stream.zip(local).map(|(stream, local)| EdgeSettings {
-        mode: raw.mode,
-        stream,
-        root,
-        clock_synced_file: raw.clock_synced_file,
-        sync: raw.sync,
-        map: raw.map,
-        local,
-    });
+    let settings = streams
+        .zip(local)
+        .map(|((stream, state_stream), local)| EdgeSettings {
+            mode: raw.mode,
+            stream,
+            state_stream,
+            root,
+            clock_synced_file: raw.clock_synced_file,
+            sync: raw.sync,
+            map: raw.map,
+            local,
+        });
     check.finish(settings)
 }
 

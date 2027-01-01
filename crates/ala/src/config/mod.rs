@@ -104,12 +104,36 @@ pub struct LabRun {
     pub ice: PathBuf,
 }
 
+/// Directory with the releases of later streams, each in a directory of its name.
+const CHANNELS: &str = "channels";
+
 /// What the settings of both nodes have in common.
 pub trait NodeSettings {
     fn mode(&self) -> Mode;
+    /// Of the releases. It is bound to the grid, another grid needs another stream.
     fn stream(&self) -> &StreamId;
+    /// The stream that the state directory was made for. The observations and everything
+    /// else in it that does not depend on the grid go on under this name.
+    fn state_stream(&self) -> &StreamId;
     fn root(&self) -> &Path;
     fn clock_synced_file(&self) -> Option<&Path>;
+
+    /// Every stream with events of this directory, the present one first.
+    fn streams(&self) -> Vec<&StreamId> {
+        let mut streams = vec![self.stream(), self.state_stream()];
+        streams.dedup();
+        streams
+    }
+
+    /// Where the releases are. Those of a stream that came later have a place of their own,
+    /// so that the program of the earlier one finds its releases and numbers untouched.
+    fn channel_root(&self) -> PathBuf {
+        if self.stream() == self.state_stream() {
+            self.root().to_owned()
+        } else {
+            self.root().join(CHANNELS).join(self.stream().as_str())
+        }
+    }
 }
 
 impl NodeSettings for ValleySettings {
@@ -119,6 +143,10 @@ impl NodeSettings for ValleySettings {
 
     fn stream(&self) -> &StreamId {
         &self.stream
+    }
+
+    fn state_stream(&self) -> &StreamId {
+        &self.state_stream
     }
 
     fn root(&self) -> &Path {
@@ -137,6 +165,10 @@ impl NodeSettings for EdgeSettings {
 
     fn stream(&self) -> &StreamId {
         &self.stream
+    }
+
+    fn state_stream(&self) -> &StreamId {
+        &self.state_stream
     }
 
     fn root(&self) -> &Path {

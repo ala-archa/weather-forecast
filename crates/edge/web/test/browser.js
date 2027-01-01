@@ -124,7 +124,7 @@ await inChrome(async ({
       const [one, other] = [hut.querySelector('i'), document.querySelector('.ring')].map(middle);
       return Math.hypot(one[0] - other[0], one[1] - other[1]);
     })()`);
-    return apart !== null && apart * 5010 / (await frame()).width < 45;
+    return apart !== null && apart * 7050 / (await frame()).width < 45;
   });
 
   // Beyond the frame there is only the map.
@@ -183,7 +183,7 @@ await inChrome(async ({
   // The table holds the same numbers, and a touch in it chooses the hour.
   await tap('as-table');
   const column = (hour) => run(`[...document.querySelectorAll('td[data-hour="${hour}"]')].map((cell) => cell.textContent)`);
-  const at20 = await (await get('/releases/1/point?col=25&row=17&first=20&count=1')).json();
+  const at20 = await (await get('/releases/1/point?col=59&row=51&first=20&count=1')).json();
   assert.equal((await column(20))[1], String(Math.round(at20.series[0].t2)).replace('-', '−'));
   await run(`document.querySelector('td[data-hour="22"]').click()`);
   await becomes({ hour: 22 });
@@ -217,9 +217,9 @@ await inChrome(async ({
       planes[field] = decode(await (await get(`/releases/1/layers/${hour}/${field}`)).arrayBuffer());
     }
     const drawn = await run(`(() => {
-      const context = new OffscreenCanvas(668, 668).getContext('2d', { willReadFrequently: true });
+      const context = new OffscreenCanvas(940, 940).getContext('2d', { willReadFrequently: true });
       context.drawImage(document.getElementById('weather'), 0, 0);
-      return [[0, 0], [667, 0], [0, 667], [667, 667]].map(([x, y]) => [...context.getImageData(x, y, 1, 1).data].slice(0, 3));
+      return [[0, 0], [939, 0], [0, 939], [939, 939]].map(([x, y]) => [...context.getImageData(x, y, 1, 1).data].slice(0, 3));
     })()`);
     corners.forEach((corner, i) => {
       const wanted = cellColor(layer, planes, corner);
@@ -359,6 +359,13 @@ await inChrome(async ({
   await blocked('Срок прогноза истёк');
   await fits();
   await picture('expired');
+
+  // After the update to another area the open page is that of the earlier program.
+  assert.equal(await run(`performance.getEntriesByType('navigation')[0].type`), 'navigate');
+  await ask('another stream');
+  await look();
+  await until('page of the new program', () => run(`performance.getEntriesByType('navigation')[0].type === 'reload' && document.readyState === 'complete'`));
+  await blocked('Прогноза ещё нет');
 
   const outside = seen.requests.filter((url) => !url.startsWith(`${origin}/`) && !url.startsWith('data:'));
   assert.deepEqual(outside, []);

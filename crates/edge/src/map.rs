@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::runtime;
 
-use ala::config::{EdgeSettings, Loaded};
+use ala::config::{EdgeSettings, Loaded, NodeSettings};
 use ala::domain::{Mode, Seq, Sha256Digest, StreamId, UtcInstant};
 use ala::geo::Cell;
 use ala::node::{READY, SharedClock, log};
@@ -47,8 +47,9 @@ const DISK_THREADS: usize = 4;
 /// How often a new release is looked for, so that it is prepared before anybody asks.
 const LOOK: Duration = Duration::from_secs(1);
 /// Longest time that a new release is kept back for its preparation. The Raspberry Pi 4 of the
-/// hut needs 9 s for 84 hours, measured with one client, and this is about three times as much.
-const PREPARATION: Duration = Duration::from_secs(30);
+/// hut needed 9 s for 84 hours of a grid with half as many cells, measured with one client, and
+/// this is about three times what the present one should take.
+const PREPARATION: Duration = Duration::from_secs(60);
 
 /// Name of the thread that prepares a release.
 const PREPARING: &str = "series";
@@ -255,7 +256,7 @@ impl Map {
                 stale_after_h: clock.stale_after_h,
                 clock_error_s: clock.clock_error_s,
             },
-            releases: ReleaseReader::new(&config.node.root),
+            releases: ReleaseReader::new(config.node.channel_root()),
             last_frame: LastFrame::open(config),
             clock: SharedClock::open(config)?,
             problem: Mutex::new(None),

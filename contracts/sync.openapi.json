@@ -536,10 +536,10 @@
                 "const": 30
               },
               "cols": {
-                "const": 167
+                "const": 235
               },
               "rows": {
-                "const": 167
+                "const": 235
               }
             }
           },
@@ -600,13 +600,13 @@
                 "bytes": {
                   "type": "integer",
                   "minimum": 1,
-                  "maximum": 1100000
+                  "maximum": 2100000
                 },
                 "raw_bytes": {
                   "type": "integer",
                   "enum": [
-                    111556,
-                    1004004
+                    220900,
+                    1988100
                   ]
                 },
                 "sha256": {

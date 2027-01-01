@@ -37,7 +37,7 @@ fn since() -> UtcSecond {
 }
 
 fn grid() -> Grid {
-    Grid::new(460_551, 4_709_805)
+    Grid::new(459_531, 4_710_825)
 }
 
 fn now() -> Option<UtcInstant> {
@@ -46,6 +46,17 @@ fn now() -> Option<UtcInstant> {
 
 fn cut(name: &str) -> Vec<u8> {
     fs::read(format!("{PICTURES}{name}.scl8")).unwrap()
+}
+
+/// The same with the unknown ground around it, as it is cut for the present area: 51 pixels
+/// more on every side.
+fn whole(name: &str) -> Vec<u8> {
+    let mut codes = vec![0; 354 * 354];
+    for (row, line) in cut(name).chunks(252).enumerate() {
+        let first = (row + 51) * 354 + 51;
+        codes[first..first + 252].copy_from_slice(line);
+    }
+    codes
 }
 
 /// File of a whole tile as the archive has it, with the given codes in the area.
@@ -280,7 +291,7 @@ fn request_covers_the_whole_grid() {
     let pairs: Vec<_> = url.query_pairs().collect();
     for (key, value) in [
         ("collections", "sentinel-2-l2a"),
-        ("bbox", "74.5195,42.4945,74.5810,42.5399"),
+        ("bbox", "74.5070,42.4852,74.5934,42.5491"),
         ("datetime", "2026-09-20T00:00:00Z/.."),
     ] {
         assert!(pairs.contains(&(key.into(), value.into())), "{key}");
@@ -295,12 +306,12 @@ fn only_the_needed_blocks_are_loaded() {
     assert_eq!((report.new, report.rejected), (1, 0), "{report:?}");
     assert!(report.failures.is_empty());
     let scene = &stand.latest()[0];
-    assert_eq!(stand.store().object(scene.sha256).unwrap(), cut(CLEAR));
+    assert_eq!(stand.store().object(scene.sha256).unwrap(), whole(CLEAR));
     let frame = Frame {
-        west: 460_540,
-        north: 4_709_820,
-        cols: 252,
-        rows: 252,
+        west: 459_520,
+        north: 4_710_840,
+        cols: 354,
+        rows: 354,
     };
     assert_eq!(scene.frame, frame);
     assert_eq!(scene.datatake, "GS2B_20261230T055249_051025");
@@ -414,6 +425,35 @@ fn old_record_is_completed_by_a_new_one() {
     assert_eq!(stand.load().known, 1);
 }
 
+/// Pictures of the area before this one stay where they are. They show its cells until
+/// they are loaded for the whole grid, and the next load does that.
+#[test]
+fn picture_of_the_earlier_area_is_of_use_until_it_is_loaded_again() {
+    let stand = Stand::new("area");
+    stand.add("30", clear());
+    stand.load();
+    let all = stand.lines();
+    let mut old = stand.latest().remove(0);
+    old.parser = "scl-1:460551:4709805".to_owned();
+    old.frame = Frame {
+        west: 460_540,
+        north: 4_709_820,
+        cols: 252,
+        rows: 252,
+    };
+    old.sha256 = stand.store().put_object(&cut(CLEAR)).unwrap();
+    fs::remove_dir_all(stand.dir.join("scenes")).unwrap();
+    let admitted = stand.scenes().admit(Origin::Live, &old, now);
+    assert_eq!(admitted.unwrap(), Admission::New(1));
+    // The same land, and the ground around it is not taken for anything.
+    let lines = stand.lines();
+    assert!(lines[0].contains("not covered 48.89 %"), "{lines:?}");
+    assert_eq!(lines.last(), all.last());
+    assert_eq!(stand.load().new, 1);
+    assert_eq!(stand.latest()[0].frame.cols, 354);
+    assert_eq!(stand.lines(), all);
+}
+
 /// The same strip made again ten hours later.
 #[test]
 fn strip_that_is_made_again_replaces_the_first() {
@@ -455,16 +495,16 @@ fn clouds_do_not_hide_the_older_snow() {
     assert_eq!(stand.load().new, 2);
     let lines = stand.lines();
     assert!(
-        lines[0].contains("land seen on 43.67 %, 81.25 % of it snow"),
+        lines[0].contains("land seen on 22.38 %, 81.28 % of it snow"),
         "{lines:?}"
     );
     assert!(
-        lines[1].contains("land seen on 0.00 %, snow is not known, clouds 100.00 %"),
+        lines[1].contains("land seen on 0.00 %, snow is not known, clouds 51.11 %"),
         "{lines:?}"
     );
     // As many cells as the older picture shows, with its age.
     assert!(
-        lines[2].contains("13540 of 27889 cells, 73 to 73 h ago"),
+        lines[2].contains("13899 of 55225 cells, 73 to 73 h ago"),
         "{lines:?}"
     );
 }
@@ -598,9 +638,9 @@ fn block_that_was_not_loaded_never_becomes_pixels() {
     }
     assert!(scene.cut(grid()).is_err());
     put(&mut scene, 0);
-    assert_eq!(scene.cut(grid()).unwrap().1, cut(CLEAR));
+    assert_eq!(scene.cut(grid()).unwrap().1, whole(CLEAR));
     // A tile that does not reach the grid needs no pixels.
-    let elsewhere = Grid::new(600_000, 4_709_805);
+    let elsewhere = Grid::new(600_000, 4_710_825);
     assert!(scene.parts(elsewhere).unwrap().is_empty());
     assert_eq!(
         scene.cut(elsewhere).unwrap(),

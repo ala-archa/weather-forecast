@@ -48,7 +48,7 @@ impl Sample {
             seq: Seq::try_from(u64::from(seq)).unwrap(),
             anchor: "2026-01-01T10:00:00Z".parse().unwrap(),
             generated: "2026-01-01T10:02:00Z".parse().unwrap(),
-            grid: Grid::new(460_551, 4_709_805),
+            grid: Grid::new(459_531, 4_710_825),
             algorithm: "test".to_owned(),
             terrain: "test".to_owned(),
             sources: vec![SourceRun {
@@ -116,7 +116,7 @@ fn expected() -> Expected {
     Expected {
         mode: Mode::Synthetic,
         stream: "test".parse().unwrap(),
-        grid: Grid::new(460_551, 4_709_805),
+        grid: Grid::new(459_531, 4_710_825),
     }
 }
 
@@ -165,7 +165,7 @@ impl Drop for Root {
 
 /// Numbers found in the temperature of some hours, as integers in the text form.
 fn numbers(release: &StoredRelease) -> Result<Numbers, ReleaseError> {
-    let cell = crate::geo::Cell::new(17, 25).unwrap();
+    let cell = crate::geo::Cell::new(51, 59).unwrap();
     let mut found = Vec::new();
     for offset in (0..HOURS).step_by(10) {
         let id = ObjectId::hour(offset).unwrap();
@@ -447,10 +447,10 @@ fn refused_release_changes_nothing() {
     let error = check(Sample::with(2, future, |_| {}), "future");
     assert!(matches!(error, ReleaseError::NotAdmitted(_)));
 
-    let at = crate::geo::Cell::new(166, 166).unwrap();
+    let at = crate::geo::Cell::new(234, 234).unwrap();
     let unmarked = |hour: &mut Hour| hour.set(HourField::Flags, at, Some(0.0)).unwrap();
     let error = check(Sample::with(2, |_| {}, unmarked), "synthetic flag");
-    assert!(error.to_string().ends_with("of another mode at [166, 166]"));
+    assert!(error.to_string().ends_with("of another mode at [234, 234]"));
 
     let mut damaged = Sample::new(2);
     damaged.hour.bytes[20] ^= 1;
@@ -573,6 +573,58 @@ fn foreign_or_lost_database_is_refused() {
     assert_eq!(root.names(), names(&["1"]));
 }
 
+/// Releases of another grid are whole. They must be neither shown nor removed as damaged.
+#[test]
+fn releases_of_another_grid_are_refused_and_kept() {
+    for what in ["former", "active", "pending"] {
+        let root = Root::new(&format!("grid-{what}"));
+        let mut store = root.open();
+        for seq in [1, 2] {
+            Sample::new(seq).install(&mut store).unwrap();
+        }
+        let third = Sample::new(3);
+        store.register(&third.manifest, now(), PLENTY).unwrap();
+        drop(store);
+        let other = |body: &[u8]| {
+            let mut body: serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert_eq!(
+                (&body["grid"]["cols"], &body["grid"]["rows"]),
+                (&235.into(), &235.into())
+            );
+            body["grid"]["cols"] = 167.into();
+            body["grid"]["rows"] = 167.into();
+            serde_json::to_vec(&body).unwrap()
+        };
+        let database = Connection::open(root.0.join(DATABASE)).unwrap();
+        if what == "pending" {
+            let body = other(third.manifest.body());
+            database
+                .execute("UPDATE pending SET manifest = ?1", [body])
+                .unwrap();
+        } else {
+            let seq = if what == "former" { 1 } else { 2 };
+            let path = root.path(&format!("{seq}/{MANIFEST}"));
+            let body = other(&fs::read(&path).unwrap());
+            fs::write(&path, &body).unwrap();
+            let changed = database.execute(
+                "UPDATE releases SET manifest_sha256 = ?1 WHERE seq = ?2",
+                (Sha256Digest::of(&body).to_string(), seq),
+            );
+            assert_eq!(changed.unwrap(), 1);
+        }
+        drop(database);
+        let result = ReleaseStore::open(&root.0, expected(), 120, KEEP);
+        assert!(matches!(result, Err(ReleaseError::OtherGrid(_))), "{what}");
+        assert_eq!(root.names(), names(&["1", "2"]), "{what}");
+        let database = Connection::open(root.0.join(DATABASE)).unwrap();
+        let count = |table| -> i64 {
+            let text = format!("SELECT count(*) FROM {table}");
+            database.query_row(&text, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!((count("releases"), count("pending")), (2, 1), "{what}");
+    }
+}
+
 const PLENTY: u64 = 1 << 30;
 
 /// Active and announced numbers with the largest one.
@@ -688,7 +740,7 @@ fn release_announced_to_the_second_version_is_continued() {
     fs::remove_dir_all(root.0.join(PENDING)).unwrap();
     let mut store = root.open();
     put(&mut store, 1, first_hour(2), part(&hour, 2)).unwrap();
-    assert_eq!(missing_parts(&store), [0, 1, 3]);
+    assert_eq!(missing_parts(&store), [0, 1, 3, 4, 5, 6, 7]);
 }
 
 #[test]
@@ -774,11 +826,15 @@ fn blocks_are_received_in_any_order() {
     Sample::new(1).install(&mut store).unwrap();
     let (manifest, hour) = large(2);
     store.register(&manifest, now(), PLENTY).unwrap();
-    assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    assert_eq!(missing_parts(&store), [0, 1, 2, 3, 4, 5, 6, 7]);
     for (block, left) in [
-        (3, &[0, 1, 2][..]),
-        (0, &[1, 2]),
-        (0, &[1, 2]),
+        (7, &[0, 1, 2, 3, 4, 5, 6][..]),
+        (0, &[1, 2, 3, 4, 5, 6]),
+        (0, &[1, 2, 3, 4, 5, 6]),
+        (4, &[1, 2, 3, 5, 6]),
+        (6, &[1, 2, 3, 5]),
+        (3, &[1, 2, 5]),
+        (5, &[1, 2]),
         (2, &[1]),
         (1, &[]),
         (1, &[]),
@@ -803,7 +859,7 @@ fn blocks_are_received_in_any_order() {
     // A newer release starts from nothing and leaves nothing of the old one.
     let (manifest, _) = large(3);
     store.register(&manifest, now(), PLENTY).unwrap();
-    assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    assert_eq!(missing_parts(&store), [0, 1, 2, 3, 4, 5, 6, 7]);
     assert!(!root.0.join("pending/2").exists());
     // Its blocks are not counted as space that may be taken again.
     let has_no_room_for = |store: &mut ReleaseStore, seq: u32| {
@@ -842,20 +898,20 @@ fn wrong_block_is_refused_and_changes_nothing() {
     store.register(&manifest, now(), PLENTY).unwrap();
     put(&mut store, 1, first_hour(1), part(&hour, 1)).unwrap();
     let seq = manifest.release().seq;
-    let (first, last) = (part(&hour, 0), part(&hour, 3));
+    let (first, last) = (part(&hour, 0), part(&hour, 7));
 
     for (id, bytes) in [
         (first_hour(0), &first[1..]),
         (first_hour(0), &[]),
-        (first_hour(3), first),
-        (first_hour(3), &last[1..]),
+        (first_hour(7), first),
+        (first_hour(7), &last[1..]),
     ] {
         let result = put(&mut store, 1, id, bytes);
         assert!(matches!(result, Err(ReleaseError::BlockLength { .. })));
     }
     let absent = ObjectId::hour(HOURS).unwrap();
     for id in [
-        first_hour(4),
+        first_hour(8),
         first_hour(u32::MAX),
         BlockId {
             object: absent,
@@ -882,11 +938,11 @@ fn wrong_block_is_refused_and_changes_nothing() {
     let late = "2026-01-04T10:00:00Z".parse().unwrap();
     let result = store.put_block(seq, first_hour(0), digest, first, late, PLENTY);
     assert!(matches!(result, Err(ReleaseError::NotAdmitted(_))));
-    assert_eq!(missing_parts(&store), [0, 2, 3]);
+    assert_eq!(missing_parts(&store), [0, 2, 3, 4, 5, 6, 7]);
     store
         .put_block(seq, first_hour(0), digest, first, now(), free + 1)
         .unwrap();
-    assert_eq!(missing_parts(&store), [2, 3]);
+    assert_eq!(missing_parts(&store), [2, 3, 4, 5, 6, 7]);
 
     // Blocks of the replaced release make room for the next one.
     let (next, _) = large(2);
@@ -904,10 +960,10 @@ fn bad_object_is_dropped_whole() {
     let (manifest, hour) = large(1);
     store.register(&manifest, now(), PLENTY).unwrap();
     let send = |store: &mut ReleaseStore, bytes: &[u8]| {
-        for block in 0..3 {
+        for block in 0..7 {
             put(store, 1, first_hour(block), part(bytes, block)).unwrap();
         }
-        put(store, 1, first_hour(3), part(bytes, 3))
+        put(store, 1, first_hour(7), part(bytes, 7))
     };
     // Every block has its digest, but the object does not.
     let mut other = hour.clone();
@@ -919,7 +975,7 @@ fn bad_object_is_dropped_whole() {
             if found.to_string() == source.to_string()),
         "{result:?}"
     );
-    assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+    assert_eq!(missing_parts(&store), [0, 1, 2, 3, 4, 5, 6, 7]);
     assert_eq!(fs::read_dir(root.0.join("pending/1")).unwrap().count(), 0);
 
     // A block that was damaged or lost on the disk is found in the same way.
@@ -931,7 +987,7 @@ fn bad_object_is_dropped_whole() {
         damage(&root.0.join("pending/1/h000.0"));
         let result = send(&mut store, &hour);
         assert!(matches!(result, Err(ReleaseError::BadObject { .. })));
-        assert_eq!(missing_parts(&store), [0, 1, 2, 3]);
+        assert_eq!(missing_parts(&store), [0, 1, 2, 3, 4, 5, 6, 7]);
     }
     send(&mut store, &hour).unwrap();
     assert!(missing_parts(&store).is_empty());
@@ -952,7 +1008,7 @@ fn restart_keeps_only_whole_blocks() {
     let mut store = root.open();
     let (manifest, hour) = large(1);
     store.register(&manifest, now(), PLENTY).unwrap();
-    for block in 0..4 {
+    for block in 0..8 {
         put(&mut store, 1, first_hour(block), part(&hour, block)).unwrap();
     }
     drop(store);
@@ -973,11 +1029,12 @@ fn restart_keeps_only_whole_blocks() {
     assert_eq!(missing_parts(&store), [0, 1, 3]);
     let seq = manifest.release().seq;
     assert_eq!(store.missing(seq).unwrap().count(), 3 + HOURS as usize);
-    let left: Vec<_> = fs::read_dir(root.0.join("pending/1"))
+    let left: BTreeSet<String> = fs::read_dir(root.0.join("pending/1"))
         .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(left, ["h000.2"]);
+    let whole = ["h000.2", "h000.4", "h000.5", "h000.6", "h000.7"];
+    assert_eq!(left, names(&whole));
     for block in [3, 0, 1] {
         put(&mut store, 1, first_hour(block), part(&hour, block)).unwrap();
     }
@@ -990,7 +1047,7 @@ fn unreadable_announcement_does_not_stop_the_node() {
     Sample::new(1).install(&mut root.open()).unwrap();
     for change in [
         "UPDATE pending SET manifest = x'7b7d'",
-        "UPDATE blocks SET block = 7",
+        "UPDATE blocks SET block = 8",
         "UPDATE blocks SET object = 'other'",
     ] {
         let mut store = root.open();
@@ -1164,7 +1221,7 @@ fn refused_commit_keeps_the_active_release() {
     assert_eq!(root.active(), Some(2));
 
     // Every object is good, but they contradict the mode of the release.
-    let at = crate::geo::Cell::new(166, 166).unwrap();
+    let at = crate::geo::Cell::new(234, 234).unwrap();
     let unmarked = |hour: &mut Hour| hour.set(HourField::Flags, at, Some(0.0)).unwrap();
     let three = Sample::with(3, |_| {}, unmarked);
     three.send(&mut store);

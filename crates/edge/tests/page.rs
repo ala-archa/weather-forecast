@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ala::domain::Sha256Digest;
 use common::map::{Map, keep_frame, show_frames};
-use common::{fixtures, renumbered};
+use common::{complete, renumbered};
 
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/web");
 const CSS: &str = "text/css; charset=utf-8";
@@ -236,8 +236,8 @@ fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
         };
         match action {
             "import 1" => {
-                let release = fixtures().join("complete");
-                assert!(map.edge.import(&release).status.success());
+                let release = complete();
+                assert!(map.edge.import(release).status.success());
             }
             "import 2" => {
                 let release = map.edge.dir.join("second");
@@ -253,6 +253,12 @@ fn in_chrome(script: &str, prepare: impl FnOnce(&mut Map)) {
             "advance 1" => map.advance(3600),
             "advance 3" => map.advance(3 * 3600),
             "expire" => map.advance(78 * 3600),
+            "another stream" => {
+                let stream = "stream: demo-area7-v1";
+                let later = format!("stream: later-area-v1\nstate_{stream}");
+                map.edit("lab", stream, &later);
+                map.restart();
+            }
             _ => panic!("{action}"),
         }
         answers.write_all(b"done\n").unwrap();

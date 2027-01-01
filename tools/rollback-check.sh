@@ -3,17 +3,22 @@
 # back to the previous one, with kills in the middle of a migration and of a write. J23: the
 # nodes do the same one without the other.
 #   sh tools/rollback-check.sh [<commit of the old program>] [<test>]
-# Four pairs of programs share one state:
-#   old   of that commit, before the databases accepted a later version
+# The change of the area: the programs before it, `earlier`, know another grid. They have
+# releases and numbers of their own, and everything else goes on.
+# Five pairs of programs share one state:
+#   old   of that commit, before the databases accepted a later version. Only its grid is
+#         changed to the present one, so that the databases are what differs
+#   earlier  of the last commit with the earlier area, unpatched and with its settings
 #   new   of this tree
 #   next  of this tree with one more step of the schema of every database
 #   tab   of this tree, the page has the tab of departures
 # OLD_PROGRAMS names a directory with old programs that are built already.
 set -eu
 commit=${1:-ee1a502}
+earlier=695a01c
 here=$PWD/target/checks/rollback
 target=${CARGO_TARGET_DIR:-$PWD/target}
-mkdir -p "$here/src-old" "$here/src-next"
+mkdir -p "$here/src-old" "$here/src-next" "$here/src-earlier"
 
 # Takes the directory of the sources and that of the build.
 build() {
@@ -29,9 +34,20 @@ if [ -n "${OLD_PROGRAMS:-}" ]; then
     cp "$OLD_PROGRAMS/valley" "$OLD_PROGRAMS/edge" "$here/old/"
 else
     GIT_INDEX_FILE=$here/old.index git --work-tree="$here/src-old" read-tree --reset -u "$commit"
+    grid=$here/src-old/crates/ala/src/geo/grid.rs object=$here/src-old/crates/ala/src/wire/object.rs
+    sed -i 's/^pub const SIDE: u32 = 167;$/pub const SIDE: u32 = 235;/' "$grid"
+    sed -i 's/^pub const OBJECT_MAX_BYTES: u32 = 1_100_000;$/pub const OBJECT_MAX_BYTES: u32 = 2_100_000;/' "$object"
+    grep -q 'SIDE: u32 = 235;' "$grid"
+    grep -q 'OBJECT_MAX_BYTES: u32 = 2_100_000;' "$object"
     build "$here/src-old" "$here/t-old"
     take "$here/t-old" old
 fi
+
+GIT_INDEX_FILE=$here/earlier.index git --work-tree="$here/src-earlier" read-tree --reset -u "$earlier"
+build "$here/src-earlier" "$here/t-earlier"
+take "$here/t-earlier" earlier
+mkdir -p "$here/earlier/config"
+cp "$here/src-earlier/config/"*.yaml "$here/earlier/config/"
 
 # Contents decide what is copied. Copied times would hide a change from cargo.
 rsync -rlpc --delete --exclude=/target --exclude=/var --exclude=/.git --exclude=/.claude \

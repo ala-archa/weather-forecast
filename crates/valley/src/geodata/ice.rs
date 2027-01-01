@@ -108,20 +108,26 @@ mod tests {
     use super::super::{GLACIERS, SURFACE, WGS84_EPSG};
     use super::*;
 
-    const DATA: &str = concat!(
+    const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../geo/data");
+    const SPECIFIED: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../doc/ala-archa-rust-spec-v1.0/geo/data"
     );
 
+    const SPECIFIED_SIDE: usize = 167;
+    /// Outlines that touch the area, and those of them with the oldest day.
+    const DAYS: usize = 25;
+    const OLD_DAYS: usize = 5;
+
     fn grid() -> Grid {
-        Grid::new(460_551, 4_709_805)
+        Grid::new(459_531, 4_710_825)
     }
 
     /// Ring from metres to the east and to the south of the corner of the grid.
     fn ring(corners: &[(f64, f64)]) -> Vec<Utm43> {
         let place = |(east, south): &(f64, f64)| Utm43 {
-            east: 460_551.0 + east,
-            north: 4_709_805.0 - south,
+            east: 459_531.0 + east,
+            north: 4_710_825.0 - south,
         };
         corners.iter().map(place).collect()
     }
@@ -136,27 +142,35 @@ mod tests {
         Ice::cover(grid(), 0, &[Glacier { day, polygons }])
     }
 
-    /// Both areas of the specification have the same shares in every cell.
+    /// Every cell of both areas of the specification has the share that it has there. These
+    /// areas are smaller, so each is a part of an area of ours that begins at its corner.
     #[test]
     fn shares_are_those_of_the_reference() {
         let dir = Path::new(DATA);
         let surface = Raster::read(&dir.join(SURFACE), WGS84_EPSG);
         let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface.unwrap()).unwrap();
-        for (name, grid, count, old) in [
-            ("compact_glacier.u8", grid(), 18, 1),
-            ("glacier_fraction.u8", Grid::new(458_811, 4_711_785), 9, 1),
+        for (name, grid) in [
+            ("compact_glacier.u8", Grid::new(460_551, 4_709_805)),
+            ("glacier_fraction.u8", Grid::new(458_811, 4_711_785)),
         ] {
             let ice = Ice::cover(grid, 0, &glaciers);
-            let reference = std::fs::read(dir.join(name)).unwrap();
-            let differ = ice.shares.iter().zip(&reference);
+            let reference = std::fs::read(Path::new(SPECIFIED).join(name)).unwrap();
+            assert_eq!(reference.len(), SPECIFIED_SIDE * SPECIFIED_SIDE);
+            let rows = ice.shares.chunks(SIDE as usize).take(SPECIFIED_SIDE);
+            let shares = rows.flat_map(|row| &row[..SPECIFIED_SIDE]);
+            let differ = shares.zip(&reference);
             let differ: Vec<_> = differ.filter(|(one, other)| one != other).collect();
             assert!(differ.is_empty(), "{name}: {} {differ:?}", differ.len());
-            assert_eq!(ice.days.len(), count, "{name}");
             let is_dated = |(share, day): (&u8, &Option<String>)| (*share > 0) == day.is_some();
             assert!(ice.shares.iter().zip(&ice.seen).all(is_dated), "{name}");
-            let is_old = |day: &&String| day.as_str() == "1994-09-01";
-            assert_eq!(ice.days.iter().filter(is_old).count(), old, "{name}");
         }
+
+        let ice = Ice::cover(grid(), 0, &glaciers);
+        let prepared = std::fs::read(dir.join("area7_glacier.u8")).unwrap();
+        assert!(ice.shares == prepared);
+        assert_eq!(ice.days.len(), DAYS);
+        let is_old = |day: &&String| day.as_str() == "1994-09-01";
+        assert_eq!(ice.days.iter().filter(is_old).count(), OLD_DAYS);
     }
 
     #[test]

@@ -40,12 +40,14 @@ pub struct Valley {
 impl Valley {
     fn new(name: &str) -> Self {
         let root = Root::new(&format!("replay-{name}"));
-        let config = config(&root);
+        let mut config = config(&root);
+        // What was measured stays with the stream that the directory was made for.
+        config.node.stream = "a-later-one".parse().unwrap();
         let mode = config.node.mode;
         Self {
             store: SnapshotStore::open(&root.0, mode).unwrap(),
             catalog: Catalog::open(&root.0, mode).unwrap(),
-            archive: Archive::open(&root.0, config.node.stream.clone()).unwrap(),
+            archive: Archive::open(&root.0, config.node.state_stream.clone()).unwrap(),
             stations: Stations::open(&root.0, mode).unwrap(),
             log: ForecastLog::open(&root.0).unwrap(),
             samples: 0,

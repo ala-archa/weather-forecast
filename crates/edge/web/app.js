@@ -13,7 +13,7 @@ const TICK_MS = 1000;
 const POLL_MS = 60_000;
 const RETRY_MS = 10_000;
 const REQUEST_MS = 30_000;
-/** Read layers are kept to go back and forth in time, 56 kB each. */
+/** Read layers are kept to go back and forth in time, 110 kB each. */
 const KEPT_PLANES = 80;
 /** An hour of the day that a button of the day leads to. */
 const MORNING = 8;
@@ -33,6 +33,8 @@ const state = { status: null, manifest: null, terrain: null, cell: STATION, offs
  */
 let view = null;
 let asked = null;
+/** Stream that the node has told of first. */
+let stream = null;
 let checking = false;
 let check = 0;
 let turn = 0;
@@ -106,6 +108,12 @@ async function ask(mine, reload) {
   asked = start;
   const status = await (await get('/status')).json();
   if (mine !== check) return;
+  stream ??= status.stream;
+  if (status.stream !== stream) {
+    // Another stream is another area or kind, with numbers of its own, and came with a new program.
+    location.reload();
+    return;
+  }
   if (!(status.state in STATES) || status.usable_hours === 0) {
     block(status.state in REASONS ? status.state : 'broken');
     return;

@@ -98,7 +98,7 @@ mod tests {
             (BLOCK_BYTES, BLOCK_BYTES),
             (BLOCK_BYTES + 1, 1),
             (4 * BLOCK_BYTES, BLOCK_BYTES),
-            (OBJECT_MAX_BYTES, OBJECT_MAX_BYTES - 4 * BLOCK_BYTES),
+            (OBJECT_MAX_BYTES, OBJECT_MAX_BYTES - 8 * BLOCK_BYTES),
         ] {
             let entry = ObjectEntry {
                 id: ObjectId::Static,
@@ -117,7 +117,7 @@ mod tests {
                     .iter()
                     .all(|size| *size == BLOCK_BYTES)
             );
-            assert!(sizes.len() <= 5);
+            assert!(sizes.len() <= 9);
             assert_eq!(entry.block_bytes(sizes.len() as u32), None);
             assert_eq!(entry.block_bytes(u32::MAX), None);
         }

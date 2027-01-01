@@ -26,10 +26,7 @@ use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore};
 use ala::wire::{Expected, Hour, HourField, Object, ObjectId, StaticField};
 
 const CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config");
-const GEODATA: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../doc/ala-archa-rust-spec-v1.0/geo/data"
-);
+const GEODATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../geo/data");
 
 /// State of a node in its own directory.
 struct Stand {
@@ -380,12 +377,12 @@ fn map_agrees_with_points_and_is_accepted() {
     let Object::Static(terrain) = object(ObjectId::Static) else {
         panic!("not the ground")
     };
-    let heights = fs::read(Path::new(GEODATA).join("compact_dem.f32le")).unwrap();
+    let heights = fs::read(Path::new(GEODATA).join("area7_dem.f32le")).unwrap();
     let heights = heights.as_chunks::<4>().0;
 
     // Every place is read alone, without the nodes that only the others need.
     let mut seen = [0; 2];
-    for (row, col) in [(17, 25), (0, 0), (0, 166), (166, 0), (166, 166), (80, 90)] {
+    for (row, col) in [(51, 59), (0, 0), (0, 234), (234, 0), (234, 234), (114, 124)] {
         let cell = Cell::new(row, col).unwrap();
         let height = f64::from(f32::from_le_bytes(heights[cell.index()]));
         assert_eq!(terrain.get(StaticField::Height, cell), Some(height.round()));
@@ -503,8 +500,8 @@ fn nothing_is_left_when_a_main_hour_is_not_ready() {
     assert!(!out.status.success());
     let error = text(&out.stderr);
     // The run has no sum for the hour after its last lead, 34 hours after the cutoff.
-    let reason = "precip of hour 34 is known in 0 cells of 27889";
-    let reason_of_gust = "gust of hour 34 is known in 0 cells of 27889";
+    let reason = "precip of hour 34 is known in 0 cells of 55225";
+    let reason_of_gust = "gust of hour 34 is known in 0 cells of 55225";
     assert!(
         error.contains(reason) || error.contains(reason_of_gust),
         "{error}"
@@ -594,10 +591,10 @@ fn server_does_not_start_without_what_it_needs() {
         fs::copy(Path::new(GEODATA).join(name), data.join(name)).unwrap();
     }
     let error = stand.refusal();
-    assert!(error.contains("geodata/compact_dem.tif: "), "{error}");
+    assert!(error.contains("geodata/area7_dem.tif: "), "{error}");
     fs::copy(
-        Path::new(GEODATA).join("compact_dem.tif"),
-        data.join("compact_dem.tif"),
+        Path::new(GEODATA).join("area7_dem.tif"),
+        data.join("area7_dem.tif"),
     )
     .unwrap();
     let error = stand.refusal();

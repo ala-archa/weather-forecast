@@ -15,8 +15,8 @@ import numpy as np
 from osgeo import gdal, ogr, osr
 
 WEST, SOUTH, WIDTH, HEIGHT = 454200, 4699200, 14400, 18600
-# Area of the forecast, config/project.yaml: west, north, 167 cells of 30 m.
-AREA_WEST, AREA_NORTH, AREA_SIDE = 460551, 4709805, 5010
+# Area of the forecast, config/project.yaml: west, north, 235 cells of 30 m.
+AREA_WEST, AREA_NORTH, AREA_SIDE = 459531, 4710825, 7050
 PIXEL_M = 15
 CONTOUR_M, BOLD_CONTOUR_M, SHORTEST_CONTOUR_M = 40, 200, 250
 HEIGHT_COLORS = [

@@ -13,8 +13,8 @@ use crate::domain::{Sha256Digest, serde_as_text};
 /// Bounds of the number of hours in a release.
 pub const MIN_HOURS: u32 = 72;
 pub const MAX_HOURS: u32 = 84;
-/// Largest compressed object.
-pub const OBJECT_MAX_BYTES: u32 = 1_100_000;
+/// Largest compressed object, a little more than an hour that cannot be compressed.
+pub const OBJECT_MAX_BYTES: u32 = 2_100_000;
 
 const LEVEL: i32 = 3;
 const WINDOW_LOG: u32 = 21;

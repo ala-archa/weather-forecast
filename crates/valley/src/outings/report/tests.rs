@@ -350,8 +350,17 @@ fn evening_number(cutoff: UtcHour) -> i64 {
 /// Nine evenings, of them four have nothing to compare. Wind on the first date, cold on
 /// the third and the fifth, and an hour without wind on the fourth and the fifth.
 fn worked(name: &str) -> Stand {
+    worked_over(name, None)
+}
+
+/// The same, but from that evening on the releases are those of another stream.
+fn worked_over(name: &str, change: Option<i64>) -> Stand {
     let mut stand = Stand::new(name);
     for number in 0..5 {
+        if Some(number) == change {
+            stand.config.node.stream = "later-area".parse().unwrap();
+            assert_ne!(stand.config.node.stream, stand.config.node.state_stream);
+        }
         stand.work(number, &told, &choose);
         if number == 0 {
             let confirmed = Event::Confirmed {
@@ -785,6 +794,23 @@ fn j21_hut_keeps_only_what_it_has_confirmed() {
         format!("48 {gone}"),
     ];
     assert_eq!(rows, expected);
+}
+
+/// An evening has the release of the stream that was there then.
+#[test]
+fn j21_change_of_the_stream_loses_no_evening() {
+    let stand = worked("one-stream");
+    let usual = stand.report([0, 8], all_over(), "report").files();
+    for change in [1, 3] {
+        let stand = worked_over(&format!("streams-{change}"), Some(change));
+        let mut found = stand.report([0, 8], all_over(), "report").files();
+        assert_eq!(found.len(), usual.len());
+        // It names the settings.
+        found.remove(Path::new("manifest.json"));
+        for (name, bytes) in found {
+            assert!(bytes == usual[&name], "{}", name.display());
+        }
+    }
 }
 
 #[test]

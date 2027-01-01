@@ -13,10 +13,16 @@ use ala::geo::{CELLS, Cell, Grid, LonLat, SIDE, Utm43};
 #[path = "../../../doc/ala-archa-rust-spec-v1.0/lab/src/lib.rs"]
 mod reference;
 
-const WEST: f64 = 460_551.0;
-const NORTH: f64 = 4_709_805.0;
-const EAST: f64 = 465_561.0;
-const SOUTH: f64 = 4_704_795.0;
+const WEST: f64 = 459_531.0;
+const NORTH: f64 = 4_710_825.0;
+const EAST: f64 = 466_581.0;
+const SOUTH: f64 = 4_703_775.0;
+/// The area of the specification: its western and northern edges and the place of its first
+/// cell in this one.
+const OLD_WEST: f64 = 460_551.0;
+const OLD_NORTH: f64 = 4_709_805.0;
+const OLD_SIDE: u32 = 167;
+const SHIFT: u32 = 34;
 
 fn project() -> &'static ProjectSettings {
     // Read once, the tests below ask for the grid at every point.
@@ -28,7 +34,7 @@ fn project() -> &'static ProjectSettings {
     })
 }
 
-fn compact() -> Grid {
+fn area() -> Grid {
     project().area.grid()
 }
 
@@ -36,18 +42,30 @@ fn cell(row: u32, col: u32) -> Cell {
     Cell::new(row, col).unwrap()
 }
 
-/// Compares every answer with the reference implementation.
+/// Compares every answer with the reference implementation, which knows only the cells of
+/// the smaller area. It gets the same point as seen from the corner of that area, and the
+/// point itself as well: there the numbers have to differ by the shift.
 fn locate(east: f64, north: f64) -> Option<(u32, u32)> {
-    let found = compact().locate(Utm43 { east, north });
-    let expected = reference::cell(east, north);
-    assert_eq!(found.map(Cell::index), expected, "{east} {north}");
-    found.map(|cell| (cell.row(), cell.col()))
+    let found = area().locate(Utm43 { east, north });
+    let found = found.map(|cell| (cell.row(), cell.col()));
+    let place = |index: usize| {
+        let index = u32::try_from(index).unwrap();
+        (index / OLD_SIDE, index % OLD_SIDE)
+    };
+    let shifted = |(row, col)| (row + SHIFT, col + SHIFT);
+    let inner = found.filter(|(row, col)| {
+        let old = SHIFT..SHIFT + OLD_SIDE;
+        old.contains(row) && old.contains(col)
+    });
+    let expected = reference::cell(east, north).map(place).map(shifted);
+    assert_eq!(inner, expected, "{east} {north}");
+    found
 }
 
 #[test]
 fn station_is_in_its_cell() {
     let point = Utm43::try_from(project().station.location()).unwrap();
-    assert_eq!(compact().locate(point), Some(cell(17, 25)));
+    assert_eq!(area().locate(point), Some(cell(51, 59)));
 }
 
 #[test]
@@ -59,7 +77,7 @@ fn western_and_northern_edges_are_inside() {
     assert_eq!(locate(WEST, north), Some((row, 0)));
     assert_eq!(locate(WEST.next_up(), north), Some((row, 0)));
 
-    assert_eq!(locate(EAST.next_down(), north), Some((row, 166)));
+    assert_eq!(locate(EAST.next_down(), north), Some((row, 234)));
     assert_eq!(locate(EAST, north), None);
     assert_eq!(locate(EAST.next_up(), north), None);
 
@@ -67,7 +85,7 @@ fn western_and_northern_edges_are_inside() {
     assert_eq!(locate(east, NORTH), Some((0, col)));
     assert_eq!(locate(east, NORTH.next_down()), Some((0, col)));
 
-    assert_eq!(locate(east, SOUTH.next_up()), Some((166, col)));
+    assert_eq!(locate(east, SOUTH.next_up()), Some((234, col)));
     assert_eq!(locate(east, SOUTH), None);
     assert_eq!(locate(east, SOUTH.next_down()), None);
 
@@ -81,9 +99,26 @@ fn western_and_northern_edges_are_inside() {
     }
 }
 
+/// Every cell of the earlier area is a cell of this one, 34 rows and columns further.
+#[test]
+fn cells_of_the_earlier_area_keep_their_places() {
+    let mut count = 0;
+    for row in 0..OLD_SIDE {
+        for col in 0..OLD_SIDE {
+            let east = OLD_WEST + 30.0 * f64::from(col) + 15.0;
+            let north = OLD_NORTH - 30.0 * f64::from(row) - 15.0;
+            let center = area().center(cell(row + SHIFT, col + SHIFT));
+            assert_eq!((center.east, center.north), (east, north));
+            assert_eq!(locate(east, north), Some((row + SHIFT, col + SHIFT)));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 27_889);
+}
+
 #[test]
 fn centers_and_their_neighbours() {
-    let grid = compact();
+    let grid = area();
     let mut count = 0;
     for (index, cell) in Grid::cells().enumerate() {
         assert_eq!(cell.index(), index);
@@ -119,14 +154,15 @@ fn centers_and_their_neighbours() {
 
 #[test]
 fn addresses_outside_do_not_exist() {
-    for (row, col) in [(167, 0), (0, 167), (u32::MAX, 0), (0, u32::MAX)] {
+    for (row, col) in [(235, 0), (0, 235), (u32::MAX, 0), (0, u32::MAX)] {
         assert_eq!(Cell::new(row, col), None);
     }
     assert_eq!(Cell::from_index(CELLS), None);
     assert_eq!(Cell::from_index(usize::MAX), None);
 }
 
-/// Points of `geo/candidates.yaml` with their cells and heights in the reference DEM.
+/// Points of `geo/candidates.yaml` with their heights and their cells in the area of the
+/// specification.
 const ANCHORS: [(f64, f64, f64, f64, u32, u32, f64); 9] = [
     (
         74.528937,
@@ -213,15 +249,15 @@ const ANCHORS: [(f64, f64, f64, f64, u32, u32, f64); 9] = [
 
 #[test]
 fn known_peaks_have_known_places_and_heights() {
-    let dem = include_bytes!("../../../doc/ala-archa-rust-spec-v1.0/geo/data/compact_dem.f32le");
+    let dem = include_bytes!("../../../geo/data/area7_dem.f32le");
     let (heights, rest) = dem.as_chunks::<4>();
     assert!(heights.len() == CELLS && rest.is_empty());
     for (lon, lat, east, north, row, col, height) in ANCHORS {
         let point = Utm43::try_from(LonLat { lon, lat }).unwrap();
         assert!((point.east - east).abs() < 0.001, "{point:?}");
         assert!((point.north - north).abs() < 0.001, "{point:?}");
-        let found = compact().locate(point).unwrap();
-        assert_eq!(found, cell(row, col));
+        let found = area().locate(point).unwrap();
+        assert_eq!(found, cell(row + SHIFT, col + SHIFT));
         let actual = f64::from(f32::from_le_bytes(heights[found.index()]));
         assert!((actual - height).abs() < 0.006, "{actual} {height}");
     }

@@ -1,4 +1,4 @@
-//! Installs the reference release with the real program.
+//! Installs the synthetic release with the real program.
 // Clippy exempts only test functions, not the helpers they share.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use ala::store::FileLock;
 
-use common::{Edge, fixtures, renumbered, text};
+use common::{Edge, complete, fixtures, renumbered, text};
 
 #[test]
 fn whole_release_is_installed_and_a_fragment_is_not() {
@@ -21,11 +21,11 @@ fn whole_release_is_installed_and_a_fragment_is_not() {
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output).contains("manifest.json"), "{}", text(&output));
 
-    let output = edge.import(&fixtures().join("complete"));
+    let output = edge.import(complete());
     assert!(output.status.success(), "{}", text(&output));
     assert_eq!(output.stdout, b"release 1 is active\n");
     assert_eq!(edge.active(), Some(1));
-    let output = edge.import(&fixtures().join("complete"));
+    let output = edge.import(complete());
     assert_eq!(output.stdout, b"release 1 is already active\n");
 
     // The same three objects with a manifest under its usual name.
@@ -44,7 +44,7 @@ fn whole_release_is_installed_and_a_fragment_is_not() {
     assert_eq!(edge.active(), Some(1));
 
     let _lock = FileLock::acquire(&edge.root().join("lock")).unwrap();
-    let output = edge.import(&fixtures().join("complete"));
+    let output = edge.import(complete());
     assert!(text(&output).contains("held by another process"));
 }
 
@@ -61,7 +61,7 @@ fn written(releases: &Path, seq: u64) -> Option<usize> {
 /// the release its final name.
 fn kill_import(test: &str, files: Option<usize>) {
     let edge = Edge::new(test);
-    assert!(edge.import(&fixtures().join("complete")).status.success());
+    assert!(edge.import(complete()).status.success());
     let releases = edge.root().join("releases");
     // Several attempts hit slightly different moments.
     for seq in 2..=4 {

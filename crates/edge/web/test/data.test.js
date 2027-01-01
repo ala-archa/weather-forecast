@@ -13,11 +13,11 @@ const layer = (id) => LAYERS.find((found) => found.id === id);
 test('planes are little-endian and row by row', () => {
   const bytes = new Uint8Array(CELLS * 2);
   bytes.set([0x79, 0xff], 0);
-  bytes.set([0x34, 0x12], 2 * (17 * SIDE + 25));
+  bytes.set([0x34, 0x12], 2 * (51 * SIDE + 59));
   bytes.set([0x00, 0x80], 2 * (CELLS - 1));
   const plane = decode(bytes.buffer);
   assert.equal(valueAt(plane, 0, 10), -13.5);
-  assert.equal(plane[17 * SIDE + 25], 0x1234);
+  assert.equal(plane[51 * SIDE + 59], 0x1234);
   assert.equal(valueAt(plane, CELLS - 1, 10), null);
   assert.throws(() => decode(new ArrayBuffer(10)));
 });

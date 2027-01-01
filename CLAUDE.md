@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Состояние проекта
 
-Почасовая карта погоды на 72 ч для участка Ала-Арчи (5×5 км, сетка 167×167 по 30 м) вокруг хижины Рацека. Продукт пишется на Rust с нуля. ТЗ 1.0 лежит в `doc/ala-archa-rust-spec-v1.0/` (ниже `$SPEC`), дополнение 1.2 по температуре — в `doc/ala-archa-spec-v1.2-temperature-addendum/` (ниже `$ADDENDUM`), дополнение 1.3.1 по погоде на время выхода — в `doc/ala-archa-spec-v1.3.1-weather-windows/` (ниже `$WINDOWS`). Готовность шагов смотреть в `PLAN.md`: описанное в ТЗ, включая цели `make lab-*`, может быть ещё не реализовано.
+Почасовая карта погоды на 72 ч для участка Ала-Арчи (7×7 км, сетка 235×235 по 30 м) вокруг хижины Рацека. Продукт пишется на Rust с нуля. ТЗ 1.0 лежит в `doc/ala-archa-rust-spec-v1.0/` (ниже `$SPEC`), дополнение 1.2 по температуре — в `doc/ala-archa-spec-v1.2-temperature-addendum/` (ниже `$ADDENDUM`), дополнение 1.3.1 по погоде на время выхода — в `doc/ala-archa-spec-v1.3.1-weather-windows/` (ниже `$WINDOWS`). Готовность шагов смотреть в `PLAN.md`: описанное в ТЗ, включая цели `make lab-*`, может быть ещё не реализовано.
 
 Принятые решения:
 
@@ -67,6 +67,8 @@ cargo run -p lab -- link config down     # разорвать связь меж�
 cargo run -p lab -- valley config off    # выключить только сервер долины, on — включить
 # Поставить выпуск в очередь долины на остановленном стенде, дальше он доставится сам. Номер должен быть больше уже посчитанных
 cargo run -p valley -- import --lab config/lab.yaml config/project.yaml config/valley.yaml <каталог с manifest.json>
+# Синтетический выпуск на всю сетку в новый каталог
+cargo run -p lab -- release config <новый каталог>
 # То же прямо на узел хижины, без доставки
 cargo run -p edge -- import --lab config/lab.yaml config/project.yaml config/edge.yaml <каталог с manifest.json>
 # Загрузить один запуск GFS в каталог, сервер должен быть остановлен. Идёт в сеть, около 2 ГБ, повтор докачивает недостающее
@@ -80,7 +82,7 @@ cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml se
 # Облачность и снег VIIRS (NOAA-20 и NOAA-21) с указанного момента, для диагностики. Сервер должен быть остановлен, около 0,2 ГБ на пролёт, 3–4 пролёта в сутки у каждого
 cargo run --release -p valley -- fetch config/project.yaml config/valley.yaml viirs 2026-12-30T00:00:00Z
 # Рассчитать выпуск на всю сетку по загруженным полям в новый каталог, сервер должен быть остановлен. Ничего не публикует
-cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data 2026-12-31T06:00:00Z <новый каталог>
+cargo run --release -p valley -- forecast config/project.yaml config/valley.yaml geo/data 2026-12-31T06:00:00Z <новый каталог>
 # Сравнить прогнозы хижины из журнала с измерениями: первая и последняя отсечка, на какой закрытый час известны измерения, новый каталог. simulated — с допущенными задержками моделей. operational пишет ещё stations.csv, neighbours.csv, station_outages.csv и transfer.csv. Сервер лучше остановить
 cargo run --release -p valley -- replay config/project.yaml config/valley.yaml operational|simulated <from> <to> <as_of> <новый каталог>
 # Обучить поправку температуры по журналу и сохранить её в реестр: состав прогноза, первая отсечка, конец обучения. На прогноз не влияет. Сервер остановить
@@ -112,9 +114,9 @@ cargo run --release -p valley -- allow config/project.yaml config/valley.yaml da
 cargo run --release -p edge -- run config/project.yaml config/edge.yaml
 cargo run --release -p edge -- map config/project.yaml config/edge.yaml
 # Проверка файлов рельефа, геоида и ледников
-cargo run -p valley -- check-geodata config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data
+cargo run -p valley -- check-geodata config/project.yaml config/valley.yaml geo/data
 # Рельеф HMA над EGM2008 с маской качества, листы скачаны заранее, последний каталог не должен существовать
-cargo run --release -p valley -- prepare-terrain config/project.yaml config/valley.yaml doc/ala-archa-rust-spec-v1.0/geo/data var/raw-hma var/terrain-hma
+cargo run --release -p valley -- prepare-terrain config/project.yaml config/valley.yaml geo/data var/raw-hma var/terrain-hma
 # Проверка конфигурации узла, для edge аналогично
 cargo run -p valley -- check-config config/project.yaml config/valley.yaml
 cargo test --locked -p valley --test cli version_reports_package_schema  # один тест
@@ -202,7 +204,7 @@ Prometheus, камера → edge (RPi 4: журнал наблюдений, п�
 - **Накопления** вычитать только внутри одного запуска, участника и начала окна. Максимум за 3 ч не превращать в часовой. Поэтому `p_gust = null` сейчас штатно.
 - **Один голос на семейство.** `ifs025`, `ifs_o1280` и контроль IFS ENS — это один IFS. AIFS считается только в тени.
 - **Высоты.** HMA задана над эллипсоидом, продукт — над EGM2008 (`H = h − N`), геоид вычитать один раз. Отметка станции 3370 м, высота DEM в её ячейке и высота модели — разные поля.
-- **Сетка.** Строки с севера на юг, столбцы с запада на восток, индексы с нуля. Станция — `[row 17, col 25]`. Восточная и южная границы исключены.
+- **Сетка.** Строки с севера на юг, столбцы с запада на восток, индексы с нуля. Станция — `[row 51, col 59]`. Другая сетка — другой `stream`, прежний называет `state_stream`, см. `config/README.md`. Восточная и южная границы исключены.
 - **Режимы** `synthetic`, `shadow`, `operational` не смешиваются. Бит 64 (synthetic) обязателен в синтетике и запрещён в остальных.
 - **`seq` и `high_water` никогда не уменьшаются.** Откат данных — новый выпуск с большим `seq`.
 - **Кандидаты температуры** считаются только в журнал `valley`. Они не меняют карту, `seq`, пакет и ответы API, даже при успешном отчёте.

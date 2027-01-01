@@ -15,6 +15,8 @@ pub(super) const MIN_LINK_BPS: u32 = 80_000;
 pub struct ValleySettings {
     pub mode: Mode,
     pub stream: StreamId,
+    /// Whose the state directory is, see [`super::NodeSettings::state_stream`].
+    pub state_stream: StreamId,
     pub root: PathBuf,
     /// Appears once the clock is set after a start of the machine, see `TrustedClock`.
     pub clock_synced_file: Option<PathBuf>,
@@ -106,6 +108,8 @@ pub(super) struct Raw {
     version: u32,
     mode: Mode,
     stream: String,
+    #[serde(default)]
+    state_stream: Option<String>,
     root: PathBuf,
     #[serde(default)]
     clock_synced_file: Option<PathBuf>,
@@ -136,7 +140,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     let mut check = Check::new(file);
     check.version(raw.version);
     check.node_mode(raw.mode);
-    let stream = check.stream(&raw.stream);
+    let streams = check.streams(&raw.stream, raw.state_stream.as_deref());
     let root = check.root(&raw.root);
     check.clock_synced_file(raw.clock_synced_file.as_deref(), raw.mode);
     check.range("threads", raw.threads, 1..=1024);
@@ -149,18 +153,21 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     check_network(&mut check, &raw.network);
     check_sources(&mut check, &raw.sources);
     let link = check_link(&mut check, raw.link, raw.mode);
-    let settings = stream.zip(link).map(|(stream, link)| ValleySettings {
-        mode: raw.mode,
-        stream,
-        root,
-        clock_synced_file: raw.clock_synced_file,
-        threads: raw.threads,
-        memory_mib: raw.memory_mib,
-        terrain,
-        network: raw.network,
-        sources: raw.sources,
-        link,
-    });
+    let settings = streams
+        .zip(link)
+        .map(|((stream, state_stream), link)| ValleySettings {
+            mode: raw.mode,
+            stream,
+            state_stream,
+            root,
+            clock_synced_file: raw.clock_synced_file,
+            threads: raw.threads,
+            memory_mib: raw.memory_mib,
+            terrain,
+            network: raw.network,
+            sources: raw.sources,
+            link,
+        });
     check.finish(settings)
 }
 

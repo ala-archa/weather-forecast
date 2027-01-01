@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use ala::clock::{boot_id, since_boot};
-use ala::config::{EdgeSettings, Loaded};
+use ala::config::{EdgeSettings, Loaded, NodeSettings};
 use ala::domain::UtcInstant;
 use ala::node::{SharedClock, log};
 use ala::store::{
@@ -85,7 +85,7 @@ pub fn start(
     let mut observer = Observer {
         boot: boot_id()?.parse()?,
         root: config.node.root.clone(),
-        releases: ReleaseReader::new(&config.node.root),
+        releases: ReleaseReader::new(config.node.channel_root()),
         clock_error_s: config.project.clock.clock_error_s,
         clock,
         journal_days: local.journal_days,

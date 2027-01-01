@@ -92,6 +92,8 @@ class Trial:
         self.evenings = [(START + timedelta(days=day, hours=12), None) for day in range(7)]
         self.services = {"ssh.service": ("active", 0), "nginx.service": ("active", 1)}
         self.kernel = ""
+        # Number of the last release of the later stream of a node, when it has one.
+        self.later = {}
         self.boots = f"  0 {BOOT} Sat 2027-01-09 06:00:00 +06—Sun 2027-01-17 06:30:00 +06\n"
         self.integrity = "ok"
 
@@ -102,7 +104,7 @@ class Trial:
             "utc": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "boot": BOOT[:8], "synced": "yes", "state": "fresh",
             "seq": str(hour + 1), "edge_rss_kib": "9000", "edge_peak_kib": "10240", "map_rss_kib": "40000",
             "map_peak_kib": "51200", "available_kib": "3000000", "state_kib": str(20480 + hour * 1024),
-            "free_kib": str(10**8 - hour * 1024),
+            "free_kib": str(10**8 - hour * 1024), "stream": "trial",
         }
         return told | changes
 
@@ -176,6 +178,9 @@ class Trial:
         self.base(place / "hut/journal.db", "journal (epoch, last, confirmed)", [(self.epochs[-1], kept[-1][0] + 2, confirmed)])
         self.base(place / "hut/journal.db", "losses (first, last)", [])
         self.base(place / "valley/state.db", "state (high_water)", [(min(self.high_water["valley"], hours),)])
+        for node, (since, top) in self.later.items():
+            if since < hours:
+                self.base(place / node / "state@later.db", "state (high_water)", [(min(top, hours - since),)])
         events = [(json.dumps(told), iso(at)) for at, told in self.events if at <= end]
         self.base(place / "valley/events.db", "events (number INTEGER PRIMARY KEY, contents, registered_at)",
                   [(number, *one) for number, one in enumerate(events, 1)])
@@ -372,6 +377,54 @@ class Reports(unittest.TestCase):
         self.trial.rows[90] = Trial.row(90, seq="80")
         self.check(self.report(), LOST_RELEASE="нет", NUMBERS="нет", ROLLBACK="нет", VALLEY_ROLLBACK="нет")
         self.assertIn("**уменьшился** `seq` на карте: 90 (13.01 17:05), затем 80 (13.01 18:05)", self.text)
+
+    def change_stream(self, hour):
+        """From this hour on both nodes have another stream, its numbers begin with one."""
+        at = START + hour * HOUR
+        for since, told in self.trial.events:
+            if since >= at and "stream" in told:
+                told.update(stream="later", seq=told["seq"] - hour)
+        for number in range(hour, HOURS):
+            self.trial.rows[number] = Trial.row(number, seq=str(number - hour + 1), stream="later")
+        self.trial.say(at + 10 * SECOND, "edge: started at 2027-01-13T00:00:10Z")
+        self.trial.say(at + 11 * SECOND, "edge: stream later")
+        self.trial.say(at + 90 * SECOND, "sync: release 1 is active")
+        self.trial.later = {node: (hour, HOURS) for node in ("hut", "valley")}
+        # The stream before it stays as it was.
+        self.trial.high_water = {"hut": hour, "valley": hour}
+
+    def test_later_stream_has_numbers_of_its_own(self):
+        self.change_stream(50)
+        found = self.report()
+        self.assertNotIn("**уменьшился**", self.text)
+        self.assertIn("| high_water хижины | 2, 50, 50, 50 |", self.text)
+        self.assertIn("| high_water хижины, канал later | 10, 60, 119 |", self.text)
+        self.assertIn("| high_water долины, канал later | 10, 60, 119 |", self.text)
+        self.assertEqual({found[one][0] for one in found if one.startswith("Ни один номер")}, {"да"})
+        self.assertEqual({found[one][0] for one in found if one.startswith(LOST_RELEASE)}, {"да"})
+        # The table is that of the later stream, the map has shown the earlier one before it.
+        self.assertIn("канал trial, fresh", self.text)
+        self.assertNotIn("канал later, fresh", self.text)
+
+    def test_number_of_the_earlier_stream_that_goes_back_is_seen(self):
+        self.change_stream(50)
+        for name, hours in (("1", 2), ("2", 60)):
+            self.trial.write(self.top / name, hours)
+        self.trial.high_water["hut"] = 40
+        found = self.report()
+        self.assertIn("**уменьшился** high_water хижины: 50 (сбор 2), затем 40 (сбор 3)", self.text)
+        self.assertEqual({found[one][0] for one in found if one.startswith("Ни один номер")}, {"нет"})
+
+    def test_hourly_rows_without_the_stream_go_on(self):
+        def spoil(place):
+            path = place / "hut/watch.csv"
+            head, *rows = path.read_text().splitlines()
+            self.assertTrue(head.endswith(",stream"))
+            rows = [row if number > 90 else row.rpartition(",")[0] for number, row in enumerate(rows)]
+            path.write_text("\n".join([head.removesuffix(",stream"), *rows]) + "\n")
+
+        self.check(self.report(spoil))
+        self.assertNotIn("не читается", self.text)
 
     def test_number_that_goes_back_between_the_collections_is_seen(self):
         self.trial.high_water["hut"] = 100

@@ -54,7 +54,7 @@ fn check_config_reports_the_result() {
     assert_eq!(good.status.code(), Some(0));
     let text = String::from_utf8(good.stdout).unwrap();
     assert!(text.starts_with(
-        "mode shadow\nstream compact-shadow-v1\nstation cell [17, 25]\nproject sha256 "
+        "mode shadow\nstream area7-shadow-v1\nstation cell [51, 59]\nproject sha256 "
     ));
 
     let bad = run(&["check-config", &project, &lab]).unwrap();

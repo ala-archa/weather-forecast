@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ala::config::{
-    ConfigError, EvalMode, load_edge, load_edge_in_lab, load_lab, load_temp_eval, load_valley,
-    load_valley_in_lab, load_window_eval,
+    ConfigError, EvalMode, NodeSettings, load_edge, load_edge_in_lab, load_lab, load_temp_eval,
+    load_valley, load_valley_in_lab, load_window_eval,
 };
 use ala::domain::Mode;
 
@@ -71,7 +71,7 @@ fn working_files_are_accepted() {
     let project = original("project");
     let valley = load_valley(&project, &original("valley")).unwrap();
     assert_eq!(valley.node.mode, Mode::Shadow);
-    assert_eq!(valley.node.stream.as_str(), "compact-shadow-v1");
+    assert_eq!(valley.node.stream.as_str(), "area7-shadow-v1");
     // Written as an integer, read as a fraction.
     assert_eq!(valley.project.station.elevation_m, 3370.0);
 
@@ -111,8 +111,8 @@ fn strict_yaml() {
         ),
         (
             "project",
-            "  cols: 167",
-            "  cols: 167\n  cols: 167",
+            "  cols: 235",
+            "  cols: 235\n  cols: 235",
             "duplicate",
         ),
         (
@@ -123,8 +123,8 @@ fn strict_yaml() {
         ),
         (
             "project",
-            "  cols: 167",
-            "  cols: 167\n  col: 1",
+            "  cols: 235",
+            "  cols: 235\n  col: 1",
             "unknown field",
         ),
         (
@@ -141,19 +141,19 @@ fn strict_yaml() {
         ),
         ("valley", "threads: 20\n", "", "missing field"),
         // Wrong scalar types.
-        ("project", "rows: 167", "rows: \"167\"", ""),
-        ("project", "rows: 167", "rows: 167.0", ""),
-        ("project", "rows: 167", "rows: -167", ""),
-        ("project", "rows: 167", "rows: 99999999999", ""),
-        ("project", "rows: 167", "rows: null", ""),
+        ("project", "rows: 235", "rows: \"235\"", ""),
+        ("project", "rows: 235", "rows: 235.0", ""),
+        ("project", "rows: 235", "rows: -235", ""),
+        ("project", "rows: 235", "rows: 99999999999", ""),
+        ("project", "rows: 235", "rows: null", ""),
         ("project", "lat: 42.53494", "lat: \"42.53494\"", ""),
         ("project", "lat: 42.53494", "lat: .nan", ""),
         ("project", "lat: 42.53494", "lat: .inf", ""),
         ("project", "use_rh: false", "use_rh: no", ""),
         ("project", "use_rh: false", "use_rh: \"false\"", ""),
         ("project", "use_rh: false", "use_rh: 0", ""),
-        ("valley", "stream: compact-shadow-v1", "stream: 12", ""),
-        ("valley", "stream: compact-shadow-v1", "stream: true", ""),
+        ("valley", "stream: area7-shadow-v1", "stream: 12", ""),
+        ("valley", "stream: area7-shadow-v1", "stream: true", ""),
         // Names outside of the closed lists.
         ("valley", "mode: shadow", "mode: production", "production"),
         ("valley", "mode: shadow", "mode: Shadow", "Shadow"),
@@ -171,7 +171,7 @@ fn strict_yaml() {
         ("valley", "threads: 20", "threads: &n 20", "anchor"),
         ("valley", "threads: 20", "threads: *n", ""),
         ("valley", "threads: 20", "threads: !custom 20", "tag"),
-        ("project", "area:\n", "area:\n  <<: {cols: 167}\n", "merge"),
+        ("project", "area:\n", "area:\n  <<: {cols: 235}\n", "merge"),
         (
             "valley",
             "upload_frames: false",
@@ -213,7 +213,7 @@ fn values_out_of_range() {
             "must be 1",
         ),
         ("project", "Asia/Bishkek", "UTC", "timezone", "must be"),
-        ("project", "id: compact", "id: \"\"", "area.id", "empty"),
+        ("project", "id: area7", "id: \"\"", "area.id", "empty"),
         (
             "project",
             "pixel_m: 30",
@@ -223,27 +223,27 @@ fn values_out_of_range() {
         ),
         ("project", "EPSG:32643", "EPSG:4326", "area.crs", "must be"),
         ("project", "EGM2008", "WGS84", "area.vertical", "must be"),
-        ("project", "west: 460551", "west: 1", "area.west", "outside"),
+        ("project", "west: 459531", "west: 1", "area.west", "outside"),
         (
             "project",
-            "north: 4709805",
+            "north: 4710825",
             "north: 10000001",
             "area.north",
             "outside",
         ),
         (
             "project",
+            "cols: 235",
             "cols: 167",
-            "cols: 334",
             "area.cols",
-            "must be 167",
+            "must be 235",
         ),
         (
             "project",
+            "rows: 235",
             "rows: 167",
-            "rows: 166",
             "area.rows",
-            "must be 167",
+            "must be 235",
         ),
         (
             "project",
@@ -445,7 +445,7 @@ fn values_out_of_range() {
         ),
         (
             "valley",
-            "stream: compact-shadow-v1",
+            "stream: area7-shadow-v1",
             "stream: a b",
             "stream",
             "80 characters",
@@ -672,7 +672,7 @@ fn values_out_of_range() {
         ),
         (
             "edge",
-            "stream: compact-shadow-v1",
+            "stream: area7-shadow-v1",
             "stream: a/b",
             "stream",
             "80 characters",
@@ -749,7 +749,7 @@ fn values_out_of_range() {
         ),
         (
             "edge",
-            "cache_mib: 32",
+            "cache_mib: 64",
             "cache_mib: 0",
             "map.cache_mib",
             "outside",
@@ -855,7 +855,7 @@ fn values_out_of_range() {
         ),
         (
             "lab",
-            "stream: demo-compact-v1",
+            "stream: demo-area7-v1",
             "stream: \"\"",
             "stream",
             "80 characters",
@@ -870,14 +870,14 @@ fn values_out_of_range() {
         ("lab", "00:02:00Z", "00:02:00+06:00", "clock_utc", "valid"),
         (
             "lab",
-            "terrain: ../doc/ala-archa-rust-spec-v1.0/geo/data/compact_dem.f32le",
+            "terrain: ../geo/data/area7_dem.f32le",
             "terrain: \"\"",
             "terrain",
             "empty",
         ),
         (
             "lab",
-            "ice: ../doc/ala-archa-rust-spec-v1.0/geo/data/compact_glacier.u8",
+            "ice: ../geo/data/area7_glacier.u8",
             "ice: \"\"",
             "ice",
             "empty",
@@ -985,13 +985,66 @@ fn operational_mode_rejects_sample_addresses() {
     assert_eq!(load("edge", &edge), Ok(()));
 }
 
+/// A new stream in an old directory: only its releases move.
+#[test]
+fn releases_of_a_later_stream_have_their_own_place() {
+    let plain = load_valley(&original("project"), &original("valley")).unwrap();
+    assert_eq!(plain.node.state_stream, plain.node.stream);
+    assert_eq!(plain.node.channel_root(), Path::new("/srv/ala"));
+    assert_eq!(plain.node.streams(), [&plain.node.stream]);
+
+    let later = "stream: area7-shadow-v1\nstate_stream: hut-trial-1";
+    let stream = [("stream: area7-shadow-v1", later)];
+    let valley = altered("later", "valley", &stream);
+    let valley = load_valley(&original("project"), &valley).unwrap().node;
+    assert_eq!(valley.state_stream.as_str(), "hut-trial-1");
+    assert_eq!(valley.root, Path::new("/srv/ala"));
+    let place = Path::new("/srv/ala/channels/area7-shadow-v1");
+    assert_eq!(valley.channel_root(), place);
+    assert_eq!(valley.streams(), [&valley.stream, &valley.state_stream]);
+    let edge = altered("later", "edge", &stream);
+    let edge = load_edge(&original("project"), &edge).unwrap().node;
+    assert_eq!(edge.state_stream.as_str(), "hut-trial-1");
+    let place = Path::new("/var/lib/ala/channels/area7-shadow-v1");
+    assert_eq!(edge.channel_root(), place);
+
+    // The same name twice means the same as once.
+    let same = "stream: area7-shadow-v1\nstate_stream: area7-shadow-v1";
+    let same = altered("later", "edge", &[("stream: area7-shadow-v1", same)]);
+    let same = load_edge(&original("project"), &same).unwrap().node;
+    assert_eq!(same.channel_root(), Path::new("/var/lib/ala"));
+
+    for (to, field, reason) in [
+        (
+            "stream: ..\nstate_stream: hut-trial-1",
+            "stream",
+            "begin with a dot",
+        ),
+        (
+            "stream: a\nstate_stream: a/b",
+            "state_stream",
+            "80 characters",
+        ),
+        (
+            "stream: a\nstate_stream: \"\"",
+            "state_stream",
+            "80 characters",
+        ),
+    ] {
+        for name in ["edge", "valley"] {
+            let change = [("stream: area7-shadow-v1", to)];
+            assert_rejected("later", name, &change, field, reason);
+        }
+    }
+}
+
 #[test]
 fn all_problems_are_reported_at_once() {
     let project = altered(
         "all",
         "project",
         &[
-            ("rows: 167", "rows: 1"),
+            ("rows: 235", "rows: 1"),
             ("reserve_hours: 12", "reserve_hours: 99"),
         ],
     );
@@ -1065,7 +1118,7 @@ fn lab_profile_replaces_every_address_and_secret() {
     let plain = load_valley(&project, &original("valley")).unwrap();
     let valley = load_valley_in_lab(&project, &original("valley"), &lab).unwrap();
     assert_eq!(valley.node.mode, Mode::Synthetic);
-    assert_eq!(valley.node.stream.as_str(), "demo-compact-v1");
+    assert_eq!(valley.node.stream.as_str(), "demo-area7-v1");
     assert_eq!(valley.node.root, root.join("valley"));
     assert_eq!((valley.node.threads, valley.node.memory_mib), (10, 16384));
     assert_eq!(
@@ -1152,11 +1205,11 @@ fn problems_of_all_three_files_are_reported() {
 fn station_must_be_inside_of_the_area() {
     let (lat, lon) = ("lat: 42.53494", "lon: 74.528937");
     for (from, to, reason) in [
-        (lat, "lat: 42.5400", "outside of the area"),
-        (lat, "lat: 42.4940", "outside of the area"),
-        (lon, "lon: 74.5190", "outside of the area"),
-        (lon, "lon: 74.5820", "outside of the area"),
-        ("north: 4709805", "north: 4709280", "outside of the area"),
+        (lat, "lat: 42.5495", "outside of the area"),
+        (lat, "lat: 42.4850", "outside of the area"),
+        (lon, "lon: 74.5065", "outside of the area"),
+        (lon, "lon: 74.5940", "outside of the area"),
+        ("north: 4710825", "north: 4709280", "outside of the area"),
         (lon, "lon: 71.0", "UTM zone 43"),
         (lat, "lat: -42.53494", "UTM zone 43"),
     ] {

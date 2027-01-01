@@ -1,4 +1,4 @@
-//! State directory of a hut node and the reference releases for it.
+//! State directory of a hut node and the synthetic releases for it.
 // Every test file uses only a part of it.
 #![allow(dead_code)]
 
@@ -74,9 +74,14 @@ pub fn fixtures() -> PathBuf {
     Path::new(REPOSITORY).join("doc/ala-archa-rust-spec-v1.0/fixtures")
 }
 
-/// The reference release under another number.
+/// The whole synthetic release, the same for all tests.
+pub fn complete() -> &'static Path {
+    lab::samples::release().unwrap()
+}
+
+/// The synthetic release under another number.
 pub fn renumbered(dir: &Path, seq: u64) {
-    let source = fixtures().join("complete");
+    let source = complete();
     fs::create_dir_all(dir).unwrap();
     let manifest = Manifest::parse(fs::read(source.join("manifest.json")).unwrap()).unwrap();
     for entry in manifest.objects() {
@@ -96,7 +101,7 @@ pub fn text(output: &Output) -> String {
 
 /// A release that carries its number in the temperature of every cell and hour.
 pub fn marked(dir: &Path, seq: u64) {
-    let source = fs::read(fixtures().join("complete/manifest.json")).unwrap();
+    let source = fs::read(complete().join("manifest.json")).unwrap();
     let mut draft = Manifest::parse(source).unwrap().release().clone();
     draft.seq = Seq::try_from(seq).unwrap();
     let (mut terrain, mut hour) = (Static::missing(), Hour::missing());

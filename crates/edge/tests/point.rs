@@ -20,7 +20,7 @@ use ala::wire::Expected;
 use serde_json::Value;
 
 use common::map::{Map, schema};
-use common::{fixtures, marked, renumbered};
+use common::{complete, marked, renumbered};
 
 /// Fields and divisors in the order of the format, written down once more.
 const FIELDS: [(&str, f64); 18] = [
@@ -50,7 +50,7 @@ fn path(seq: u64, (row, col): (usize, usize), first: u32, count: u32) -> String 
 
 /// The station, a part of the release is enough where values do not matter.
 fn hours(seq: u64, hours: Range<u32>) -> String {
-    path(seq, (17, 25), hours.start, hours.end - hours.start)
+    path(seq, (51, 59), hours.start, hours.end - hours.start)
 }
 
 fn point(map: &Map, path: &str) -> Value {
@@ -98,7 +98,7 @@ fn install(map: &Map, seq: u64) {
 
 /// Reads a number straight from the file, with the address from the specification.
 fn number(raw: &[u8], field: usize, (row, col): (usize, usize)) -> Option<f64> {
-    let at = 2 * (field * 27_889 + row * 167 + col);
+    let at = 2 * (field * 55_225 + row * 235 + col);
     let stored = i16::from_le_bytes([raw[at], raw[at + 1]]);
     (stored != -32_768).then_some(f64::from(stored))
 }
@@ -107,7 +107,7 @@ fn number(raw: &[u8], field: usize, (row, col): (usize, usize)) -> Option<f64> {
 fn series_equals_the_decoded_files() {
     let map = installed("point-values");
     let raw = |name: &str| {
-        let bytes = fs::read(fixtures().join(format!("complete/{name}.zst"))).unwrap();
+        let bytes = fs::read(complete().join(format!("{name}.zst"))).unwrap();
         zstd::decode_all(&bytes[..]).unwrap()
     };
     let (terrain, frames) = (
@@ -116,7 +116,7 @@ fn series_equals_the_decoded_files() {
     );
     let frames: Vec<_> = frames.collect();
     let mut directions = 0;
-    for cell in [(17, 25), (0, 0), (0, 166), (166, 0), (166, 166)] {
+    for cell in [(51, 59), (0, 0), (0, 234), (234, 0), (234, 234)] {
         let point = point(&map, &path(1, cell, 0, 72));
         assert_eq!(point["seq"], 1);
         assert_eq!(
@@ -226,7 +226,7 @@ fn damaged_hour_is_never_left_out() {
     wait_for(&map, "release 1 is answered from its files only");
     assert_eq!(map.log().matches("h005").count(), 1, "{}", map.log());
 
-    map.edit("lab", "demo-compact-v1", "other-stream-v1");
+    map.edit("lab", "demo-area7-v1", "other-stream-v1");
     map.restart();
     let foreign = (503, "release_foreign".to_owned());
     assert_eq!(map.refusal("GET", &hours(1, 0..1)), foreign);
@@ -235,22 +235,22 @@ fn damaged_hour_is_never_left_out() {
 #[test]
 fn malformed_requests_are_refused() {
     let map = installed("point-requests");
-    let good = "col=25&row=17&first=0&count=1";
+    let good = "col=59&row=51&first=0&count=1";
     let expected = (400, "bad_request".to_owned());
     for query in [
         "",
-        "col=25&row=17&first=0",
-        "col=25&row=17&first=0&count=1&count=1",
-        "col=25&row=17&first=0&count=1&z=1",
-        "col=-1&row=17&first=0&count=1",
-        "col=1.5&row=17&first=0&count=1",
-        "col=&row=17&first=0&count=1",
-        "col=167&row=17&first=0&count=1",
-        "col=25&row=167&first=0&count=1",
-        "col=25&row=17&first=84&count=1",
-        "col=25&row=17&first=0&count=0",
-        "col=25&row=17&first=0&count=73",
-        "col=25&row=17&first=0&count=99999999999999999999",
+        "col=59&row=51&first=0",
+        "col=59&row=51&first=0&count=1&count=1",
+        "col=59&row=51&first=0&count=1&z=1",
+        "col=-1&row=51&first=0&count=1",
+        "col=1.5&row=51&first=0&count=1",
+        "col=&row=51&first=0&count=1",
+        "col=235&row=51&first=0&count=1",
+        "col=59&row=235&first=0&count=1",
+        "col=59&row=51&first=84&count=1",
+        "col=59&row=51&first=0&count=0",
+        "col=59&row=51&first=0&count=73",
+        "col=59&row=51&first=0&count=99999999999999999999",
     ] {
         let path = format!("/map/v1/releases/1/point?{query}");
         assert_eq!(map.refusal("GET", &path), expected, "{query}");
@@ -295,13 +295,13 @@ fn wait_for(map: &Map, message: &str) {
 fn fast_answers_are_the_same() {
     let map = installed("point-fast");
     let paths: Vec<_> = [
-        (17, 25),
+        (51, 59),
         (0, 0),
-        (0, 166),
+        (0, 234),
         (41, 3),
         (42, 3),
-        (166, 0),
-        (166, 166),
+        (234, 0),
+        (234, 234),
     ]
     .into_iter()
     .flat_map(|cell| [path(1, cell, 0, 72), path(1, cell, 7, 2)])
@@ -315,7 +315,7 @@ fn fast_answers_are_the_same() {
     // Another process that has no room to keep anything.
     let mut small = Map::start("point-slow");
     install(&small, 1);
-    small.edit("edge", "cache_mib: 32", "cache_mib: 1");
+    small.edit("edge", "cache_mib: 64", "cache_mib: 1");
     small.restart();
     let slow = all(&small);
     wait_for(&small, "release 1 is answered from its files only");
@@ -441,8 +441,8 @@ fn previous_release_is_shown_whole_during_the_preparation() {
 #[test]
 fn preparation_that_never_ends_keeps_nothing_back() {
     let (map, _last) = with_held_second("shown-limit");
-    let waited = map.wait_for_shown(2, Duration::from_secs(40));
-    assert!(waited > Duration::from_secs(25), "{waited:?}");
+    let waited = map.wait_for_shown(2, Duration::from_secs(80));
+    assert!(waited > Duration::from_secs(50), "{waited:?}");
     assert_eq!(point(&map, &hours(2, 0..5))["seq"], 2);
     assert_eq!(map.threads("series"), 1);
 }
@@ -484,8 +484,8 @@ fn damaged_active_release_gives_way_to_the_earlier_one() {
     fs::write(map.edge.root().join("releases/2/h071.zst"), "damaged").unwrap();
     let expected = Expected {
         mode: Mode::Synthetic,
-        stream: "demo-compact-v1".parse().unwrap(),
-        grid: Grid::new(460_551, 4_709_805),
+        stream: "demo-area7-v1".parse().unwrap(),
+        grid: Grid::new(459_531, 4_710_825),
     };
     // The start of the node does the same.
     let mut store = ReleaseStore::open(&map.edge.root(), expected, 120, 2).unwrap();

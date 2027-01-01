@@ -498,7 +498,7 @@ fn truths(
     config: &Loaded<ValleySettings>,
     span: Span,
 ) -> Result<BTreeMap<UtcHour, Known>, Box<dyn Error>> {
-    let archive = Archive::open(&config.node.root, config.node.stream.clone())?;
+    let archive = Archive::open(&config.node.root, config.node.state_stream.clone())?;
     let station = &config.project.station;
     let hut = [ControlPoint::hut(station.location(), station.elevation_m)];
     let last = span.to.checked_add(i64::from(frames(config)) - 1)?;

@@ -18,6 +18,7 @@ use std::process::ExitCode;
 
 use lab::Outcome;
 use lab::fixtures;
+use lab::synthetic::{Ground, Release};
 
 const USAGE_ERROR: u8 = 2;
 const USAGE: &str = "\
@@ -28,7 +29,8 @@ Usage: lab prepare <config-dir> <spec-dir>
        lab advance <config-dir> <seconds>
        lab link <config-dir> <up|down>
        lab valley <config-dir> <on|off>
-       lab down <config-dir>";
+       lab down <config-dir>
+       lab release <config-dir> <new-dir>";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -60,6 +62,8 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
             stand::valley(Path::new(config), choice(state, ["off", "on"])?)
         }
         ("down", [config]) => stand::down(Path::new(config)),
+        // The synthetic release, to be imported or measured.
+        ("release", [config, dir]) => release(Path::new(config), Path::new(dir)),
         // Internal commands, started inside of the isolated namespaces.
         ("check-fixtures", [dir]) => fixtures::check(Path::new(dir)),
         ("supervise", [config]) => supervise::supervise(Path::new(config)),
@@ -80,6 +84,14 @@ fn dispatch(args: &[OsString]) -> Option<Outcome<()>> {
         }
         _ => return None,
     })
+}
+
+/// Writes a whole synthetic release for the ground of the stand.
+fn release(config: &Path, dir: &Path) -> Outcome<()> {
+    let lab = stand::Stand::open(config)?.lab;
+    Release::make(&Ground::read(&lab.terrain, &lab.ice)?)?.write(dir)?;
+    println!("synthetic release written to {}", dir.display());
+    Ok(())
 }
 
 /// Which of two words it is, the second one means yes.

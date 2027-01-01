@@ -19,12 +19,9 @@ const FRESHNESS: Freshness = Freshness {
     clock_error_s: 120,
 };
 
-/// The reference release, from 2026-01-01T00:00:00Z, cut to the given length.
+/// The synthetic release, from 2026-01-01T00:00:00Z, cut to the given length.
 fn release(hours: usize) -> Manifest {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../doc/ala-archa-rust-spec-v1.0/fixtures/complete/manifest.json"
-    );
+    let path = lab::samples::release().unwrap().join("manifest.json");
     let whole = Manifest::parse(fs::read(path).unwrap()).unwrap();
     let objects = whole.objects()[..=hours].to_vec();
     let manifest = Manifest::build(whole.release().clone(), objects).unwrap();
@@ -113,21 +110,21 @@ fn unknown_time_hides_everything_but_the_number() {
     let manifest = release(84);
     let now = after(3600);
     let status = |release, moment| {
-        let stream = "demo-compact-v1".parse().unwrap();
+        let stream = "demo-area7-v1".parse().unwrap();
         let status = PublicStatus::new(stream, release, moment, &FRESHNESS);
         serde_json::to_string(&status).unwrap()
     };
     assert_eq!(
         status(Some(&manifest), Moment::Trusted(now)),
-        r#"{"stream":"demo-compact-v1","state":"fresh","seq":1,"first_offset":1,"usable_hours":72,"now":"2026-01-01T01:00:00Z"}"#
+        r#"{"stream":"demo-area7-v1","state":"fresh","seq":1,"first_offset":1,"usable_hours":72,"now":"2026-01-01T01:00:00Z"}"#
     );
     assert_eq!(
         status(Some(&manifest), Moment::Untrusted(now)),
-        r#"{"stream":"demo-compact-v1","state":"clock_unknown","seq":1,"first_offset":0,"usable_hours":0,"now":"2026-01-01T01:00:00Z"}"#
+        r#"{"stream":"demo-area7-v1","state":"clock_unknown","seq":1,"first_offset":0,"usable_hours":0,"now":"2026-01-01T01:00:00Z"}"#
     );
     assert_eq!(
         status(None, Moment::Trusted(now)),
-        r#"{"stream":"demo-compact-v1","state":"empty","seq":null,"first_offset":0,"usable_hours":0,"now":"2026-01-01T01:00:00Z"}"#
+        r#"{"stream":"demo-area7-v1","state":"empty","seq":null,"first_offset":0,"usable_hours":0,"now":"2026-01-01T01:00:00Z"}"#
     );
     assert!(status(None, Moment::Untrusted(now)).contains("clock_unknown"));
 }

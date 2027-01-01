@@ -13,7 +13,7 @@ use ala::domain::UtcSecond;
 use serde_json::Value;
 
 use common::map::{Map, schema};
-use common::{fixtures, renumbered, text};
+use common::{complete, renumbered, text};
 
 const STATUS: &str = "/map/v1/status";
 
@@ -95,7 +95,7 @@ fn empty_node_says_so_and_then_shows_the_release() {
     // It does not create the state of the node.
     assert!(!map.edge.root().exists());
 
-    let output = map.edge.import(&fixtures().join("complete"));
+    let output = map.edge.import(complete());
     assert!(output.status.success(), "{}", text(&output));
     let before = files(&map.edge.root());
     let status = status_of(&map);
@@ -135,12 +135,7 @@ fn only_reading_of_known_paths_is_allowed() {
 #[test]
 fn wrong_clock_hides_the_hours() {
     let mut map = Map::start("map-clock");
-    assert!(
-        map.edge
-            .import(&fixtures().join("complete"))
-            .status
-            .success()
-    );
+    assert!(map.edge.import(complete()).status.success());
     map.advance(3600);
     assert_eq!(status_of(&map)["first_offset"], 1);
 
@@ -165,12 +160,7 @@ fn damaged_and_foreign_releases_are_not_shown() {
     let mut map = Map::start("map-damaged");
     let release = map.edge.dir.join("release-2");
     renumbered(&release, 2);
-    assert!(
-        map.edge
-            .import(&fixtures().join("complete"))
-            .status
-            .success()
-    );
+    assert!(map.edge.import(complete()).status.success());
     let manifest = map.edge.root().join("releases/1/manifest.json");
     let mut body = fs::read(&manifest).unwrap();
     body[100] ^= 1;
@@ -185,7 +175,7 @@ fn damaged_and_foreign_releases_are_not_shown() {
     assert!(map.edge.import(&release).status.success());
     assert_eq!(status_of(&map)["seq"], 2);
 
-    map.edit("lab", "demo-compact-v1", "other-stream-v1");
+    map.edit("lab", "demo-area7-v1", "other-stream-v1");
     map.restart();
     let expected = (503, "release_foreign".to_owned());
     assert_eq!(map.refusal("GET", STATUS), expected);
@@ -194,12 +184,7 @@ fn damaged_and_foreign_releases_are_not_shown() {
 #[test]
 fn map_answers_while_a_release_is_installed() {
     let map = Map::start("map-import");
-    assert!(
-        map.edge
-            .import(&fixtures().join("complete"))
-            .status
-            .success()
-    );
+    assert!(map.edge.import(complete()).status.success());
     let mut last = 1;
     for seq in 2..=4 {
         let release = map.edge.dir.join(format!("release-{seq}"));

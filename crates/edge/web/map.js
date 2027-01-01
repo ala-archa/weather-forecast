@@ -8,7 +8,7 @@ const CELL_M = 30;
 /** Pixels of the drawn layer to a cell. */
 const PIXELS = 4;
 const HATCH = [[138, 138, 138], [255, 255, 255]];
-const ZOOM = { minZoom: -4.5, maxZoom: 0.5, zoomSnap: 0.25, zoomDelta: 0.75 };
+const ZOOM = { minZoom: -5, maxZoom: 0.5, zoomSnap: 0.25, zoomDelta: 0.75 };
 /** How far one can look beyond the background, metres. */
 const MARGIN_M = 600;
 
@@ -192,24 +192,27 @@ function drawGaps(context, gaps) {
   for (const cell of gaps) context.fillRect((cell % SIDE) * PIXELS, Math.floor(cell / SIDE) * PIXELS, PIXELS, PIXELS);
 }
 
+/** Cells between two arrows: twelve of them in a row are still apart on a phone. */
+const ARROWS = 20;
+
 /** Arrows point to where the wind goes, a longer one is a stronger wind. */
 function drawArrows(context, planes) {
   context.strokeStyle = '#14181f';
-  context.lineWidth = 2.2;
-  for (let row = 7; row < SIDE; row += 14) {
-    for (let col = 7; col < SIDE; col += 14) {
+  context.lineWidth = 3;
+  for (let row = 7; row < SIDE; row += ARROWS) {
+    for (let col = 7; col < SIDE; col += ARROWS) {
       const [u, v] = ['u10', 'v10'].map((field) => valueAt(planes[field], row * SIDE + col, MULTIPLIERS[field]));
       if (u === null || v === null || Math.hypot(u, v) < 0.5) continue;
-      const length = Math.min(20, 8 + Math.hypot(u, v));
+      const length = Math.min(28, 11 + 1.4 * Math.hypot(u, v));
       context.save();
       context.translate((col + 0.5) * PIXELS, (row + 0.5) * PIXELS);
       context.rotate(Math.atan2(-v, u));
       context.beginPath();
       context.moveTo(-length, 0);
       context.lineTo(length, 0);
-      context.moveTo(length - 7, -5);
+      context.moveTo(length - 10, -7);
       context.lineTo(length, 0);
-      context.lineTo(length - 7, 5);
+      context.lineTo(length - 10, 7);
       context.stroke();
       context.restore();
     }

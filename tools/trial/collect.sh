@@ -75,6 +75,18 @@ def database(path, name):
     notes["problems"].append(f"{name}: {error}")
 
 
+def states(state, below="."):
+    """Numbers of the releases: of the first stream and of every later one, see `state_stream`
+    in config/README.md. An earlier stream stays where it was."""
+    first = state / below / "state.db"
+    later = sorted((state / "channels").glob(f"*/{below}/state.db"))
+    # A node that began with a later stream has no others.
+    if first.exists() or not later:
+        database(first, "state.db")
+    for path in later:
+        database(path, f"state@{path.relative_to(state / 'channels').parts[0]}.db")
+
+
 def journal(name, keep, *options):
     """Lines of the journal of the machine, those that `keep` chooses."""
     command = ["journalctl", "--no-pager", "-q", "-o", "json", f"--since=@{int(since.timestamp())}",
@@ -115,8 +127,8 @@ try:
         save("boots.txt", run("journalctl", "--list-boots", "--no-pager").stdout)
         save("services.txt", run("systemctl", "show", "*.service", "-p", "Id", "-p", "ActiveState",
                                  "-p", "SubState", "-p", "NRestarts", "-p", "UnitFileState").stdout)
-        for path, name in ((state / "state.db", "state.db"), (state / "journal/journal.db", "journal.db")):
-            database(path, name)
+        states(state)
+        database(state / "journal/journal.db", "journal.db")
         notes["version"] = os.readlink("/opt/ala/current")
     else:
         state = Path.home() / "ala-trial/state"
@@ -137,7 +149,8 @@ try:
         else:
             notes["problems"].append("watch.csv: absent")
         save("containers.json", json.dumps(rows, indent=1).encode())
-        for name in ("outbox/state.db", "events/events.db", "observations/observations.db",
+        states(state, "outbox")
+        for name in ("events/events.db", "observations/observations.db",
                      "forecasts/forecasts.db"):
             database(state / name, name.rsplit("/", 1)[1])
         # It is there only after the first evening of the experiment.

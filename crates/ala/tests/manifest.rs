@@ -1,16 +1,41 @@
 // Clippy exempts only test functions, not the helpers they share.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::LazyLock;
+
 use ala::domain::{Mode, Seq, UtcInstant};
 use ala::geo::Grid;
 use ala::wire::{AdmissionError, Expected, MANIFEST_MAX_BYTES, Manifest, ManifestError, ObjectId};
 use serde_json::{Value, json};
 
-const DEMO: &[u8] =
-    include_bytes!("../../../doc/ala-archa-rust-spec-v1.0/fixtures/manifest.demo.json");
+/// Example of the specification, for its smaller grid.
+const REFERENCE: &str =
+    include_str!("../../../doc/ala-archa-rust-spec-v1.0/fixtures/manifest.demo.json");
+
+/// The same text with the grid of the product and the sizes that follow from it.
+static DEMO: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let mut text = REFERENCE.to_owned();
+    for (old, new) in [
+        (r#""west":460551"#, r#""west":459531"#),
+        (r#""north":4709805"#, r#""north":4710825"#),
+        (r#""cols":167,"rows":167"#, r#""cols":235,"rows":235"#),
+        (r#""raw_bytes":111556"#, r#""raw_bytes":220900"#),
+        (r#""raw_bytes":1004004"#, r#""raw_bytes":1988100"#),
+    ] {
+        assert!(text.contains(old), "{old}");
+        text = text.replace(old, new);
+    }
+    text.into_bytes()
+});
 
 fn demo() -> Value {
-    serde_json::from_slice(DEMO).unwrap()
+    serde_json::from_slice(&DEMO).unwrap()
+}
+
+#[test]
+fn release_of_the_earlier_grid_is_refused_as_such() {
+    let refused = Manifest::parse(REFERENCE.as_bytes().to_vec());
+    assert!(matches!(refused, Err(ManifestError::Grid)));
 }
 
 fn parse(value: &Value) -> Result<Manifest, ManifestError> {
@@ -43,10 +68,10 @@ fn with_hours(hours: usize) -> Value {
 #[test]
 fn example_is_read_with_its_exact_bytes() {
     let manifest = Manifest::parse(DEMO.to_vec()).unwrap();
-    assert_eq!(manifest.body(), DEMO);
+    assert_eq!(manifest.body(), &**DEMO);
     assert_eq!(
         manifest.sha256().to_string(),
-        "4b5f1dfe76aa815c68560226cd7d2b300e39aa6482e678b91bbd600bf0b78101"
+        "cbd23a6f83e42444be7675973ad6bbe9bbbc6b8608abde333864d2da176ea8c7"
     );
     let release = manifest.release();
     assert_eq!(release.mode, Mode::Synthetic);
@@ -54,7 +79,7 @@ fn example_is_read_with_its_exact_bytes() {
     assert_eq!(release.seq, Seq::FIRST);
     assert_eq!(release.anchor.to_string(), "2026-01-01T00:00:00Z");
     assert_eq!(release.generated.to_string(), "2026-01-01T00:02:00Z");
-    assert_eq!(release.grid, Grid::new(460_551, 4_709_805));
+    assert_eq!(release.grid, Grid::new(459_531, 4_710_825));
     assert_eq!((manifest.hours(), manifest.objects().len()), (84, 85));
 
     let again = Manifest::build(release.clone(), manifest.objects().to_vec()).unwrap();
@@ -104,7 +129,7 @@ fn object_text(object: &serde_json::Map<String, Value>) -> String {
 
 #[test]
 fn arrays_in_the_order_of_fields_are_refused() {
-    let grid = json!([32643, 460_551, 4_709_805, 30, 167, 167]);
+    let grid = json!([32643, 459_531, 4_710_825, 30, 235, 235]);
     assert!(matches!(error("/grid", grid), ManifestError::Json(_)));
     let time = "2026-01-01T00:00:00Z";
     let source = json!(["synthetic", time, time]);
@@ -127,7 +152,7 @@ fn text_around_the_document_is_limited() {
         Err(ManifestError::TooLarge(65_537))
     ));
     for tail in ["{}", "x", "\0"] {
-        let body = [DEMO, tail.as_bytes()].concat();
+        let body = [DEMO.as_slice(), tail.as_bytes()].concat();
         assert!(Manifest::parse(body).is_err(), "{tail}");
     }
     assert!(Manifest::parse(Vec::new()).is_err());
@@ -157,8 +182,8 @@ fn values_have_bounds() {
     for (path, value) in [
         ("/grid/epsg", json!(32642)),
         ("/grid/size", json!(31)),
-        ("/grid/cols", json!(166)),
-        ("/grid/rows", json!(168)),
+        ("/grid/cols", json!(234)),
+        ("/grid/rows", json!(167)),
         ("/grid/west", json!(99_999)),
         ("/grid/west", json!(900_001)),
         ("/grid/north", json!(10_000_001)),
@@ -317,13 +342,13 @@ fn objects_stand_in_their_order() {
 
 #[test]
 fn sizes_are_limited_before_any_transfer() {
-    accepts("/objects/3/bytes", json!(1_100_000));
+    accepts("/objects/3/bytes", json!(2_100_000));
     for (path, value) in [
         ("/objects/3/bytes", 0),
-        ("/objects/3/bytes", 1_100_001),
-        ("/objects/3/raw_bytes", 111_556),
-        ("/objects/3/raw_bytes", 1_004_005),
-        ("/objects/0/raw_bytes", 1_004_004),
+        ("/objects/3/bytes", 2_100_001),
+        ("/objects/3/raw_bytes", 220_900),
+        ("/objects/3/raw_bytes", 1_988_101),
+        ("/objects/0/raw_bytes", 1_988_100),
     ] {
         assert!(matches!(
             error(path, json!(value)),
@@ -341,7 +366,7 @@ fn a_node_takes_only_its_own_current_releases() {
     let own = Expected {
         mode: Mode::Synthetic,
         stream: "demo-compact-v1".parse().unwrap(),
-        grid: Grid::new(460_551, 4_709_805),
+        grid: Grid::new(459_531, 4_710_825),
     };
     let admit = |expected: &Expected, now: &str| {
         let now: UtcInstant = now.parse().unwrap();
@@ -376,7 +401,7 @@ fn a_node_takes_only_its_own_current_releases() {
     };
     assert!(matches!(admit(&other, now), Err(AdmissionError::Stream(_))));
     let other = Expected {
-        grid: Grid::new(460_551, 4_709_835),
+        grid: Grid::new(459_531, 4_710_855),
         ..own
     };
     assert_eq!(admit(&other, now), Err(AdmissionError::Grid));

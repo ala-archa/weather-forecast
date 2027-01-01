@@ -292,8 +292,8 @@ fn started(dir: &Path, tree: &Tree) -> u64 {
     }
     let expected = Expected {
         mode: Mode::Synthetic,
-        stream: "demo-compact-v1".parse().unwrap(),
-        grid: Grid::new(460_551, 4_709_805),
+        stream: "demo-area7-v1".parse().unwrap(),
+        grid: Grid::new(459_531, 4_710_825),
     };
     let store = ReleaseStore::open(dir, expected, 120, 2).unwrap();
     let active = ReleaseReader::new(dir).active().unwrap().unwrap();

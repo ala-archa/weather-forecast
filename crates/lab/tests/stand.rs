@@ -2,7 +2,7 @@
 // Clippy exempts only test functions, not the helpers they share.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::mem::ManuallyDrop;
@@ -30,6 +30,11 @@ const SPEC: &str = concat!(
     "/../../doc/ala-archa-rust-spec-v1.0"
 );
 const REPOSITORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The whole synthetic release.
+fn complete() -> &'static str {
+    lab::samples::release().unwrap().to_str().unwrap()
+}
 
 fn text(output: &Output) -> String {
     let (out, err) = (&output.stdout, &output.stderr);
@@ -68,7 +73,7 @@ impl Stand {
         for name in ["project", "valley", "edge", "lab"] {
             let text = fs::read_to_string(format!("{REPOSITORY}/config/{name}.yaml")).unwrap();
             let text = text.replace("root: ../var/lab", "root: ../state");
-            let text = text.replace("../doc/", &format!("{REPOSITORY}/doc/"));
+            let text = text.replace("../geo/", &format!("{REPOSITORY}/geo/"));
             fs::write(dir.join(format!("config/{name}.yaml")), text).unwrap();
         }
         // T17 and J22: the same scenarios with both experiments in the shadow.
@@ -125,7 +130,11 @@ impl Stand {
 
     /// Manifest of a release as the valley server has it.
     fn issued(&self, seq: u64) -> serde_json::Value {
-        let path = format!("valley/outbox/releases/{seq}/manifest.json");
+        self.issued_at("valley/outbox", seq)
+    }
+
+    fn issued_at(&self, outbox: &str, seq: u64) -> serde_json::Value {
+        let path = format!("{outbox}/releases/{seq}/manifest.json");
         serde_json::from_slice(&fs::read(self.state(&path)).unwrap()).unwrap()
     }
 
@@ -219,9 +228,9 @@ impl Stand {
     }
 
     /// Gives the stopped valley server a release of the current hour. One of its objects
-    /// has four blocks. The size is that of all objects.
+    /// has eight blocks. The size is that of all objects.
     fn publish(&self, seq: u64) -> u64 {
-        let source = format!("{SPEC}/fixtures/complete");
+        let source = complete();
         let dir = self.dir.join(format!("release-{seq}"));
         fs::create_dir(&dir).unwrap();
         let manifest = fs::read(format!("{source}/manifest.json")).unwrap();
@@ -500,7 +509,7 @@ fn passed_hour_gives_one_snapshot_and_a_restart_keeps_it() {
     assert!(stand.log("edge").contains("there is no release yet"));
     stand.down();
     assert!(!stand.is_running());
-    stand.import(&format!("{SPEC}/fixtures/complete"));
+    stand.import(complete());
     // Without the events only the reports suffer.
     for name in ["events.db-wal", "events.db-shm"] {
         let _ = fs::remove_file(stand.state("valley/events").join(name));
@@ -595,7 +604,7 @@ fn experiments_do_not_depend_on_each_other() {
             wait_until("candidates", candidates);
         }
         assert_eq!(candidates(), is_evaluated);
-        let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
+        let point = format!("/map/v1/releases/{seq}/point?col=59&row=51&first=0&count=72");
         let after = (stand.fetch(&point)["series"].clone(), stand.snapshots());
         assert_eq!(before.get_or_insert_with(|| after.clone()), &after);
         stand.down();
@@ -609,16 +618,16 @@ fn map_is_empty_first_and_then_shows_only_real_hours() {
     stand.up();
     assert_eq!(stand.status(), ("empty".to_owned(), None, 0, 0));
     stand.down();
-    stand.import(&format!("{SPEC}/fixtures/complete"));
+    stand.import(complete());
     stand.up();
     assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 0, 72));
-    let point = stand.fetch("/map/v1/releases/1/point?col=25&row=17&first=0&count=72");
+    let point = stand.fetch("/map/v1/releases/1/point?col=59&row=51&first=0&count=72");
     assert_eq!(point["series"].as_array().unwrap().len(), 72);
     assert!(point["z_m"].is_i64());
-    assert_eq!(stand.fetch("/map/v1/releases/1")["grid"]["cols"], 167);
+    assert_eq!(stand.fetch("/map/v1/releases/1")["grid"]["cols"], 235);
     let layer = stand.answer("/map/v1/releases/1/layers/71/t2");
     assert!(layer.starts_with("HTTP/1.1 200 OK\r\n"));
-    assert!(layer.contains("content-length: 55778\r\n"));
+    assert!(layer.contains("content-length: 110450\r\n"));
     for (hours, state, first, usable) in [
         (3, "aging", 3, 72),
         (9, "stale", 12, 72),
@@ -759,7 +768,7 @@ fn corrections_and_withdrawals_reach_the_snapshot() {
 fn state_of_another_mode_is_refused() {
     let stand = Stand::prepared("owner");
     fs::create_dir_all(stand.state("valley")).unwrap();
-    let owner = r#"{"node":"valley","mode":"operational","stream":"demo-compact-v1"}"#;
+    let owner = r#"{"node":"valley","mode":"operational","stream":"demo-area7-v1"}"#;
     fs::write(stand.state("valley/owner.json"), owner).unwrap();
     assert_eq!(stand.lab("up", &[]).status.code(), Some(1));
     assert!(
@@ -945,7 +954,7 @@ fn only_the_valley_server_reaches_the_private_listener() {
     let mut fields = status.as_object().unwrap().clone();
     fields.remove("free_bytes");
     let expected = serde_json::json!({
-        "stream": "demo-compact-v1", "high_water": 0, "active": 0, "pending": 0, "clock_ok": true
+        "stream": "demo-area7-v1", "high_water": 0, "active": 0, "pending": 0, "clock_ok": true
     });
     assert_eq!(serde_json::Value::Object(fields), expected);
 
@@ -1019,7 +1028,7 @@ fn certificates_follow_the_time_of_the_stand() {
 fn announced_release_keeps_its_number() {
     let stand = Stand::prepared("announced");
     stand.up();
-    let source = fs::read(format!("{SPEC}/fixtures/complete/manifest.json")).unwrap();
+    let source = fs::read(format!("{}/manifest.json", complete())).unwrap();
     let source: serde_json::Value = serde_json::from_slice(&source).unwrap();
     let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
         let mut manifest = source.clone();
@@ -1121,7 +1130,7 @@ fn announced_release_keeps_its_number() {
 fn blocks_reach_the_node_one_by_one() {
     let stand = Stand::prepared("blocks");
     stand.up();
-    let release = format!("{SPEC}/fixtures/complete");
+    let release = complete();
     let manifest = fs::read(format!("{release}/manifest.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     let seq = parsed["seq"].as_u64().unwrap();
@@ -1222,7 +1231,7 @@ fn blocks_reach_the_node_one_by_one() {
 fn release_is_continued_after_a_restart_of_both_nodes() {
     let stand = Stand::prepared("continued");
     stand.up();
-    let release = format!("{SPEC}/fixtures/complete");
+    let release = complete();
     let manifest = fs::read(format!("{release}/manifest.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
     let path = format!("/sync/v1/releases/{}", parsed["seq"]);
@@ -1275,7 +1284,7 @@ fn release_is_continued_after_a_restart_of_both_nodes() {
 fn published_release_replaces_the_shown_one_at_once() {
     let stand = Stand::prepared("published");
     stand.up();
-    let release = format!("{SPEC}/fixtures/complete");
+    let release = complete();
     let source = fs::read(format!("{release}/manifest.json")).unwrap();
     let source: serde_json::Value = serde_json::from_slice(&source).unwrap();
     let first = source["seq"].as_u64().unwrap();
@@ -1414,7 +1423,8 @@ fn needed(stand: &Stand, seq: u64) -> usize {
 }
 
 fn wait_for_active(stand: &Stand, seq: u64) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // A link that breaks after every second block needs a pause for each pair of them.
+    let deadline = Instant::now() + Duration::from_secs(120);
     while numbers(stand)[0] != seq {
         assert!(Instant::now() < deadline, "{seq}: {}", stand.log("valley"));
         thread::sleep(Duration::from_millis(200));
@@ -1683,7 +1693,7 @@ fn valley_server_learns_that_its_certificate_is_refused() {
 #[test]
 fn journal_survives_a_restart_and_its_damage_leaves_the_map() {
     let stand = Stand::prepared("journal");
-    stand.import(&format!("{SPEC}/fixtures/complete"));
+    stand.import(complete());
     let epoch = |stand: &Stand| {
         let log = stand.log("edge");
         let (_, epoch) = log.rsplit_once("journal: continues as ").expect(&log);
@@ -1739,7 +1749,7 @@ fn journal_notes_restarts_and_changes_of_the_clock() {
 
     // A clock without a battery shows an old time after a start.
     stand.down();
-    stand.import(&format!("{SPEC}/fixtures/complete"));
+    stand.import(complete());
     stand.set_clock_back(24 * 3600);
     stand.prepare();
     stand.up();
@@ -1872,7 +1882,7 @@ fn refused_question_does_not_stop_the_others() {
 
 /// Opens what the valley server has received, also while it works.
 fn archive_of(stand: &Stand) -> ala::store::Archive {
-    let stream = "demo-compact-v1".parse().unwrap();
+    let stream = "demo-area7-v1".parse().unwrap();
     ala::store::Archive::open(&stand.state("valley"), stream).unwrap()
 }
 
@@ -2034,7 +2044,7 @@ fn calculated_release_reaches_the_map_and_stays_there_without_the_valley() {
     assert_eq!(manifest["sources"][0]["id"], "ifs025");
     assert_eq!(manifest["sources"][0]["init"], "2025-12-31T18:00:00Z");
     assert_eq!(stand.status(), ("fresh".to_owned(), Some(1), 0, 72));
-    let point = "/map/v1/releases/1/point?col=25&row=17&first=0&count=72";
+    let point = "/map/v1/releases/1/point?col=59&row=51&first=0&count=72";
     let series = stand.fetch(point)["series"].clone();
     let first = &series[0];
     assert_eq!(first["start"], "2026-01-01T01:00:00Z");
@@ -2347,7 +2357,7 @@ fn outings_and_then_their_ensemble_are_switched_off_and_on_again() {
         let runs: Vec<_> = runs
             .map(|one| one["init"].as_str().unwrap().to_owned())
             .collect();
-        let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=0&count=72");
+        let point = format!("/map/v1/releases/{seq}/point?col=59&row=51&first=0&count=72");
         let series = stand.fetch(&point)["series"].as_array().unwrap().clone();
         // Whatever is missing, the hours themselves are there.
         assert!(series.iter().all(|hour| hour["t2"].is_number()), "{seq}");
@@ -2526,6 +2536,116 @@ fn shadow_settings() -> String {
     example.replace("mode: \"off\"", "mode: shadow")
 }
 
+/// A new area needs a new stream. Its releases begin with one beside those of the stream
+/// before it, and the journals of both nodes go on. The same with the programs and the grid
+/// of the former area is in stand/area.rs.
+#[test]
+fn another_stream_begins_beside_the_first_one() {
+    let stand = Stand::with_models("another-stream");
+    stand.configure("edge", &[("poll_s: 120", "poll_s: 1")]);
+    stand.up();
+    stand.wait_for(FIRST_RUN);
+    for seq in 1..=2 {
+        stand.advance(1);
+        wait_for_active(&stand, seq);
+    }
+    stand.down();
+    let first = ["edge/state.db", "edge/releases", "valley/outbox"];
+    let first = || first.map(|one| files(&stand.state(one)));
+    let before = first();
+    assert!(before.iter().all(|one| !one.is_empty()));
+    let epochs = || {
+        let path = stand.state("valley/observations/observations.db");
+        let database = rusqlite::Connection::open(path).unwrap();
+        let mut all = database
+            .prepare("SELECT stream, epoch, through FROM epochs")
+            .unwrap();
+        let row = |row: &rusqlite::Row<'_>| Ok(((row.get(0)?, row.get(1)?), row.get(2)?));
+        let all = all.query_map([], row).unwrap();
+        all.map(Result::unwrap)
+            .collect::<Vec<((String, String), i64)>>()
+    };
+    let measured = epochs();
+
+    // A name that is absent, a wrong one and a directory that nobody has used.
+    let config = stand.dir.join("config");
+    let refuses = |node: &str, reason: &str| {
+        // Nothing runs around it: it has to end before it opens anything.
+        let output = Command::new("timeout")
+            .arg("20")
+            .arg(stand.program(node))
+            .args(["run", "--lab"])
+            .args(["lab", "project", node].map(|name| config.join(format!("{name}.yaml"))))
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(text(&output).contains(reason), "{}", text(&output));
+        assert!(first() == before);
+        assert!(!stand.state(node).join("channels").exists());
+    };
+    let change = |old: &str, new: &str| stand.configure("lab", &[(old, new)]);
+    let refuse_both = || {
+        for node in ["valley", "edge"] {
+            refuses(
+                node,
+                &format!("belongs to synthetic {node} stream demo-area7-v1"),
+            );
+        }
+    };
+    change("stream: demo-area7-v1\n", "stream: later-v2\n");
+    refuse_both();
+    change(
+        "stream: later-v2\n",
+        "stream: later-v2\nstate_stream: demo-area6-v1\n",
+    );
+    refuse_both();
+    change("demo-area6-v1", "demo-area7-v1");
+    for node in ["valley", "edge"] {
+        let owner = stand.state(node).join("owner.json");
+        let hidden = owner.with_extension("hidden");
+        fs::rename(&owner, &hidden).unwrap();
+        refuses(
+            node,
+            &format!("holds nothing of synthetic {node} stream demo-area7-v1"),
+        );
+        assert!(!owner.exists());
+        fs::rename(&hidden, owner).unwrap();
+    }
+
+    stand.link("down");
+    stand.up();
+    assert_eq!(stand.status(), ("empty".to_owned(), None, 0, 0));
+    stand.link("up");
+    // The last closed hour has no release of this stream yet, so it gets one at once.
+    wait_for_active(&stand, 1);
+    for seq in 2..=4 {
+        stand.advance(1);
+        wait_for_active(&stand, seq);
+    }
+    stand.down();
+    assert!(first() == before);
+    let later = epochs();
+    assert_eq!((measured.len(), later.len()), (1, 1));
+    assert!(later[0].0 == measured[0].0 && later[0].1 > measured[0].1);
+    let kept = |place: &str| fs::read_dir(stand.state(place)).unwrap().count();
+    // The one in force and that before it, the older ones have been removed.
+    assert_eq!(kept("edge/channels/later-v2/releases"), 2);
+}
+
+/// Files of a directory, or one file, with the digests of their contents.
+fn files(path: &Path) -> BTreeMap<PathBuf, Sha256Digest> {
+    let mut found = BTreeMap::new();
+    let mut left = vec![path.to_owned()];
+    while let Some(path) = left.pop() {
+        if path.is_dir() {
+            left.extend(fs::read_dir(&path).unwrap().map(|one| one.unwrap().path()));
+        } else if let Ok(bytes) = fs::read(&path) {
+            found.insert(path, Sha256Digest::of(&bytes));
+        }
+    }
+    found
+}
+
 /// Small disk under the state of the valley server, it lives as long as this process.
 struct SmallDisk(Child);
 
@@ -2535,7 +2655,7 @@ impl SmallDisk {
         let script = r#"
             mkdir -p "$0" "$0.kept"
             mount --bind "$0" "$0.kept"
-            mount -t tmpfs -o size=64m tmpfs "$0"
+            mount -t tmpfs -o size=128m tmpfs "$0"
             cp -a "$0.kept/." "$0"
             echo ready
             read -r _"#;
@@ -2713,8 +2833,8 @@ fn published(stand: &Stand, seq: u64) -> Published {
     let release = format!("/map/v1/releases/{seq}");
     let paths = [
         "/map/v1/status".to_owned(),
-        format!("{release}/point?col=25&row=17&first=0&count=72"),
-        format!("{release}/point?col=100&row=150&first=0&count=72"),
+        format!("{release}/point?col=59&row=51&first=0&count=72"),
+        format!("{release}/point?col=134&row=184&first=0&count=72"),
         release.clone(),
     ];
     let answers = paths.map(|path| {

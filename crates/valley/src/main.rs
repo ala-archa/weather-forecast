@@ -26,15 +26,14 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use ala::config::{
-    ConfigError, EvalMode, Loaded, ValleySettings, WindowEval, load_temp_eval, load_valley,
-    load_valley_in_lab, load_window_eval,
+    ConfigError, EvalMode, Loaded, NodeSettings, ValleySettings, WindowEval, load_temp_eval,
+    load_valley, load_valley_in_lab, load_window_eval,
 };
 use ala::domain::{Mode, Sha256Digest};
 use ala::ingest::isoc::ISOC;
@@ -339,7 +338,7 @@ fn import(config: Result<Loaded<ValleySettings>, ConfigError>, release: &Path) -
         let now = node.now()?;
         let imported = outbox.import(release, now)?;
         // A repeated import writes down what an interrupted one could not.
-        let ready = ReleaseReader::new(config.node.root.join(OUTBOX));
+        let ready = ReleaseReader::new(outbox_of(&config.node));
         if let Ok(Some(active)) = ready.active() {
             Diary::open(&config.node.root).note_release(active.manifest(), now);
         }
@@ -356,9 +355,12 @@ fn import(config: Result<Loaded<ValleySettings>, ConfigError>, release: &Path) -
     ExitCode::SUCCESS
 }
 
+/// Where the releases of the present stream wait for the delivery.
+fn outbox_of(node: &ValleySettings) -> PathBuf {
+    node.channel_root().join(OUTBOX)
+}
+
 fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn Error>> {
-    let root = config.node.root.join(OUTBOX);
-    fs::create_dir_all(&root).map_err(|error| format!("{}: {error}", root.display()))?;
     let expected = Expected {
         mode: config.node.mode,
         stream: config.node.stream.clone(),
@@ -366,7 +368,7 @@ fn open_outbox(config: &Loaded<ValleySettings>) -> Result<ReleaseStore, Box<dyn 
     };
     let clock_error_s = config.project.clock.clock_error_s;
     Ok(ReleaseStore::open(
-        &root,
+        &outbox_of(&config.node),
         expected,
         clock_error_s,
         OUTBOX_KEEP,
@@ -398,7 +400,7 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
             format_args!("the last release is unusable: {error}"),
         );
     }
-    let open_archive = || Archive::open(&config.node.root, config.node.stream.clone());
+    let open_archive = || Archive::open(&config.node.root, config.node.state_stream.clone());
     let archive = open_archive()?;
     let catalog = Catalog::open(&config.node.root, config.node.mode)?;
     let stations = Stations::open(&config.node.root, config.node.mode)?;
@@ -434,7 +436,7 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
     let mut releases = Some(hourly::start(config, outbox, Arc::clone(&high_water))?);
     courier::start(
         config,
-        config.node.root.join(OUTBOX),
+        outbox_of(&config.node),
         open_archive()?,
         Diary::open(&config.node.root),
         high_water,
@@ -565,6 +567,9 @@ fn check_config(project: &Path, node: &Path) -> ExitCode {
         Ok(config) => {
             println!("mode {}", config.node.mode);
             println!("stream {}", config.node.stream);
+            if config.node.state_stream != config.node.stream {
+                println!("state_stream {}", config.node.state_stream);
+            }
             if let Ok(Some(cell)) = config.project.station_cell() {
                 println!("station cell [{}, {}]", cell.row(), cell.col());
             }

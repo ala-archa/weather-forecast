@@ -5,7 +5,7 @@
 //! is written by the programs themselves. What needs an external source comes in through
 //! the same stores.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
 use rusqlite::Connection;
@@ -21,6 +21,8 @@ use ala::store::{
 };
 
 use super::*;
+
+mod area;
 
 /// Databases of the stand and of the programs that work without it.
 const DATABASES: [&str; 13] = [
@@ -122,8 +124,8 @@ impl State {
         }
     }
 
-    /// No row is lost or changed, and no number goes back.
-    fn follows(&self, before: &Self, what: &str) {
+    /// No row is lost or changed.
+    fn keeps_rows(&self, before: &Self, what: &str) {
         for (name, rows) in &before.tables {
             if CHANGING.contains(&name.1.as_str()) || name.1 == OF_THE_NEXT {
                 continue;
@@ -133,6 +135,17 @@ impl State {
             let lost = rows.difference(now).next();
             assert!(lost.is_none(), "{what}: {name:?} has lost {lost:?}");
         }
+        for journal in [
+            "edge/journal/journal.db",
+            "valley/observations/observations.db",
+        ] {
+            assert_eq!(self.count(journal, "losses"), 0, "{what}: {journal}");
+        }
+    }
+
+    /// The same, and no number goes back.
+    fn follows(&self, before: &Self, what: &str) {
+        self.keeps_rows(before, what);
         // Nothing of an unfinished release is sent again.
         let of_hut = |state: &Self, table: &str| {
             state.tables[&("edge/state.db".to_owned(), table.to_owned())].clone()
@@ -157,12 +170,6 @@ impl State {
             "{what}: {was:?}, then {is:?}"
         );
         assert_eq!(is.epoch, was.epoch, "{what}");
-        for journal in [
-            "edge/journal/journal.db",
-            "valley/observations/observations.db",
-        ] {
-            assert_eq!(self.count(journal, "losses"), 0, "{what}: {journal}");
-        }
     }
 }
 
@@ -397,9 +404,13 @@ impl Stand {
 
     /// Reads a copy: whoever closes a database last writes to it.
     fn read(&self) -> State {
+        self.read_of(&DATABASES)
+    }
+
+    fn read_of(&self, names: &[&str]) -> State {
         let copy = self.dir.join("read");
         let (mut versions, mut tables) = (BTreeMap::new(), BTreeMap::new());
-        for name in DATABASES {
+        for &name in names {
             fs::create_dir_all(&copy).unwrap();
             let file = copy.join("one.db");
             fs::copy(self.state(name), &file).unwrap();
@@ -444,7 +455,7 @@ impl Stand {
         assert!(kept.len() > 1 && kept.last() == Some(&seq), "{kept:?}");
         for seq in kept {
             // Hours of the former ones that have passed are not given any more.
-            let point = format!("/map/v1/releases/{seq}/point?col=25&row=17&first=36&count=24");
+            let point = format!("/map/v1/releases/{seq}/point?col=59&row=51&first=36&count=24");
             let series = self.fetch(&point)["series"].clone();
             assert_eq!(series.as_array().unwrap().len(), 24);
         }

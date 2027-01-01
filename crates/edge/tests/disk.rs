@@ -13,7 +13,7 @@ use ala::store::ReleaseStore;
 use ala::wire::Expected;
 
 use common::map::Map;
-use common::{Edge, fixtures, renumbered, text};
+use common::{Edge, complete, renumbered, text};
 
 /// The same command in its own mounts, prepared by a script. `$ROOT` is the state directory
 /// of the node.
@@ -44,7 +44,7 @@ fn releases(edge: &Edge) -> Vec<String> {
 #[test]
 fn full_disk_keeps_the_active_release() {
     let edge = Edge::new("disk-full");
-    assert!(edge.import(&fixtures().join("complete")).status.success());
+    assert!(edge.import(complete()).status.success());
     let next = edge.dir.join("release-2");
     renumbered(&next, 2);
 
@@ -77,8 +77,8 @@ fn full_disk_keeps_the_active_release() {
 #[test]
 fn read_only_database_keeps_the_active_release() {
     let mut map = Map::start("disk-read-only");
-    let first = fixtures().join("complete");
-    assert!(map.edge.import(&first).status.success());
+    let first = complete();
+    assert!(map.edge.import(first).status.success());
     let next = map.edge.dir.join("release-2");
     renumbered(&next, 2);
 
@@ -115,12 +115,7 @@ fn read_only_database_keeps_the_active_release() {
 #[test]
 fn map_starts_on_a_read_only_disk_after_a_clean_stop() {
     let mut map = Map::start("disk-read-only-start?a=%23#");
-    assert!(
-        map.edge
-            .import(&fixtures().join("complete"))
-            .status
-            .success()
-    );
+    assert!(map.edge.import(complete()).status.success());
     map.stop();
     // The last one who had the database open has removed them.
     for name in ["state.db-wal", "state.db-shm"] {
@@ -139,13 +134,13 @@ fn map_reads_the_log_that_an_interrupted_writer_has_left() {
     map.stop();
     let expected = Expected {
         mode: Mode::Synthetic,
-        stream: "demo-compact-v1".parse().unwrap(),
-        grid: Grid::new(460_551, 4_709_805),
+        stream: "demo-area7-v1".parse().unwrap(),
+        grid: Grid::new(459_531, 4_710_825),
     };
     let root = map.edge.root();
     let mut store = ReleaseStore::open(&root, expected, 120, 2).unwrap();
     let now = "2026-01-01T00:03:00Z".parse().unwrap();
-    store.import(&fixtures().join("complete"), now).unwrap();
+    store.import(complete(), now).unwrap();
     let inner = map.edge.on_stand("map");
     map.run(with_mounts(&map.edge, READ_ONLY, &inner));
     let answer = map.request("GET", "/map/v1/releases/1/layers/71/t2");

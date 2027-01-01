@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 use ala::core::stations::{Drawing, interval_by};
@@ -13,7 +14,7 @@ use ala::core::surface::{
 };
 use ala::core::{Areas, ClassMap};
 use ala::domain::{UtcHour, UtcInstant};
-use ala::geo::{CELLS, Frame, Grid};
+use ala::geo::{Frame, Grid};
 
 mod common;
 
@@ -25,7 +26,9 @@ const CUT: Frame = Frame {
     cols: 252,
     rows: 252,
 };
-const GRID: (u32, u32) = (460_551, 4_709_805);
+const GRID: (u32, u32) = (459_531, 4_710_825);
+/// Rows and columns of the grid that the pictures cover, the area of the research.
+const COVERED: Range<u32> = 34..201;
 const FROZEN: &str = "2026-01-01T00:00:00Z";
 const TRIED: (&str, &str) = ("2026-01-05T00:00:00Z", "2026-12-30T00:00:00Z");
 const AS_OF: &str = "2026-12-31T00:00:00Z";
@@ -59,6 +62,15 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Everything around them is unknown in every picture and would only dilute the shares.
+fn covered(cells: Vec<Areas>) -> Vec<Areas> {
+    let cells = Grid::cells().zip(cells);
+    cells
+        .filter(|(cell, _)| COVERED.contains(&cell.row()) && COVERED.contains(&cell.col()))
+        .map(|(_, areas)| areas)
+        .collect()
+}
+
 fn sights(directory: &Path, cells: Measure, delay_h: i64) -> Result<Vec<Sight>> {
     let grid = Grid::new(GRID.0, GRID.1);
     let sight = |row: &Row| -> Result<Sight> {
@@ -73,7 +85,7 @@ fn sights(directory: &Path, cells: Measure, delay_h: i64) -> Result<Vec<Sight>> 
             taken_at: cell(row, "t").parse()?,
             made_at: created,
             available: Available::Simulated(created.shifted(delay_h * 3600)?),
-            cells: Some(cells(&ClassMap::new(CUT, codes)?, grid)),
+            cells: Some(covered(cells(&ClassMap::new(CUT, codes)?, grid))),
         })
     };
     let rows = table(directory, "scenes.csv")?;
@@ -100,7 +112,7 @@ fn repeat_research(directory: &Path, all: &[Sight]) -> Result<()> {
         let day: UtcHour = format!("{}T06:00:00Z", cell(&row, "date")).parse()?;
         let at = guessed_at(day, cell(&row, "d").parse()?)?;
         let last = last_seen(&sights.known(at), at);
-        let share = last.iter().flatten().count() as f64 / CELLS as f64;
+        let share = last.iter().flatten().count() as f64 / COVERED.len().pow(2) as f64;
         let known: f64 = cell(&row, "known").parse()?;
         all += 1;
         same += usize::from((share - known).abs() < 1e-7);

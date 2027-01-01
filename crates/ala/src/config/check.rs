@@ -87,8 +87,26 @@ impl<'a> Check<'a> {
         );
     }
 
-    pub(super) fn stream(&mut self, stream: &str) -> Option<StreamId> {
-        self.parsed("stream", stream.parse())
+    /// The stream of the releases and the one that the state directory belongs to, the
+    /// same unless it is named.
+    pub(super) fn streams(
+        &mut self,
+        stream: &str,
+        state_stream: Option<&str>,
+    ) -> Option<(StreamId, StreamId)> {
+        let stream: Option<StreamId> = self.parsed("stream", stream.parse());
+        let Some(state) = state_stream else {
+            return stream.map(|one| (one.clone(), one));
+        };
+        let state: Option<StreamId> = self.parsed("state_stream", state.parse());
+        let (stream, state) = stream.zip(state)?;
+        // It becomes a name of a directory, and `..` would be one as well.
+        self.ensure(
+            stream == state || !stream.as_str().starts_with('.'),
+            "stream",
+            "must not begin with a dot when state_stream is another one",
+        );
+        Some((stream, state))
     }
 
     /// Resolves a path relative to the file it is written in.

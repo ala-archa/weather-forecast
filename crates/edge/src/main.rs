@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use ala::config::{ConfigError, EdgeSettings, Loaded, load_edge, load_edge_in_lab};
+use ala::config::{ConfigError, EdgeSettings, Loaded, NodeSettings, load_edge, load_edge_in_lab};
 use ala::domain::Mode;
 use ala::node::{Node, SharedClock, log};
 use ala::store::{Installed, ReleaseStore};
@@ -134,7 +134,7 @@ fn open_store(config: &Loaded<EdgeSettings>) -> Result<ReleaseStore, Box<dyn Err
     let clock_error_s = config.project.clock.clock_error_s;
     let keep = config.node.map.active_previous_count;
     Ok(ReleaseStore::open(
-        &config.node.root,
+        &config.node.channel_root(),
         expected,
         clock_error_s,
         keep,
@@ -173,6 +173,9 @@ fn check_config(project: &Path, node: &Path) -> ExitCode {
         Ok(config) => {
             println!("mode {}", config.node.mode);
             println!("stream {}", config.node.stream);
+            if config.node.state_stream != config.node.stream {
+                println!("state_stream {}", config.node.state_stream);
+            }
             if let Ok(Some(cell)) = config.project.station_cell() {
                 println!("station cell [{}, {}]", cell.row(), cell.col());
             }

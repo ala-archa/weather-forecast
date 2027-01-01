@@ -168,7 +168,7 @@ fn check_config_reports_the_result() {
     assert_eq!(good.status.code(), Some(0));
     let text = String::from_utf8(good.stdout).unwrap();
     assert!(text.starts_with(
-        "mode shadow\nstream compact-shadow-v1\nstation cell [17, 25]\nproject sha256 "
+        "mode shadow\nstream area7-shadow-v1\nstation cell [51, 59]\nproject sha256 "
     ));
 
     let bad = run(&["check-config", &project, &lab]).unwrap();
@@ -182,15 +182,15 @@ fn check_geodata_reports_the_files() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let project = format!("{root}/config/project.yaml");
     let node = format!("{root}/config/valley.yaml");
-    let data = format!("{root}/doc/ala-archa-rust-spec-v1.0/geo/data");
+    let data = format!("{root}/geo/data");
 
     let good = run(&["check-geodata", &project, &node, &data]).unwrap();
     assert_eq!(good.status.code(), Some(0));
     let text = String::from_utf8(good.stdout).unwrap();
     for line in [
-        "heights 3125.51 to 4875.31 m",
-        "ice 38.76 %",
-        "glaciers 18 of 141, seen 1994-09-01 to 2002-07-10",
+        "heights 2664.09 to 4875.31 m",
+        "ice 32.57 %",
+        "glaciers 25 of 141, seen 1994-09-01 to 2002-07-10",
         "station cell 3369.31 m, site 3370 m, geoid -37.373 m",
     ] {
         assert!(text.lines().any(|found| found == line), "{line}: {text}");
@@ -209,7 +209,7 @@ fn prepare_terrain_refuses_unknown_tiles() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let project = format!("{root}/config/project.yaml");
     let node = format!("{root}/config/valley.yaml");
-    let data = format!("{root}/doc/ala-archa-rust-spec-v1.0/geo/data");
+    let data = format!("{root}/geo/data");
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hma-tiles");
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out");

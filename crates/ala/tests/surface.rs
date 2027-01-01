@@ -9,7 +9,7 @@ use ala::core::surface::{
 };
 use ala::core::{Areas, ClassMap};
 use ala::domain::{Mode, Origin, Sha256Digest, UtcHour, UtcInstant};
-use ala::geo::{Cell, Frame, Grid};
+use ala::geo::{Frame, Grid};
 use ala::store::{Picture, Scene, Scenes};
 
 /// For the team only: read here, never copied into a program or a log.
@@ -296,14 +296,25 @@ fn map(name: &str) -> ClassMap {
 }
 
 fn grid() -> Grid {
-    Grid::new(460_551, 4_709_805)
+    Grid::new(459_531, 4_710_825)
+}
+
+/// The cells that the pictures of the research cover, the area of the specification. Its
+/// first one has the row and the column 34 here.
+fn covered(cells: Vec<Areas>) -> Vec<Areas> {
+    let old = 34..34 + 167;
+    let cells = Grid::cells().zip(cells);
+    cells
+        .filter(|(cell, _)| old.contains(&cell.row()) && old.contains(&cell.col()))
+        .map(|(_, areas)| areas)
+        .collect()
 }
 
 /// S03: the centre and the area of a cell are different answers.
 #[test]
 fn centre_is_the_class_of_one_pixel() {
     let map = map("S2B_43TDH_20261230_0_L2A");
-    let (centres, cells) = (map.centres(grid()), map.areas(grid()));
+    let (centres, cells) = (covered(map.centres(grid())), covered(map.areas(grid())));
     let is_whole = |one: &Areas| one.classes.iter().filter(|area| **area > 0).eq([&900]);
     assert!(centres.iter().all(is_whole));
     // The pixel under the centre always touches the cell.
@@ -322,11 +333,11 @@ fn centre_is_the_class_of_one_pixel() {
     };
     let mut codes = vec![5; 9];
     codes[4] = 11;
-    let centres = ClassMap::new(small, codes).unwrap().centres(grid());
+    let centres = covered(ClassMap::new(small, codes).unwrap().centres(grid()));
     assert_eq!(centres[0].snow_or_ice(), 900);
     // The next centre to the east is 56 m from the edge, in the third pixel.
-    assert_eq!(centres[Cell::new(0, 1).unwrap().index()].land(), 900);
-    assert_eq!(centres[Cell::new(0, 2).unwrap().index()].uncovered, 900);
+    assert_eq!(centres[1].land(), 900);
+    assert_eq!(centres[2].uncovered, 900);
 }
 
 struct Root(std::path::PathBuf);

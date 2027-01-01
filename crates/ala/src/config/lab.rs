@@ -27,6 +27,8 @@ const PROMETHEUS_URL: &str = "http://127.0.0.1:9090";
 pub struct LabSettings {
     pub mode: Mode,
     pub stream: StreamId,
+    /// As in the files of the nodes, to try a change of the stream on the stand.
+    pub state_stream: StreamId,
     pub root: PathBuf,
     pub egress: Egress,
     pub clock_utc: UtcSecond,
@@ -89,6 +91,7 @@ impl LabSettings {
     pub(super) fn apply_valley(&self, valley: &mut ValleySettings) {
         valley.mode = self.mode;
         valley.stream = self.stream.clone();
+        valley.state_stream = self.state_stream.clone();
         valley.root = self.valley_root();
         valley.threads = self.valley.threads;
         valley.memory_mib = self.valley.memory_mib;
@@ -106,6 +109,7 @@ impl LabSettings {
     pub(super) fn apply_edge(&self, edge: &mut EdgeSettings) {
         edge.mode = self.mode;
         edge.stream = self.stream.clone();
+        edge.state_stream = self.state_stream.clone();
         edge.root = self.edge_root();
         let pki = self.pki_dir();
         edge.sync.listen = SocketAddr::new(IpAddr::V4(EDGE_ADDRESS), SYNC_PORT);
@@ -151,6 +155,8 @@ pub(super) struct Raw {
     version: u32,
     mode: Mode,
     stream: String,
+    #[serde(default)]
+    state_stream: Option<String>,
     root: PathBuf,
     egress: Egress,
     clock_utc: String,
@@ -169,7 +175,7 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<LabSettings, Vec<Problem>> 
         "mode",
         "must be synthetic in the lab profile",
     );
-    let stream = check.stream(&raw.stream);
+    let streams = check.streams(&raw.stream, raw.state_stream.as_deref());
     let root = check.root(&raw.root);
     let clock_utc = check.parsed("clock_utc", raw.clock_utc.parse());
     let terrain = check.path("terrain", &raw.terrain);
@@ -187,25 +193,22 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<LabSettings, Vec<Problem>> 
     let urls = check
         .parsed("link", Url::parse(SYNC_URL))
         .zip(check.parsed("link", LocalUrl::parse(PROMETHEUS_URL)));
-    let settings =
-        stream
-            .zip(clock_utc)
-            .zip(urls)
-            .map(
-                |((stream, clock_utc), (sync_url, prometheus_url))| LabSettings {
-                    mode: raw.mode,
-                    stream,
-                    root,
-                    egress: raw.egress,
-                    clock_utc,
-                    terrain,
-                    ice,
-                    valley: raw.valley,
-                    edge: raw.edge,
-                    link: raw.link,
-                    sync_url,
-                    prometheus_url,
-                },
-            );
+    let settings = streams.zip(clock_utc).zip(urls).map(
+        |(((stream, state_stream), clock_utc), (sync_url, prometheus_url))| LabSettings {
+            mode: raw.mode,
+            stream,
+            state_stream,
+            root,
+            egress: raw.egress,
+            clock_utc,
+            terrain,
+            ice,
+            valley: raw.valley,
+            edge: raw.edge,
+            link: raw.link,
+            sync_url,
+            prometheus_url,
+        },
+    );
     check.finish(settings)
 }

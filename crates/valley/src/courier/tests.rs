@@ -11,13 +11,12 @@ use ala::wire::Expected;
 use super::*;
 use crate::pace::Pace;
 
-const RELEASE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../doc/ala-archa-rust-spec-v1.0/fixtures/complete"
-);
+fn complete() -> &'static std::path::Path {
+    lab::samples::release().unwrap()
+}
 
 fn manifest() -> Manifest {
-    Manifest::parse(fs::read(format!("{RELEASE}/manifest.json")).unwrap()).unwrap()
+    Manifest::parse(fs::read(complete().join("manifest.json")).unwrap()).unwrap()
 }
 
 fn block_on<T>(work: impl Future<Output = T>) -> T {
@@ -99,7 +98,7 @@ fn new_release_ends_the_wait() {
     let mut store = ReleaseStore::open(&root, expected, 120, 2).unwrap();
     let writer = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));
-        store.import(std::path::Path::new(RELEASE), now).unwrap();
+        store.import(complete(), now).unwrap();
     });
     assert!(block_on(wait_for_newer(
         &reader,

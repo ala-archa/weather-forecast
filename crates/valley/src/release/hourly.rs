@@ -21,8 +21,8 @@ use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore, read_bound
 
 use super::cells::Ground;
 use super::{Built, build, ground};
-use crate::OUTBOX;
 use crate::diary::Diary;
+use crate::outbox_of;
 
 /// Unfinished release, below the state directory.
 const UNFINISHED: &str = "calculation";
@@ -42,7 +42,7 @@ pub fn start(
         },
         store: SnapshotStore::open(root, mode)?,
         catalog: Catalog::open(root, mode)?,
-        reader: ReleaseReader::new(root.join(OUTBOX)),
+        reader: ReleaseReader::new(outbox_of(&config.node)),
         outbox,
         node_high_water,
         diary: Diary::open(root),

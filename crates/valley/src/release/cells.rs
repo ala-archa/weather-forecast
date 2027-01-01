@@ -362,7 +362,7 @@ mod tests {
     const HOURS: u32 = 6;
 
     fn grid() -> Grid {
-        Grid::new(460_551, 4_709_805)
+        Grid::new(459_531, 4_710_825)
     }
 
     fn time(hour: i64) -> UtcSecond {
@@ -523,7 +523,7 @@ mod tests {
     fn cell_without_a_height_is_empty_and_not_counted() {
         let found = shadow(&node(-5.0, [3.0, 4.0], &[(0, 6, 6.0)]));
         let known = ground().known();
-        assert_eq!((found.len(), known), (6, 28));
+        assert_eq!((found.len(), known), (6, 56));
         let empty = Cell::from_index(0).unwrap();
         for (done, hour) in &found {
             assert_eq!(done.known, [known; REQUIRED.len()]);
@@ -552,7 +552,7 @@ mod tests {
         let found = shadow(&node(-5.0, [3.0, 4.0], &[(0, 1, 400.0)]));
         let (done, hour) = &found[0];
         assert_eq!(hour.get(HourField::Precip, cell()), None);
-        assert_eq!(done.lost.count, 28);
+        assert_eq!(done.lost.count, 56);
         assert_eq!(done.lost.first.map(|one| one.field), Some("precip"));
         assert_eq!(done.known[3], 0);
     }

@@ -11,7 +11,7 @@ use ala::domain::Sha256Digest;
 use serde_json::Value;
 
 use common::map::{Answer, Map, schema};
-use common::{fixtures, marked};
+use common::{complete, marked};
 
 /// Names and divisors in the order of the format, written down once more.
 const FIELDS: [(&str, f64); 18] = [
@@ -34,7 +34,7 @@ const FIELDS: [(&str, f64); 18] = [
     ("snow_state", 1.0),
     ("flags", 1.0),
 ];
-const LAYER_BYTES: usize = 55_778;
+const LAYER_BYTES: usize = 110_450;
 const MANIFEST: &str = "/map/v1/releases/1";
 const STATIC: &str = "/map/v1/releases/1/static";
 
@@ -44,14 +44,14 @@ fn layer(seq: u64, hour: u32, field: &str) -> String {
 
 fn installed(test: &str) -> Map {
     let map = Map::start(test);
-    let output = map.edge.import(&fixtures().join("complete"));
+    let output = map.edge.import(complete());
     assert!(output.status.success());
     map
 }
 
-/// Contents of a file of the reference release, unpacked without our decoder.
+/// Contents of a file of the synthetic release, unpacked without our decoder.
 fn raw(name: &str) -> Vec<u8> {
-    let bytes = fs::read(fixtures().join(format!("complete/{name}.zst"))).unwrap();
+    let bytes = fs::read(complete().join(format!("{name}.zst"))).unwrap();
     zstd::decode_all(&bytes[..]).unwrap()
 }
 
@@ -84,7 +84,7 @@ fn refusal(code: u16, error: &str) -> (u16, String) {
 fn layers_are_exact_planes_of_the_files() {
     let map = installed("layers-bytes");
     let terrain = get(&map, STATIC);
-    assert_eq!(terrain.bytes.len(), 111_556);
+    assert_eq!(terrain.bytes.len(), 220_900);
     assert_eq!(terrain.bytes, raw("static"));
     assert_eq!(terrain.headers["content-type"], "application/octet-stream");
     for hour in [0, 71] {
@@ -106,7 +106,7 @@ fn layers_are_exact_planes_of_the_files() {
 fn manifest_is_the_original_and_describes_the_area() {
     let map = installed("layers-manifest");
     let answer = get(&map, MANIFEST);
-    let original = fs::read(fixtures().join("complete/manifest.json")).unwrap();
+    let original = fs::read(complete().join("manifest.json")).unwrap();
     assert_eq!(answer.bytes, original);
     assert_eq!(answer.headers["content-type"], "application/json");
     let digest = Sha256Digest::of(&original);
@@ -120,11 +120,11 @@ fn manifest_is_the_original_and_describes_the_area() {
     assert_eq!(names(&manifest), names(&schema["properties"]));
     let grid = &manifest["grid"];
     for (name, value) in [
-        ("west", 460_551),
-        ("north", 4_709_805),
+        ("west", 459_531),
+        ("north", 4_710_825),
         ("size", 30),
-        ("cols", 167),
-        ("rows", 167),
+        ("cols", 235),
+        ("rows", 235),
         ("epsg", 32_643),
     ] {
         assert_eq!(grid[name], value, "{name}");
@@ -142,12 +142,12 @@ fn cells_of_layers_are_where_the_point_finds_them() {
         (stored != -32_768).then_some(f64::from(stored))
     };
     let mut heights = BTreeSet::new();
-    for (row, col) in [(17, 25), (0, 0), (0, 166), (166, 0), (166, 166)] {
+    for (row, col) in [(51, 59), (0, 0), (0, 234), (234, 0), (234, 234)] {
         let path = format!("/map/v1/releases/1/point?col={col}&row={row}&first={hour}&count=1");
         let point: Value = serde_json::from_str(&map.request("GET", &path).body).unwrap();
-        let at = row * 167 + col;
+        let at = row * 235 + col;
         assert_eq!(point["z_m"].as_f64(), number(&terrain, at));
-        assert_eq!(point["ice_percent"].as_f64(), number(&terrain, 27_889 + at));
+        assert_eq!(point["ice_percent"].as_f64(), number(&terrain, 55_225 + at));
         heights.insert(point["z_m"].as_i64());
         for ((field, divisor), layer) in FIELDS.iter().zip(&layers) {
             let expected = number(layer, at).map(|stored| stored / divisor);

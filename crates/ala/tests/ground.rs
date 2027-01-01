@@ -6,7 +6,7 @@ use std::fs;
 
 use ala::core::{Areas, ClassError, ClassMap, Ground, GroundState};
 use ala::domain::{Sha256Digest, UtcInstant};
-use ala::geo::{CELLS, Cell, Frame, Grid, SIDE};
+use ala::geo::{CELLS, Frame, Grid, SIDE};
 
 /// For the team only: read here, never copied into a program or a log.
 const PICTURES: &str = concat!(
@@ -22,11 +22,23 @@ const CUT: Frame = Frame {
 };
 
 fn grid() -> Grid {
-    Grid::new(460_551, 4_709_805)
+    Grid::new(459_531, 4_710_825)
 }
 
+/// Place of the station among the covered cells.
 fn station() -> usize {
-    Cell::new(17, 25).unwrap().index()
+    17 * 167 + 25
+}
+
+/// The cells that the pictures of the research cover, the area of the specification. Its
+/// first one has the row and the column 34 here.
+fn covered(cells: Vec<Areas>) -> Vec<Areas> {
+    let old = 34..34 + 167;
+    let cells = Grid::cells().zip(cells);
+    cells
+        .filter(|(cell, _)| old.contains(&cell.row()) && old.contains(&cell.col()))
+        .map(|(_, areas)| areas)
+        .collect()
 }
 
 /// Rows of the list by the names of their columns.
@@ -52,7 +64,26 @@ fn picture(day: &str) -> (UtcInstant, Vec<Areas>) {
     let all = pictures();
     let one = all.iter().find(|one| one["acquired_utc"].starts_with(day));
     let one = one.unwrap();
-    (one["acquired_utc"].parse().unwrap(), map(one).areas(grid()))
+    (
+        one["acquired_utc"].parse().unwrap(),
+        covered(map(one).areas(grid())),
+    )
+}
+
+/// Cells around the covered ones that the margin of a picture touches.
+fn rim(whole: &[Areas]) -> usize {
+    let old = 34..34 + 167;
+    let outside = Grid::cells()
+        .zip(whole)
+        .filter(|(cell, _)| !(old.contains(&cell.row()) && old.contains(&cell.col())));
+    let mut count = 0;
+    for (cell, areas) in outside {
+        let is_beside = (33..202).contains(&cell.row()) && (33..202).contains(&cell.col());
+        assert!(is_beside || areas.uncovered == CELL_M2);
+        assert!(areas.uncovered > 0 && areas.total() == CELL_M2);
+        count += usize::from(areas.land() > 0);
+    }
+    count
 }
 
 /// Exact areas of S03, the picture with clouds everywhere is one of the six.
@@ -64,8 +95,13 @@ fn six_pictures_have_the_areas_of_the_specification() {
     for picture in &pictures {
         let name = &picture["scene_id"];
         let number = |column: &str| picture[column].parse::<u32>().unwrap();
-        let cells = map(picture).areas(grid());
-        assert_eq!(cells.len(), CELLS);
+        let whole = map(picture).areas(grid());
+        assert_eq!(whole.len(), CELLS);
+        let cells = covered(whole.clone());
+        assert_eq!(cells.len(), 27_889);
+        // Nothing is known around them, and it is not taken for bare ground.
+        let seen = |cells: &[Areas]| cells.iter().filter(|one| one.land() > 0).count();
+        assert_eq!(seen(&whole) - seen(&cells), rim(&whole), "{name}");
         assert!(cells.iter().all(|one| one.total() == CELL_M2), "{name}");
         let all: Areas = cells.iter().sum();
         for (class, area) in all.classes.iter().enumerate() {
@@ -137,7 +173,9 @@ fn later_picture_wins_in_any_order_and_only_where_it_shows_land() {
     }
     assert_eq!(one, other);
     assert_eq!(one.current().unwrap().at, new.0);
-    for (index, seen) in one.usable().iter().enumerate() {
+    let (covered, around) = one.usable().split_at(old.1.len());
+    assert!(around.iter().all(Option::is_none));
+    for (index, seen) in covered.iter().enumerate() {
         let expected = [&new, &old].into_iter().find(|one| one.1[index].land() > 0);
         let expected = expected.map(|(at, cells)| (*at, cells[index]));
         assert_eq!(seen.as_ref().map(|seen| (seen.at, seen.areas)), expected);
@@ -150,7 +188,7 @@ fn of_two_pictures_of_one_moment_the_fuller_one_counts() {
     let map = |cols| {
         let frame = Frame { cols, ..CUT };
         let codes = vec![11; frame.len()];
-        ClassMap::new(frame, codes).unwrap().areas(grid())
+        covered(ClassMap::new(frame, codes).unwrap().areas(grid()))
     };
     // The narrow one ends inside of the first column.
     let (narrow, wide) = (map(1), map(2));
@@ -173,7 +211,8 @@ fn area_outside_of_the_picture_is_told_apart() {
         cols: 2,
         rows: 1,
     };
-    let cells = ClassMap::new(frame, vec![11, 5]).unwrap().areas(grid());
+    let map = ClassMap::new(frame, vec![11, 5]).unwrap();
+    let cells = covered(map.areas(grid()));
     let first = cells[0];
     assert_eq!((first.classes[11], first.classes[5]), (9 * 20, 20 * 20));
     assert_eq!(first.uncovered, 900 - 580);
@@ -234,13 +273,19 @@ fn cut_takes_the_pixels_that_touch_the_grid() {
         cols: 5490,
         rows: 5490,
     };
-    assert_eq!(tile.cut(grid()), (3029, 4509, CUT));
+    let whole = Frame {
+        west: 459_520,
+        north: 4_710_840,
+        cols: 354,
+        rows: 354,
+    };
+    assert_eq!(tile.cut(grid()), (2978, 4458, whole));
     // The tile ends inside of the grid.
     let part = Frame { cols: 3100, ..tile };
     let (col, row, cut) = part.cut(grid());
-    assert_eq!((col, row, cut.cols, cut.rows), (3029, 4509, 71, 252));
+    assert_eq!((col, row, cut.cols, cut.rows), (2978, 4458, 122, 354));
     // It begins inside.
-    let west = 460_551 + SIDE * 30 - 40;
+    let west = 459_531 + SIDE * 30 - 40;
     let (col, _, cut) = Frame { west, ..tile }.cut(grid());
     assert_eq!((col, cut.west, cut.cols), (0, west, 2));
     let elsewhere = Frame {

@@ -6,13 +6,14 @@ members = ["crates/*"]
 exclude = [".claude", "doc"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
 ala = { path = "crates/ala" }
+lab = { path = "crates/lab" }
 axum = { version = "0.8.9", default-features = false }
 flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }
 http-body-util = "0.1.5"
@@ -56,6 +57,10 @@ debug = "line-tables-only"
 
 # Tests decode whole releases. Overflow checks and debug assertions stay on.
 [profile.dev.package.ala]
+opt-level = 1
+
+# Every test program makes a whole synthetic release.
+[profile.dev.package.lab]
 opt-level = 1
 
 [profile.dev.package."*"]

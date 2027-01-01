@@ -14,26 +14,23 @@ use ala::geo::Sun;
 
 use super::*;
 
-pub const DATA: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../doc/ala-archa-rust-spec-v1.0/geo/data"
-);
+pub const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../geo/data");
 
 /// Name, longitude and latitude, row and column, height.
 type Point = (&'static str, [f64; 2], (u32, u32), f32);
 
-/// Control points of `geo/candidates.yaml`.
+/// Control points of `geo/candidates.yaml`, 34 cells further than in the smaller area there.
 #[rustfmt::skip]
 const POINTS: [Point; 9] = [
-    ("station", [74.528937, 42.53494], (17, 25), 3369.31),
-    ("uchitel", [74.5530646, 42.5380201], (6, 91), 4529.92),
-    ("svobodnaya_koreya", [74.5450258, 42.4965137], (159, 68), 4622.12),
-    ("semenova", [74.5715485, 42.5208893], (70, 141), 4834.46),
-    ("korona_1", [74.5649655, 42.5095055], (112, 123), 4730.09),
-    ("korona_2", [74.5652381, 42.5089018], (114, 124), 4724.67),
-    ("korona_3", [74.5659873, 42.508151], (117, 126), 4788.36),
-    ("korona_4", [74.5662677, 42.5074093], (119, 127), 4826.83),
-    ("korona_6", [74.5710934, 42.504688], (130, 140), 4656.25),
+    ("station", [74.528937, 42.53494], (51, 59), 3369.31),
+    ("uchitel", [74.5530646, 42.5380201], (40, 125), 4529.92),
+    ("svobodnaya_koreya", [74.5450258, 42.4965137], (193, 102), 4622.12),
+    ("semenova", [74.5715485, 42.5208893], (104, 175), 4834.46),
+    ("korona_1", [74.5649655, 42.5095055], (146, 157), 4730.09),
+    ("korona_2", [74.5652381, 42.5089018], (148, 158), 4724.67),
+    ("korona_3", [74.5659873, 42.508151], (151, 160), 4788.36),
+    ("korona_4", [74.5662677, 42.5074093], (153, 161), 4826.83),
+    ("korona_6", [74.5710934, 42.504688], (164, 174), 4656.25),
 ];
 
 pub fn config() -> Loaded<ValleySettings> {
@@ -69,14 +66,14 @@ pub fn scratch(name: &str) -> Files {
 /// A new directory with links to the good files.
 fn copy_of_data(name: &str) -> Files {
     let dir = scratch(name);
-    for file in [SURFACE, GEOID, GLACIERS, "compact_dem.tif"] {
+    for file in [SURFACE, GEOID, GLACIERS, "area7_dem.tif"] {
         std::os::unix::fs::symlink(Path::new(DATA).join(file), dir.join(file)).unwrap();
     }
     dir
 }
 
 fn plain_heights() -> Vec<f32> {
-    let plain = fs::read(Path::new(DATA).join("compact_dem.f32le")).unwrap();
+    let plain = fs::read(Path::new(DATA).join("area7_dem.f32le")).unwrap();
     let chunks = plain.as_chunks().0.iter();
     chunks.map(|one| f32::from_le_bytes(*one)).collect()
 }
@@ -94,8 +91,8 @@ impl Sketch {
     fn new() -> Self {
         Self {
             epsg: 32643,
-            edges: [460_551.0, 30.0, 0.0, 4_709_805.0, 0.0, -30.0],
-            side: 167,
+            edges: [459_531.0, 30.0, 0.0, 4_710_825.0, 0.0, -30.0],
+            side: 235,
             no_data: Some(-9999.0),
             values: plain_heights(),
         }
@@ -161,14 +158,14 @@ fn file_has_the_same_heights_as_the_plain_array() {
 #[test]
 fn wrong_heights_are_refused() {
     let dir = copy_of_data("geodata-heights");
-    let path = dir.join("compact_dem.tif");
+    let path = dir.join("area7_dem.tif");
     let check = |change: fn(&mut Sketch), reason: &str| {
         let mut sketch = Sketch::new();
         change(&mut sketch);
         sketch.write::<f32>(&path, |value| value);
         let refused = refusal(&dir);
         assert!(refused.contains(reason), "{reason}: {refused}");
-        assert!(refused.contains("compact_dem.tif"), "{refused}");
+        assert!(refused.contains("area7_dem.tif"), "{refused}");
     };
     Sketch::new().write::<f32>(&path, |value| value);
     Geodata::read(&dir, &config().project).unwrap();
@@ -189,14 +186,14 @@ fn wrong_heights_are_refused() {
         "differs from the surface",
     );
     check(
-        |one| one.values = one.values.rchunks(167).flatten().copied().collect(),
+        |one| one.values = one.values.rchunks(235).flatten().copied().collect(),
         "differs from the surface",
     );
     check(|one| one.values[7] = 12_000.0, "12000 is not possible");
     check(
         |one| {
-            one.side = 166;
-            one.values.truncate(166 * 166);
+            one.side = 234;
+            one.values.truncate(234 * 234);
         },
         "not those of the project",
     );
@@ -263,7 +260,7 @@ fn hole_or_short_surface_is_refused() {
     };
     let mut heights = Sketch::new();
     heights.values.fill(4000.0);
-    heights.write::<f32>(&dir.join("compact_dem.tif"), |value| value);
+    heights.write::<f32>(&dir.join("area7_dem.tif"), |value| value);
     surface(4000.0, 74.40);
     Geodata::read(&dir, &config().project).unwrap();
     surface(-1.0, 74.40);
