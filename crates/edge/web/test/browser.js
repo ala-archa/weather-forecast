@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import './place.js';
 import { CELLS, LAYERS, SIDE, STATION, cellColor, decode, describe, glance, hourLabel } from '../data.js';
 import { CHARTS } from '../plots.js';
-import { inChrome } from './chrome.js';
+import { inChrome, unexpected } from './chrome.js';
 
 await inChrome(async ({
   ask, becomes, blocked, boxOf, fits, frame, get, look, origin, picture, press, run, screen, seen, send, shown, step, tap,
@@ -386,7 +386,7 @@ await inChrome(async ({
   await until('forecast after the refusal', async () => (await text('blocked')) === '');
 
   // Reasons for no forecast. The refused requests are written to the console by Chrome itself.
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual(unexpected(seen.problems), []);
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await jump(66);
   await blocked('Нет связи');

@@ -63,6 +63,17 @@ async function connect() {
   return { send, seen };
 }
 
+/**
+ * Problems besides the answers to a page that the clock of the node has overtaken: it has read the
+ * status, and the hour it asks for is over already. The page reads the status again then. Chrome
+ * writes down every such answer, and there are only a few unless the page is wrong.
+ */
+export function unexpected(problems) {
+  const isMoved = (text) => /^Failed to load resource: .* status of (410|422|503) /.test(text);
+  assert.ok(problems.filter(isMoved).length <= 4, problems.join('\n'));
+  return problems.filter((text) => !isMoved(text));
+}
+
 async function open() {
   const { send, seen } = await connect();
   const run = async (expression) => {

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import './place.js';
 import { PLACE, SIDE, STATION } from '../data.js';
 import { dayName, planOf, rowsOf, summarize, tableOf } from '../summary.js';
-import { inChrome } from './chrome.js';
+import { inChrome, unexpected } from './chrome.js';
 
 /** Those of config/weather-forecast-edge.yaml. */
 const MARKS = { gust: 15, cold: -20, water: 1 };
@@ -375,7 +375,7 @@ await inChrome(async ({
   await blocked('Срок прогноза истёк');
   assert.deepEqual(await cards(), []);
 
-  assert.deepEqual(seen.problems, []);
+  assert.deepEqual(unexpected(seen.problems), []);
   assert.deepEqual(seen.requests.filter((url) => !url.startsWith(`${origin}/`) && !url.startsWith('data:')), []);
   assert.deepEqual((await shown()).seq, 0);
 });
