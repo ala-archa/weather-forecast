@@ -95,6 +95,10 @@ pub struct ValleySources {
     /// GFS is cut to the area by NOMADS, and its whole fields are only the last resort.
     #[serde(default)]
     pub gfs_window: bool,
+    /// IFS on its native grid is read from the files of Open-Meteo, its API is only the last
+    /// resort.
+    #[serde(default)]
+    pub open_meteo_storage: bool,
     #[serde(default)]
     pub mirrors: Mirrors,
 }
@@ -133,6 +137,7 @@ impl ValleySources {
             &mut self.wis2,
             &mut self.sentinel2,
             &mut self.gfs_window,
+            &mut self.open_meteo_storage,
         ] {
             *one = false;
         }

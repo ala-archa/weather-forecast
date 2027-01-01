@@ -8,7 +8,8 @@ use super::{Level, Sha256Digest, SourceId, SourceUnit, Timing, UtcInstant, UtcSe
 pub enum Access {
     /// Fields of the model as its centre publishes them.
     NativeGrib,
-    /// One run through an API that may have converted the values.
+    /// One run through a provider that may have converted the values, from its API or from the
+    /// files behind it.
     SingleRunApi,
     /// Archive of values with a fixed age, for the evaluation only.
     PreviousRunsApi,

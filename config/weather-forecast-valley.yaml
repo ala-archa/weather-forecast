@@ -30,6 +30,7 @@ sources:
   sentinel2_poll_hours: 6
   ensemble_wind: true
   gfs_window: false
+  open_meteo_storage: false
 link:
   url: https://edge.test:9443/sync/v1
   client_cert: /run/credentials/weather-forecast/server.pem

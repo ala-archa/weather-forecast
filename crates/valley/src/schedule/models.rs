@@ -267,7 +267,7 @@ pub fn switched_on(sources: &ValleySources) -> Vec<&'static Model> {
 pub enum Source {
     Grib(Vec<Arc<Loader>>),
     Icon(Vec<Arc<icon::Loader>>),
-    OpenMeteo(open_meteo::Loader),
+    OpenMeteo(Vec<open_meteo::Loader>),
 }
 
 /// What the ways of all providers have in common.
@@ -560,24 +560,14 @@ impl Watch {
                 self.first_good(run, left, shared, hosts.iter().map(Files::Icon))
                     .await
             }
-            Source::OpenMeteo(loader) => match loader.load(run).await {
-                Ok(report) => report.into(),
-                Err(open_meteo::LoadError::Unavailable) => {
-                    // The answer is the same to a wrong request.
-                    let before = run.checked_add(-self.model.period_s());
-                    match before.map(|before| loader.has(before)) {
-                        Ok(asked) => match asked.await {
-                            Ok(true) => Outcome::early(),
-                            Ok(false) => {
-                                Outcome::problem("the provider refuses the request for any run")
-                            }
-                            Err(error) => error.into(),
-                        },
-                        Err(error) => Outcome::problem(error),
-                    }
+            Source::OpenMeteo(ways) => {
+                let tell = |text| say(self.model.source, text);
+                match open_meteo::load(ways, run, tell).await {
+                    Ok(report) => report.into(),
+                    Err(open_meteo::LoadError::Unavailable) => Outcome::early(),
+                    Err(error) => error.into(),
                 }
-                Err(error) => error.into(),
-            },
+            }
         }
     }
 
@@ -893,10 +883,9 @@ pub fn lanes(
                 Source::Icon(hosts)
             }
             None => {
-                let name = model.source.parse()?;
-                let route = route(open_meteo::URL)?;
-                let loader = open_meteo::Loader::new(route, name, store()?, catalog()?, now());
-                Source::OpenMeteo(loader)
+                let ways = (downloader, &*provider);
+                let open = || Ok((store()?, catalog()?));
+                Source::OpenMeteo(open_meteo::loaders(sources, ways, open, &now())?)
             }
         };
         watches.push(Watch::new(model, source));

@@ -19,10 +19,11 @@ const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../doc/ala-archa-rust-spec-v1.0/nwp/fixtures/"
 );
-const RUN: &str = "2026-12-29T00:00:00Z";
-const NOW: i64 = 1_798_550_000;
+pub(super) const RUN: &str = "2026-12-29T00:00:00Z";
+/// After all runs of the tests.
+const NOW: i64 = 1_798_790_000;
 /// Ten variables on 91 leads, three of them say nothing about the start.
-const FIELDS: usize = 91 * 10 - 3;
+pub(super) const FIELDS: usize = 91 * 10 - 3;
 /// Latitude, longitude and height of the nodes that the provider has given on 31.12.2026
 /// for the nine points, in their order.
 const NODES: [(f64, f64, f64); 9] = [
@@ -67,16 +68,16 @@ fn read_value(answer: &Value) -> Result<(Node, UtcSecond), AnswerError> {
     read(answer.to_string().as_bytes(), points()[CENTRAL], run())
 }
 
-struct Site {
+pub(super) struct Site {
     /// Status and body for every point.
     answers: Vec<(u16, String)>,
-    asked: Vec<String>,
+    pub(super) asked: Vec<String>,
 }
 
-struct Stand {
+pub(super) struct Stand {
     dir: PathBuf,
     site: Arc<Mutex<Site>>,
-    url: Url,
+    pub(super) url: Url,
 }
 
 impl Drop for Stand {
@@ -86,7 +87,7 @@ impl Drop for Stand {
 }
 
 impl Stand {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("valley-runs-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -126,11 +127,11 @@ impl Stand {
         Self { dir, site, url }
     }
 
-    fn site(&self) -> MutexGuard<'_, Site> {
+    pub(super) fn site(&self) -> MutexGuard<'_, Site> {
         lock(&self.site)
     }
 
-    fn change(&self, number: usize, change: impl FnOnce(&mut Value)) {
+    pub(super) fn change(&self, number: usize, change: impl FnOnce(&mut Value)) {
         let mut answer = answer(number);
         change(&mut answer);
         self.site().answers[number] = (200, answer.to_string());
@@ -146,22 +147,31 @@ impl Stand {
         block_on(self.loader().load(run.parse().unwrap()))
     }
 
-    fn loader(&self) -> Loader {
+    pub(super) fn loader(&self) -> Loader {
+        self.loader_at(self.downloader(), self.url.clone())
+    }
+
+    /// Only one may exist at a time.
+    pub(super) fn downloader(&self) -> Arc<Downloader> {
         let limits = Limits {
             all: 2_000_000_000,
             nwp: 1_900_000_000,
             service: 100_000_000,
         };
         let traffic = Traffic::open(&self.dir, limits, now().unwrap()).unwrap();
+        Arc::new(Downloader::plain(traffic, 800_000_000, now))
+    }
+
+    pub(super) fn loader_at(&self, downloader: Arc<Downloader>, base: Url) -> Loader {
         let route = Route {
-            downloader: Arc::new(Downloader::plain(traffic, 800_000_000, now)),
+            downloader,
             provider: Arc::new(Provider::new(
                 "open_meteo",
                 Channel::Nwp,
                 IN_FLIGHT,
                 100_000,
             )),
-            base: self.url.clone(),
+            base,
         };
         Loader::new(
             route,
@@ -172,15 +182,15 @@ impl Stand {
         )
     }
 
-    fn load(&self) -> Report {
+    pub(super) fn load(&self) -> Report {
         self.try_load(RUN).unwrap()
     }
 
-    fn store(&self) -> SnapshotStore {
+    pub(super) fn store(&self) -> SnapshotStore {
         SnapshotStore::open(&self.dir, Mode::Shadow).unwrap()
     }
 
-    fn catalog(&self) -> Catalog {
+    pub(super) fn catalog(&self) -> Catalog {
         Catalog::open(&self.dir, Mode::Shadow).unwrap()
     }
 
@@ -200,7 +210,7 @@ impl Stand {
     }
 }
 
-fn block_on<T>(work: impl Future<Output = T>) -> T {
+pub(super) fn block_on<T>(work: impl Future<Output = T>) -> T {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()

@@ -832,7 +832,7 @@ fn refused_request_is_not_taken_for_an_absent_run() {
         Catalog::open(&stand.dir, Mode::Shadow).unwrap(),
         Arc::clone(&valley.now),
     );
-    let watch = Watch::new(model("ifs_o1280"), Source::OpenMeteo(loader));
+    let watch = Watch::new(model("ifs_o1280"), Source::OpenMeteo(vec![loader]));
     let mut lane = valley.lane(vec![watch]);
     valley.set_complete("ifs_o1280", RUN - 6 * HOUR);
     valley.at(335);
@@ -889,7 +889,9 @@ fn every_source_has_its_loader() {
                 Source::Icon(hosts) => {
                     assert_eq!((watch.model.source, hosts.len()), ("icon13", 1));
                 }
-                Source::OpenMeteo(_) => assert_eq!(watch.model.source, "ifs_o1280"),
+                Source::OpenMeteo(ways) => {
+                    assert_eq!((watch.model.source, ways.len()), ("ifs_o1280", 1));
+                }
             }
         }
     }
@@ -898,6 +900,7 @@ fn every_source_has_its_loader() {
 
     // The service with the windows goes before the whole files, and only GFS has it.
     config.node.sources.gfs_window = true;
+    config.node.sources.open_meteo_storage = true;
     config.node.sources.mirrors.dwd = Some(
         ["https://a.example.org/", "https://b.example.org/"]
             .map(str::to_owned)
@@ -914,7 +917,7 @@ fn every_source_has_its_loader() {
                 assert!(is_window.eq((0..hosts.len()).map(|number| number < windows)));
             }
             Source::Icon(hosts) => assert_eq!(hosts.len(), 2),
-            Source::OpenMeteo(_) => {}
+            Source::OpenMeteo(ways) => assert_eq!(ways.len(), 2),
         }
     }
 }

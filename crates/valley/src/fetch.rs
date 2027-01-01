@@ -110,11 +110,13 @@ fn load(
         let report = first_good(&hosts, load);
         (report, spent_of(hosts.first().map(|one| one.spent())))
     } else {
-        let route = route(provider_of(OPEN_METEO), open_meteo::URL)?;
-        let (store, catalog) = open()?;
-        let loader = open_meteo::Loader::new(route, source.parse()?, store, catalog, now);
-        let report = runtime.block_on(loader.load(run));
-        let spent = loader.spent().map_err(|error| error.to_string());
+        let api = provider_of(OPEN_METEO);
+        let ways = open_meteo::loaders(sources, (&downloader, &api), open, &now)?;
+        let tell = |text| eprintln!("valley: {text}");
+        let report = runtime.block_on(open_meteo::load(&ways, run, tell));
+        let spent = ways.first().map(|one| one.spent());
+        let spent = spent.map(|spent| spent.map_err(|error| error.to_string()));
+        let spent = spent.unwrap_or_else(|| Err("no host is known".to_owned()));
         (report.map_err(Into::into), spent)
     };
     match spent {

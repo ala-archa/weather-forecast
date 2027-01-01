@@ -64,9 +64,10 @@ const CHANGING: [&str; 16] = [
     "streams",
 ];
 /// Lines of the configuration that the old program does not know.
-const NEW_KEYS: [&str; 9] = [
+const NEW_KEYS: [&str; 10] = [
     "  ensemble_wind: true\n",
     "  gfs_window: false\n",
+    "  open_meteo_storage: false\n",
     "clock_synced_file: null\n",
     "  frames_public: false\n",
     "  name: Ала-Арча\n",

@@ -7,6 +7,7 @@ mod grib;
 pub mod icon;
 mod index;
 mod load;
+mod om;
 pub mod open_meteo;
 mod product;
 
@@ -27,6 +28,7 @@ use url::Url;
 use ala::config::{Mirrors, ValleySources};
 use ala::store::{Catalog, Channel, SnapshotStore};
 
+use self::open_meteo::storage;
 use self::product::Members;
 use crate::download::{Downloader, Provider, Route};
 
@@ -89,6 +91,7 @@ pub fn limits(provider: &str) -> (usize, u32) {
     match provider {
         DWD => (icon::IN_FLIGHT, icon::STARTS_PER_SECOND),
         OPEN_METEO => (open_meteo::IN_FLIGHT, open_meteo::STARTS_PER_SECOND),
+        OPEN_METEO_STORAGE => (storage::IN_FLIGHT, storage::STARTS_PER_SECOND),
         _ => (load::IN_FLIGHT, load::STARTS_PER_SECOND),
     }
 }
@@ -115,6 +118,8 @@ pub const NOMADS: &str = "nomads";
 /// It blocks those who ask too often.
 const NOMADS_PAUSE: Duration = Duration::from_secs(10);
 pub const OPEN_METEO: &str = "open_meteo";
+/// Its files at AWS. A pause that one of the two asks for does not concern the other.
+pub const OPEN_METEO_STORAGE: &str = "open_meteo_storage";
 
 #[cfg(test)]
 mod tests;

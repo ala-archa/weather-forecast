@@ -1,0 +1,671 @@
+{
+ "files": [
+  {
+   "name": "2027010100/temperature_2m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/temperature_2m.om",
+   "etag": "\"743f3d2492b91d532e3305c254f3fd58-69\"",
+   "total": 573203008,
+   "parts": [
+    {
+     "file": "2027010100/temperature_2m.tail.bin",
+     "offset": 573198912,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/temperature_2m.table.bin",
+     "offset": 572123449,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/temperature_2m.chunk130832.bin",
+     "offset": 87521365,
+     "length": 767
+    },
+    {
+     "file": "2027010100/temperature_2m.chunk131219.bin",
+     "offset": 87780164,
+     "length": 774
+    },
+    {
+     "file": "2027010100/temperature_2m.chunk131994.bin",
+     "offset": 88298887,
+     "length": 810
+    },
+    {
+     "file": "2027010100/temperature_2m.chunk132383.bin",
+     "offset": 88558868,
+     "length": 822
+    }
+   ],
+   "expected": "2027010100/temperature_2m.expected.json"
+  },
+  {
+   "name": "2027010100/dew_point_2m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/dew_point_2m.om",
+   "etag": "\"cb77328a932e29bef28d7d5ce7e6f9f6-74\"",
+   "total": 612704672,
+   "parts": [
+    {
+     "file": "2027010100/dew_point_2m.tail.bin",
+     "offset": 612700576,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/dew_point_2m.table.bin",
+     "offset": 611536297,
+     "length": 2300
+    },
+    {
+     "file": "2027010100/dew_point_2m.chunk130832.bin",
+     "offset": 92762333,
+     "length": 869
+    },
+    {
+     "file": "2027010100/dew_point_2m.chunk131219.bin",
+     "offset": 93043019,
+     "length": 869
+    },
+    {
+     "file": "2027010100/dew_point_2m.chunk131994.bin",
+     "offset": 93604905,
+     "length": 824
+    },
+    {
+     "file": "2027010100/dew_point_2m.chunk132383.bin",
+     "offset": 93886668,
+     "length": 846
+    }
+   ],
+   "expected": "2027010100/dew_point_2m.expected.json"
+  },
+  {
+   "name": "2027010100/pressure_msl",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/pressure_msl.om",
+   "etag": "\"cded7083e7c84669475d541bd5b68be0-47\"",
+   "total": 386833576,
+   "parts": [
+    {
+     "file": "2027010100/pressure_msl.tail.bin",
+     "offset": 386829480,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/pressure_msl.table.bin",
+     "offset": 385754024,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/pressure_msl.chunk130832.bin",
+     "offset": 58801859,
+     "length": 526
+    },
+    {
+     "file": "2027010100/pressure_msl.chunk131219.bin",
+     "offset": 58992835,
+     "length": 561
+    },
+    {
+     "file": "2027010100/pressure_msl.chunk131994.bin",
+     "offset": 59374840,
+     "length": 636
+    },
+    {
+     "file": "2027010100/pressure_msl.chunk132383.bin",
+     "offset": 59566943,
+     "length": 656
+    }
+   ],
+   "expected": "2027010100/pressure_msl.expected.json"
+  },
+  {
+   "name": "2027010100/wind_u_component_10m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/wind_u_component_10m.om",
+   "etag": "\"e478758eb757b521e154ad06f954a887-81\"",
+   "total": 678178264,
+   "parts": [
+    {
+     "file": "2027010100/wind_u_component_10m.tail.bin",
+     "offset": 678174168,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/wind_u_component_10m.table.bin",
+     "offset": 677098705,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/wind_u_component_10m.chunk130832.bin",
+     "offset": 93655362,
+     "length": 580
+    },
+    {
+     "file": "2027010100/wind_u_component_10m.chunk131219.bin",
+     "offset": 93954100,
+     "length": 531
+    },
+    {
+     "file": "2027010100/wind_u_component_10m.chunk131994.bin",
+     "offset": 94553240,
+     "length": 601
+    },
+    {
+     "file": "2027010100/wind_u_component_10m.chunk132383.bin",
+     "offset": 94853786,
+     "length": 632
+    }
+   ],
+   "expected": "2027010100/wind_u_component_10m.expected.json"
+  },
+  {
+   "name": "2027010100/wind_v_component_10m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/wind_v_component_10m.om",
+   "etag": "\"06ecf64c102a17477dff170448caf60b-79\"",
+   "total": 657634112,
+   "parts": [
+    {
+     "file": "2027010100/wind_v_component_10m.tail.bin",
+     "offset": 657630016,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/wind_v_component_10m.table.bin",
+     "offset": 656554555,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/wind_v_component_10m.chunk130832.bin",
+     "offset": 92515571,
+     "length": 628
+    },
+    {
+     "file": "2027010100/wind_v_component_10m.chunk131219.bin",
+     "offset": 92808091,
+     "length": 639
+    },
+    {
+     "file": "2027010100/wind_v_component_10m.chunk131994.bin",
+     "offset": 93394824,
+     "length": 653
+    },
+    {
+     "file": "2027010100/wind_v_component_10m.chunk132383.bin",
+     "offset": 93689458,
+     "length": 639
+    }
+   ],
+   "expected": "2027010100/wind_v_component_10m.expected.json"
+  },
+  {
+   "name": "2027010100/wind_gusts_10m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/wind_gusts_10m.om",
+   "etag": "\"f39a7dd7ee4c2e4b85c4c919f6e11873-69\"",
+   "total": 575984856,
+   "parts": [
+    {
+     "file": "2027010100/wind_gusts_10m.tail.bin",
+     "offset": 575980760,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/wind_gusts_10m.table.bin",
+     "offset": 574905299,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/wind_gusts_10m.chunk130832.bin",
+     "offset": 83595651,
+     "length": 645
+    },
+    {
+     "file": "2027010100/wind_gusts_10m.chunk131219.bin",
+     "offset": 83860980,
+     "length": 656
+    },
+    {
+     "file": "2027010100/wind_gusts_10m.chunk131994.bin",
+     "offset": 84392807,
+     "length": 702
+    },
+    {
+     "file": "2027010100/wind_gusts_10m.chunk132383.bin",
+     "offset": 84659412,
+     "length": 634
+    }
+   ],
+   "expected": "2027010100/wind_gusts_10m.expected.json"
+  },
+  {
+   "name": "2027010100/precipitation",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/precipitation.om",
+   "etag": "\"336ce77b1198f65b3ef84b205059c9c8-41\"",
+   "total": 339483328,
+   "parts": [
+    {
+     "file": "2027010100/precipitation.tail.bin",
+     "offset": 339479232,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/precipitation.table.bin",
+     "offset": 338403776,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/precipitation.chunk130832.bin",
+     "offset": 37345162,
+     "length": 203
+    },
+    {
+     "file": "2027010100/precipitation.chunk131219.bin",
+     "offset": 37483719,
+     "length": 231
+    },
+    {
+     "file": "2027010100/precipitation.chunk131994.bin",
+     "offset": 37761166,
+     "length": 266
+    },
+    {
+     "file": "2027010100/precipitation.chunk132383.bin",
+     "offset": 37900317,
+     "length": 249
+    }
+   ],
+   "expected": "2027010100/precipitation.expected.json"
+  },
+  {
+   "name": "2027010100/cloud_cover",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/cloud_cover.om",
+   "etag": "\"9fb9741c22a9141d86454df1e2026723-83\"",
+   "total": 688091424,
+   "parts": [
+    {
+     "file": "2027010100/cloud_cover.tail.bin",
+     "offset": 688087328,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/cloud_cover.table.bin",
+     "offset": 687011869,
+     "length": 2125
+    },
+    {
+     "file": "2027010100/cloud_cover.chunk130832.bin",
+     "offset": 82172149,
+     "length": 759
+    },
+    {
+     "file": "2027010100/cloud_cover.chunk131219.bin",
+     "offset": 82442578,
+     "length": 741
+    },
+    {
+     "file": "2027010100/cloud_cover.chunk131994.bin",
+     "offset": 82987872,
+     "length": 773
+    },
+    {
+     "file": "2027010100/cloud_cover.chunk132383.bin",
+     "offset": 83262849,
+     "length": 775
+    }
+   ],
+   "expected": "2027010100/cloud_cover.expected.json"
+  },
+  {
+   "name": "2027010100/shortwave_radiation",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/shortwave_radiation.om",
+   "etag": "\"8b5630e356d6d2ab2d255cac6ef62402-80\"",
+   "total": 670475168,
+   "parts": [
+    {
+     "file": "2027010100/shortwave_radiation.tail.bin",
+     "offset": 670471072,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/shortwave_radiation.table.bin",
+     "offset": 669357541,
+     "length": 2200
+    },
+    {
+     "file": "2027010100/shortwave_radiation.chunk130832.bin",
+     "offset": 43736894,
+     "length": 599
+    },
+    {
+     "file": "2027010100/shortwave_radiation.chunk131219.bin",
+     "offset": 43961074,
+     "length": 606
+    },
+    {
+     "file": "2027010100/shortwave_radiation.chunk131994.bin",
+     "offset": 44413617,
+     "length": 567
+    },
+    {
+     "file": "2027010100/shortwave_radiation.chunk132383.bin",
+     "offset": 44639017,
+     "length": 598
+    }
+   ],
+   "expected": "2027010100/shortwave_radiation.expected.json"
+  },
+  {
+   "name": "2027010100/cape",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/cape.om",
+   "etag": "\"2e9f0eb086c9259b3f7d4b3938f36180-54\"",
+   "total": 447752216,
+   "parts": [
+    {
+     "file": "2027010100/cape.tail.bin",
+     "offset": 447748120,
+     "length": 4096
+    },
+    {
+     "file": "2027010100/cape.table.bin",
+     "offset": 446571155,
+     "length": 2325
+    },
+    {
+     "file": "2027010100/cape.chunk130832.bin",
+     "offset": 21439960,
+     "length": 24
+    },
+    {
+     "file": "2027010100/cape.chunk131219.bin",
+     "offset": 21551900,
+     "length": 29
+    },
+    {
+     "file": "2027010100/cape.chunk131994.bin",
+     "offset": 21777570,
+     "length": 126
+    },
+    {
+     "file": "2027010100/cape.chunk132383.bin",
+     "offset": 21892035,
+     "length": 123
+    }
+   ],
+   "expected": "2027010100/cape.expected.json"
+  },
+  {
+   "name": "2026123112/precipitation",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2026/12/31/1200Z/precipitation.om",
+   "etag": "\"003026b1c6a84d26bb70f665629f67c8-41\"",
+   "total": 340422512,
+   "parts": [
+    {
+     "file": "2026123112/precipitation.tail.bin",
+     "offset": 340418416,
+     "length": 4096
+    },
+    {
+     "file": "2026123112/precipitation.table.bin",
+     "offset": 339342955,
+     "length": 2125
+    },
+    {
+     "file": "2026123112/precipitation.chunk130832.bin",
+     "offset": 37513410,
+     "length": 165
+    },
+    {
+     "file": "2026123112/precipitation.chunk131219.bin",
+     "offset": 37649886,
+     "length": 232
+    },
+    {
+     "file": "2026123112/precipitation.chunk131994.bin",
+     "offset": 37922617,
+     "length": 241
+    },
+    {
+     "file": "2026123112/precipitation.chunk132383.bin",
+     "offset": 38059720,
+     "length": 217
+    }
+   ],
+   "expected": "2026123112/precipitation.expected.json"
+  },
+  {
+   "name": "2026123106/temperature_2m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2026/12/31/0600Z/temperature_2m.om",
+   "etag": "\"3d5800f7e2313a056f091ebf9e3ab07f-48\"",
+   "total": 402449488,
+   "parts": [
+    {
+     "file": "2026123106/temperature_2m.tail.bin",
+     "offset": 402445392,
+     "length": 4096
+    },
+    {
+     "file": "2026123106/temperature_2m.table.bin",
+     "offset": 401609595,
+     "length": 1700
+    },
+    {
+     "file": "2026123106/temperature_2m.chunk101758.bin",
+     "offset": 60213993,
+     "length": 703
+    },
+    {
+     "file": "2026123106/temperature_2m.chunk102059.bin",
+     "offset": 60393617,
+     "length": 708
+    },
+    {
+     "file": "2026123106/temperature_2m.chunk102662.bin",
+     "offset": 60754104,
+     "length": 740
+    },
+    {
+     "file": "2026123106/temperature_2m.chunk102964.bin",
+     "offset": 60934118,
+     "length": 725
+    },
+    {
+     "file": "2026123106/temperature_2m.chunk102965.bin",
+     "offset": 60934843,
+     "length": 733
+    }
+   ],
+   "expected": "2026123106/temperature_2m.expected.json"
+  },
+  {
+   "name": "2026123106/wind_gusts_10m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2026/12/31/0600Z/wind_gusts_10m.om",
+   "etag": "\"db25a654566d456cb53ba69152721518-50\"",
+   "total": 412340536,
+   "parts": [
+    {
+     "file": "2026123106/wind_gusts_10m.tail.bin",
+     "offset": 412336440,
+     "length": 4096
+    },
+    {
+     "file": "2026123106/wind_gusts_10m.table.bin",
+     "offset": 411500640,
+     "length": 1700
+    },
+    {
+     "file": "2026123106/wind_gusts_10m.chunk101758.bin",
+     "offset": 59275845,
+     "length": 567
+    },
+    {
+     "file": "2026123106/wind_gusts_10m.chunk102059.bin",
+     "offset": 59463714,
+     "length": 609
+    },
+    {
+     "file": "2026123106/wind_gusts_10m.chunk102662.bin",
+     "offset": 59840321,
+     "length": 602
+    },
+    {
+     "file": "2026123106/wind_gusts_10m.chunk102964.bin",
+     "offset": 60028653,
+     "length": 601
+    },
+    {
+     "file": "2026123106/wind_gusts_10m.chunk102965.bin",
+     "offset": 60029254,
+     "length": 583
+    }
+   ],
+   "expected": "2026123106/wind_gusts_10m.expected.json"
+  },
+  {
+   "name": "2027010100-group-end/temperature_2m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/temperature_2m.om",
+   "etag": "\"743f3d2492b91d532e3305c254f3fd58-69\"",
+   "total": 573203008,
+   "parts": [
+    {
+     "file": "2027010100-group-end/temperature_2m.tail.bin",
+     "offset": 573198912,
+     "length": 4096
+    },
+    {
+     "file": "2027010100-group-end/temperature_2m.table.bin",
+     "offset": 572123449,
+     "length": 170
+    },
+    {
+     "file": "2027010100-group-end/temperature_2m.chunk130879.bin",
+     "offset": 87557776,
+     "length": 723
+    }
+   ],
+   "expected": "2027010100-group-end/temperature_2m.expected.json"
+  },
+  {
+   "name": "2027010100-last-chunk/wind_u_component_10m",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/wind_u_component_10m.om",
+   "etag": "\"e478758eb757b521e154ad06f954a887-81\"",
+   "total": 678178264,
+   "parts": [
+    {
+     "file": "2027010100-last-chunk/wind_u_component_10m.tail.bin",
+     "offset": 678174168,
+     "length": 4096
+    },
+    {
+     "file": "2027010100-last-chunk/wind_u_component_10m.table.bin",
+     "offset": 678177100,
+     "length": 85
+    },
+    {
+     "file": "2027010100-last-chunk/wind_u_component_10m.chunk942811.bin",
+     "offset": 676924697,
+     "length": 268
+    }
+   ],
+   "expected": "2027010100-last-chunk/wind_u_component_10m.expected.json"
+  },
+  {
+   "name": "2027010100-worked-example/precipitation",
+   "source": "https://openmeteo.s3.amazonaws.com/data_run/ecmwf_ifs/2027/01/01/0000Z/precipitation.om",
+   "etag": "\"336ce77b1198f65b3ef84b205059c9c8-41\"",
+   "total": 339483328,
+   "parts": [
+    {
+     "file": "2027010100-worked-example/precipitation.tail.bin",
+     "offset": 339479232,
+     "length": 4096
+    },
+    {
+     "file": "2027010100-worked-example/precipitation.table.bin",
+     "offset": 339481491,
+     "length": 85
+    },
+    {
+     "file": "2027010100-worked-example/precipitation.chunk942292.bin",
+     "offset": 338185473,
+     "length": 12
+    }
+   ],
+   "expected": "2027010100-worked-example/precipitation.expected.json"
+  },
+  {
+   "name": "synthetic/branches0",
+   "source": "made locally",
+   "total": 2952,
+   "parts": [
+    {
+     "file": "synthetic/branches0.om",
+     "offset": 0,
+     "length": 2952
+    }
+   ],
+   "expected": "synthetic/branches0.expected.json"
+  },
+  {
+   "name": "synthetic/branches37",
+   "source": "made locally",
+   "total": 2736,
+   "parts": [
+    {
+     "file": "synthetic/branches37.om",
+     "offset": 0,
+     "length": 2736
+    }
+   ],
+   "expected": "synthetic/branches37.expected.json"
+  },
+  {
+   "name": "synthetic/branches5",
+   "source": "made locally",
+   "total": 2584,
+   "parts": [
+    {
+     "file": "synthetic/branches5.om",
+     "offset": 0,
+     "length": 2584
+    }
+   ],
+   "expected": "synthetic/branches5.expected.json"
+  },
+  {
+   "name": "synthetic/branches6",
+   "source": "made locally",
+   "total": 2608,
+   "parts": [
+    {
+     "file": "synthetic/branches6.om",
+     "offset": 0,
+     "length": 2608
+    }
+   ],
+   "expected": "synthetic/branches6.expected.json"
+  },
+  {
+   "name": "synthetic/offset",
+   "source": "made locally",
+   "total": 1232,
+   "parts": [
+    {
+     "file": "synthetic/offset.om",
+     "offset": 0,
+     "length": 1232
+    }
+   ],
+   "expected": "synthetic/offset.expected.json"
+  },
+  {
+   "name": "synthetic/empty-chunk",
+   "source": "bytes written by hand; library 1.2.0 refuses the empty chunk, its rows follow the rule of the current upstream reader",
+   "total": 128,
+   "parts": [
+    {
+     "file": "synthetic/empty-chunk.om",
+     "offset": 0,
+     "length": 128
+    }
+   ],
+   "expected": "synthetic/empty-chunk.expected.json"
+  }
+ ]
+}

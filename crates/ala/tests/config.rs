@@ -1232,9 +1232,9 @@ fn sources_are_off_until_they_are_switched_on() {
     let (project, lab) = (original("project"), original("lab"));
     let plain = load_valley(&project, &original("valley")).unwrap();
     let plain = format!("{:?}", plain.node.sources);
-    // The wind of the ensembles is loaded with them, the windows of GFS are not.
+    // The wind of the ensembles is loaded with them, the other ways of loading are off.
     assert!(plain.contains("ensemble_wind: true") && plain.contains("gfs_window: false"));
-    assert_eq!((count(&plain), plain.matches(": false").count()), (1, 11));
+    assert_eq!((count(&plain), plain.matches(": false").count()), (1, 12));
 
     let lines = SOURCES.map(|name| [format!("  {name}: false"), format!("  {name}: true")]);
     let changes: Vec<(&str, &str)> = lines.iter().map(|[from, to]| (&**from, &**to)).collect();
@@ -1248,29 +1248,30 @@ fn sources_are_off_until_they_are_switched_on() {
 /// A file of an earlier version has none of these keys and works as before.
 #[test]
 fn ways_of_loading_may_be_left_out_of_the_settings() {
-    let keys = "  ensemble_wind: true\n  gfs_window: false\n";
+    let keys = "  ensemble_wind: true\n  gfs_window: false\n  open_meteo_storage: false\n";
     let file = altered("ways-old", "valley", &[(keys, "")]);
     let sources = load_valley(&original("project"), &file)
         .unwrap()
         .node
         .sources;
-    assert!(sources.ensemble_wind && !sources.gfs_window);
+    assert!(sources.ensemble_wind && !sources.gfs_window && !sources.open_meteo_storage);
     let mirrors = format!("{:?}", sources.mirrors);
     assert_eq!(mirrors.matches("None").count(), 4, "{mirrors}");
 
-    let other = "  ensemble_wind: false\n  gfs_window: true\n";
+    let other = "  ensemble_wind: false\n  gfs_window: true\n  open_meteo_storage: true\n";
     let file = altered("ways-new", "valley", &[(keys, other)]);
     let sources = load_valley(&original("project"), &file)
         .unwrap()
         .node
         .sources;
-    assert!(!sources.ensemble_wind && sources.gfs_window);
+    assert!(!sources.ensemble_wind && sources.gfs_window && sources.open_meteo_storage);
     // The stand has no way out, and the addresses are not for it either.
     let named = format!("{other}  mirrors: {{dwd: [\"https://example.org/\"]}}\n");
     let file = altered("ways-lab", "valley", &[(keys, &named)]);
     let lab = load_valley_in_lab(&original("project"), &file, &original("lab")).unwrap();
     let sources = lab.node.sources;
-    assert!(!sources.gfs_window && sources.mirrors.dwd.is_none());
+    assert!(!sources.gfs_window && !sources.open_meteo_storage);
+    assert!(sources.mirrors.dwd.is_none());
 }
 
 #[test]

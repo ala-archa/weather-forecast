@@ -1,12 +1,15 @@
-//! Loads a run of IFS on its native grid from the Single Runs API of Open-Meteo.
+//! Loads a run of IFS on its native grid from Open-Meteo: from its Single Runs API or from
+//! its files, see `storage`.
 //!
-//! Every request gives the nearest node of the grid with all variables and hours. A run
-//! is kept only when all nodes have come and agree with each other.
+//! Every request to the API gives the nearest node of the grid with all variables and hours.
+//! A run is kept only when all nodes have come and agree with each other.
 
+pub mod storage;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,7 @@ use thiserror::Error;
 use tokio::task::{JoinError, spawn_blocking};
 use url::Url;
 
+use ala::config::ValleySources;
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, GeometryError, HeightCorrection, Interval, Level,
     Origin, Sha256Digest, SourceId, SourceUnit, Statistic, SurfaceNode, TimeError, Timing,
@@ -25,8 +29,9 @@ use ala::store::{
     Admission, Catalog, CatalogError, Purpose, SnapshotStore, StoreError, TrafficError,
 };
 
-use super::{Now, Report};
-use crate::download::{Ask, DownloadError, Failed, Route};
+use super::om::OmError;
+use super::{Now, OPEN_METEO_STORAGE, Report, provider};
+use crate::download::{Ask, DownloadError, Downloader, Failed, Provider, Route};
 
 pub const SOURCE: &str = "ifs_o1280";
 pub const URL: &str = "https://single-runs-api.open-meteo.com/v1/forecast";
@@ -211,9 +216,11 @@ pub enum LoadError {
     Run,
     #[error("the time is not known")]
     Clock,
-    /// It is the same status for both.
-    #[error("the provider does not have the run yet or refuses the request")]
+    #[error("the provider does not have the run yet")]
     Unavailable,
+    /// One that it surely must have is not there either.
+    #[error("the provider refuses the request for any run")]
+    Unknown,
     #[error("{url}: {source}")]
     Download { url: String, source: Box<Failed> },
     #[error("{url}: {source}")]
@@ -263,6 +270,33 @@ pub enum AnswerError {
     Node(f64, f64),
     #[error("the node {0}, {1} is not the nearest one")]
     Far(f64, f64),
+    #[error(transparent)]
+    File(#[from] OmError),
+    #[error(transparent)]
+    Time(#[from] TimeError),
+    #[error("{0} {1} is not possible")]
+    Impossible(f64, &'static str),
+    #[error("{name} at +{lead_h} h: {reason}")]
+    Values {
+        name: &'static str,
+        lead_h: usize,
+        reason: String,
+    },
+}
+
+impl LoadError {
+    /// Whether the other way to the same run may be better. The budget and the disk are
+    /// common to both.
+    fn is_of_way(&self) -> bool {
+        match self {
+            Self::Download { source, .. } => !matches!(
+                source.error,
+                DownloadError::Clock | DownloadError::Traffic(_)
+            ),
+            Self::Unknown | Self::Answer { .. } | Self::Conflict(_) => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -319,6 +353,9 @@ struct Received {
     /// By the index in the grid, several requests may give the same one.
     nodes: BTreeMap<u32, Node>,
     leads: u32,
+    /// How far the values may be from those before the rounding, by the variable and the
+    /// lead.
+    errors: Vec<Vec<f64>>,
     description: Vec<u8>,
     uri: String,
     first_seen: UtcInstant,
@@ -330,7 +367,25 @@ struct Keeper {
     catalog: Catalog,
 }
 
+/// Both give the same values of the same nodes, up to the rounding. So the source and the
+/// access in the catalog are the same too, and only the parser tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Api,
+    Storage,
+}
+
+impl Way {
+    fn parser(self) -> &'static str {
+        match self {
+            Self::Api => PARSER,
+            Self::Storage => storage::PARSER,
+        }
+    }
+}
+
 pub struct Loader {
+    way: Way,
     route: Route,
     source: SourceId,
     keeper: Arc<Mutex<Keeper>>,
@@ -346,10 +401,19 @@ impl Loader {
         now: Now,
     ) -> Self {
         Self {
+            way: Way::Api,
             route,
             source,
             keeper: Arc::new(Mutex::new(Keeper { store, catalog })),
             now,
+        }
+    }
+
+    /// The address is that of the files then.
+    fn by_files(self) -> Self {
+        Self {
+            way: Way::Storage,
+            ..self
         }
     }
 
@@ -361,8 +425,9 @@ impl Loader {
         let known = self.known(run).await?;
         let all = expected(run, LAST_LEAD_H + 1)?.len();
         let is_whole = |one: &FieldRecord| {
-            let same = known.iter().filter(|other| other.geometry == one.geometry);
-            same.count() == all
+            let same =
+                |other: &&FieldRecord| other.geometry == one.geometry && other.parser == one.parser;
+            known.iter().filter(same).count() == all
         };
         if known.iter().any(is_whole) {
             return Ok(Report {
@@ -370,15 +435,25 @@ impl Loader {
                 ..Report::default()
             });
         }
-        let received = self.receive(run).await?;
+        let received = match self.way {
+            Way::Api => self.receive(run).await?,
+            Way::Storage => self.receive_files(run).await?,
+        };
         self.keep(run, received, known).await
     }
 
     /// Whether the provider has a run. One that it surely must have tells apart a run that
     /// is not there yet and a request that has become wrong.
     pub async fn has(&self, run: UtcSecond) -> Result<bool, LoadError> {
-        match self.body(&request(&self.route.base, CENTRE, run)).await {
-            Ok(_) => Ok(true),
+        let asked = match self.way {
+            Way::Api => {
+                let url = request(&self.route.base, CENTRE, run);
+                self.body(&url).await.map(|_| ())
+            }
+            Way::Storage => self.touch(run).await,
+        };
+        match asked {
+            Ok(()) => Ok(true),
             Err(LoadError::Unavailable) => Ok(false),
             Err(error) => Err(error),
         }
@@ -390,13 +465,14 @@ impl Loader {
         Ok(self.route.downloader.traffic().usage(now)?.nwp.spent)
     }
 
-    /// Good fields that this version of the code has made.
+    /// Good fields that this version of the code has made, in any way.
     async fn known(&self, run: UtcSecond) -> Result<Vec<FieldRecord>, LoadError> {
         let (keeper, source) = (Arc::clone(&self.keeper), self.source.clone());
         let known = spawn_blocking(move || lock(&keeper).catalog.loaded(&source, run)).await??;
         let known = known.into_iter().map(|one| one.record);
         Ok(known
-            .filter(|record| record.parser == PARSER && record.rejection.is_none())
+            .filter(|record| [PARSER, storage::PARSER].contains(&&*record.parser))
+            .filter(|record| record.rejection.is_none())
             .collect())
     }
 
@@ -458,6 +534,10 @@ impl Loader {
         Ok(Received {
             nodes,
             leads,
+            errors: VARIABLES
+                .iter()
+                .map(|variable| vec![variable.step / 2.0; leads as usize])
+                .collect(),
             uri: format!("{central}#requests={}", Sha256Digest::of(&description)),
             description,
             first_seen,
@@ -506,7 +586,8 @@ impl Loader {
         for (number, lead_h, timing) in expected(run, received.leads)? {
             let variable = &VARIABLES[number];
             let is_known = |record: &FieldRecord| {
-                record.geometry == id
+                record.parser == self.way.parser()
+                    && record.geometry == id
                     && record.key.variable == variable.name
                     && record.key.timing == timing
             };
@@ -520,7 +601,8 @@ impl Loader {
                 .map(|node| node.values[number][lead_h as usize])
                 .collect();
             let rejection = variable.rejection(&values);
-            let contents = Excerpt::new(variable.step / 2.0, values)?.encode()?;
+            let contents =
+                Excerpt::new(received.errors[number][lead_h as usize], values)?.encode()?;
             let record = FieldRecord {
                 key: FieldKey {
                     source: self.source.clone(),
@@ -536,7 +618,7 @@ impl Loader {
                 geometry: id,
                 unit: variable.unit,
                 model_version: None,
-                parser: PARSER.to_owned(),
+                parser: self.way.parser().to_owned(),
                 uri: received.uri.clone(),
                 published_at: None,
                 first_seen: received.first_seen,
@@ -569,6 +651,59 @@ impl Loader {
         })
         .await?
     }
+}
+
+/// Ways to the runs in the order of the attempts: the files, when they are switched on, and
+/// then the API.
+pub fn loaders(
+    sources: &ValleySources,
+    (downloader, api): (&Arc<Downloader>, &Arc<Provider>),
+    open: impl Fn() -> Result<(SnapshotStore, Catalog), Box<dyn StdError>>,
+    now: &Now,
+) -> Result<Vec<Loader>, Box<dyn StdError>> {
+    let loader = |provider: Arc<Provider>, base: &str| {
+        let route = Route {
+            downloader: Arc::clone(downloader),
+            provider,
+            base: Url::parse(base)?,
+        };
+        let (store, catalog) = open()?;
+        let now = Arc::clone(now);
+        Ok::<_, Box<dyn StdError>>(Loader::new(route, SOURCE.parse()?, store, catalog, now))
+    };
+    let mut ways = Vec::new();
+    if sources.open_meteo_storage {
+        ways.push(loader(provider(OPEN_METEO_STORAGE), storage::URL)?.by_files());
+    }
+    ways.push(loader(Arc::clone(api), URL)?);
+    Ok(ways)
+}
+
+/// Loads the run in the first way that works. None of them adds to what another one has
+/// brought. A run that is not published yet is awaited, whatever the other way has.
+pub async fn load(
+    ways: &[Loader],
+    run: UtcSecond,
+    tell: impl Fn(String),
+) -> Result<Report, LoadError> {
+    let mut ways = ways.iter().peekable();
+    while let Some(way) = ways.next() {
+        let mut result = way.load(run).await;
+        if let Err(LoadError::Unavailable) = result {
+            result = match way.has(run.checked_add(-RUN_PERIOD_S)?).await {
+                Ok(true) => result,
+                Ok(false) => Err(LoadError::Unknown),
+                Err(error) => Err(error),
+            };
+        }
+        match result {
+            Err(error) if error.is_of_way() && ways.peek().is_some() => {
+                tell(format!("the API replaces the files of {run}: {error}"));
+            }
+            result => return result,
+        }
+    }
+    Err(LoadError::Unknown)
 }
 
 /// Fields of so many first hours: the number of the variable, the lead and the time.
