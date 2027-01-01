@@ -13,6 +13,7 @@ pub static AIFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: AIFS_COLUMN.source,
     grid: IFS025.grid,
     bases: IFS025.bases,
+    window: None,
     provider: IFS025.provider,
     publisher: Publisher::Ecmwf {
         class: "ai",
@@ -27,6 +28,7 @@ pub static AIFS025: LazyLock<Product> = LazyLock::new(|| Product {
     path,
     surface: geopotential_of_ground(),
     variables: variables(),
+    winds: &[],
 });
 
 /// Precipitation, snow and clouds are not in the units of IFS.

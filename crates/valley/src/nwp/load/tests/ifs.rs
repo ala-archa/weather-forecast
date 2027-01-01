@@ -49,6 +49,7 @@ pub(super) fn near(name: &'static str, lead_h: u32) -> Message {
         member: None,
         west: 180_000_000,
         value,
+        is_window: false,
     }
 }
 

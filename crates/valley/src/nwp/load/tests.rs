@@ -20,6 +20,7 @@ use crate::download::{Downloader, Provider};
 
 mod aifs;
 pub(crate) mod gefs;
+mod gfs_window;
 pub(crate) mod ifs;
 pub(crate) mod ifs_ens;
 
@@ -48,6 +49,8 @@ pub(crate) struct Message {
     member: Option<u8>,
     west: u32,
     value: f32,
+    /// Cut to the area by the service, its rows go from south to north.
+    is_window: bool,
 }
 
 impl Message {
@@ -84,6 +87,7 @@ impl Message {
             member: None,
             west: 0,
             value,
+            is_window: false,
         }
     }
 
@@ -109,6 +113,7 @@ impl Message {
             member: None,
             west: 0,
             value,
+            is_window: false,
         }
     }
 
@@ -160,17 +165,24 @@ impl Message {
         let east = (self.west + 359_750_000) % (360 * degree);
         // South is a sign and a size.
         let south = 0x8000_0000 | (90 * degree);
+        let (size, first, last, mode) = if self.is_window {
+            let (west, east) = (self.west + 72_750_000, self.west + 76_250_000);
+            ([15, 15], [40_750_000, west], [44_250_000, east], 0x40)
+        } else {
+            ([1440, 721], [90 * degree, self.west], [south, east], 0)
+        };
+        let count = size[0] * size[1];
         let grid = section(
             3,
             &[
                 &[0],
-                &whole(&[721 * 1440]),
+                &whole(&[count]),
                 &[0, 0, 0, 0, 6],
                 &[0; 15],
-                &whole(&[1440, 721, 0, u32::MAX, 90 * degree, self.west]),
+                &whole(&[size[0], size[1], 0, u32::MAX, first[0], first[1]]),
                 &[48],
-                &whole(&[south, east, 250_000, 250_000]),
-                &[0],
+                &whole(&[last[0], last[1], 250_000, 250_000]),
+                &[mode],
             ],
         );
         let template = match (self.member, statistic) {
@@ -205,7 +217,7 @@ impl Message {
         let packing = section(
             5,
             &[
-                &whole(&[721 * 1440]),
+                &whole(&[count]),
                 &[0, 0],
                 &self.value.to_be_bytes(),
                 &[0; 6],
@@ -258,9 +270,45 @@ pub(crate) struct Site {
     /// Answers with this status to everything that has the text in its path.
     pub broken: Option<(&'static str, &'static str)>,
     pub asked: Vec<String>,
+    /// Files that the service with the windows has, by their names.
+    windows: BTreeMap<String, Vec<Message>>,
+    /// Given instead of a window for what has this text in its address.
+    pub page: Option<(&'static str, Vec<u8>)>,
 }
 
 impl Site {
+    /// The same file at the service that cuts it.
+    pub fn publish_window(&mut self, hour: u8, lead_h: u32, messages: &[Message]) {
+        let name = format!("gfs.t{hour:02}z.pgrb2.0p25.f{lead_h:03}");
+        let windows = messages.iter().map(|one| Message {
+            hour,
+            is_window: true,
+            ..one.clone()
+        });
+        self.windows.insert(name, windows.collect());
+    }
+
+    /// Every combination of the names and the levels that the file has, like the service.
+    fn window(&self, query: &str) -> Option<Vec<u8>> {
+        let asked: Vec<&str> = query.split('&').collect();
+        let is_asked = |kind: &str, name: &str| {
+            let wanted = format!("{kind}_{}=on", name.replace(' ', "_"));
+            asked.contains(&&*wanted)
+        };
+        let name = asked.iter().find_map(|one| one.strip_prefix("file="))?;
+        let area = [
+            "subregion=",
+            "toplat=44.25",
+            "leftlon=72.75",
+            "rightlon=76.25",
+            "bottomlat=40.75",
+        ];
+        assert!(area.iter().all(|one| asked.contains(one)), "{query}");
+        let found = self.windows.get(name)?.iter();
+        let found = found.filter(|one| is_asked("var", one.name) && is_asked("lev", &one.place));
+        Some(found.flat_map(Message::bytes).collect())
+    }
+
     pub fn publish(&mut self, hour: u8, lead_h: u32, messages: &[Message]) {
         let path = format!("/gfs.20261229/{hour:02}/atmos/gfs.t{hour:02}z.pgrb2.0p25.f{lead_h:03}");
         self.publish_at(path, hour, messages);
@@ -285,11 +333,15 @@ impl Site {
         {
             return answer(status, String::new(), b"");
         }
-        let Some(body) = self
-            .stale
-            .remove(path)
-            .or_else(|| self.files.get(path).cloned())
-        else {
+        let window = path.split_once('?').map(|(_, query)| match &self.page {
+            Some((part, page)) if query.contains(part) => Some(page.clone()),
+            _ => self.window(query),
+        });
+        let file = |site: &mut Self| {
+            let stale = site.stale.remove(path);
+            stale.or_else(|| site.files.get(path).cloned())
+        };
+        let Some(body) = window.unwrap_or_else(|| file(self)) else {
             return answer("404 Not Found", String::new(), b"");
         };
         let tag = format!("ETag: \"{}\"\r\n", Sha256Digest::of(&body));
@@ -406,6 +458,15 @@ impl Stand {
     }
 
     fn loader(&self, clock: Now, last_lead_h: u32) -> Arc<Loader> {
+        self.loader_of(clock, last_lead_h, |loader| loader)
+    }
+
+    fn loader_of(
+        &self,
+        clock: Now,
+        last_lead_h: u32,
+        set_up: impl FnOnce(Loader) -> Loader,
+    ) -> Arc<Loader> {
         let limits = Limits {
             all: 2_000_000_000,
             nwp: 1_900_000_000,
@@ -426,7 +487,7 @@ impl Stand {
             clock,
         )
         .unwrap();
-        Arc::new(loader)
+        Arc::new(set_up(loader))
     }
 
     fn load(&self, last_lead_h: u32) -> Report {

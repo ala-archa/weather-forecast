@@ -8,8 +8,8 @@ use super::*;
 
 /// Members with their control, fields of the lead 0 and of all the others.
 const MEMBERS: usize = 31;
-const START: usize = 4;
-const LATER: usize = 5;
+const START: usize = 3;
+const LATER: usize = 4;
 
 /// Everything that a file of a member has at a lead, with the rain of its window.
 pub(crate) fn messages(member: u8, lead_h: u32, rain: f32) -> Vec<Message> {
@@ -82,12 +82,14 @@ fn members_keep_their_numbers_and_sums() {
     let all: Vec<u16> = (0..31).collect();
     for (name, timing) in [
         ("TMP", at(0)),
-        ("GUST", at(9)),
+        ("VGRD", at(9)),
         ("UGRD", at(6)),
         ("APCP", over(6, 9, Statistic::Sum)),
     ] {
         assert_eq!(members(&fields, name, timing), all, "{name}");
     }
+    // The files have gusts of a moment, which nobody needs.
+    assert!(fields.iter().all(|one| one.record.key.variable != "GUST"));
     let mut totals = Vec::new();
     for one in &fields {
         let (record, key) = (&one.record, &one.record.key);
@@ -161,7 +163,7 @@ fn absent_and_mixed_up_members_are_named() {
     let without =
         |absent: &[u16]| -> Vec<u16> { (0..31).filter(|one| !absent.contains(one)).collect() };
     assert_eq!(members(&fields, "TMP", at(3)), without(&[5, 17]));
-    assert_eq!(members(&fields, "GUST", at(3)), without(&[17]));
+    assert_eq!(members(&fields, "VGRD", at(3)), without(&[17]));
 
     // Only what is absent is asked for later.
     stand.site().files.insert(late, file);
@@ -187,7 +189,14 @@ fn list_of_fields_is_that_of_the_specification() {
         format!("{}:{}", key.parameter, key.level)
     };
     let labels: Vec<String> = GEFS025.variables.iter().map(label).collect();
-    assert_eq!(ours["surface"], serde_json::json!(labels));
+    // Without the gusts of a moment, the forecast never reads them.
+    let mut specified = ours["surface"].as_array().unwrap().clone();
+    specified.retain(|one| one != "GUST:surface");
+    assert_eq!(
+        specified.len() + 1,
+        ours["surface"].as_array().unwrap().len()
+    );
+    assert_eq!(serde_json::json!(specified), serde_json::json!(labels));
     let members = GEFS025.members.files();
     assert_eq!(ours["members"]["first"], members[0].unwrap());
     assert_eq!(ours["members"]["last"], members[30].unwrap());
@@ -213,4 +222,75 @@ fn list_of_fields_is_that_of_the_specification() {
     let stand = Stand::empty("gefs-hours", &GEFS025);
     let wrong = stand.try_load("2026-12-29T06:00:00Z", 0);
     assert!(matches!(wrong, Err(LoadError::Run(12))));
+}
+
+/// Names of the variables that are kept of the first run.
+fn kept(stand: &Stand) -> BTreeSet<String> {
+    let fields = stand.fields(RUN).into_iter();
+    fields.map(|one| one.record.key.variable).collect()
+}
+
+#[test]
+fn run_is_whole_without_the_wind_of_its_members() {
+    let stand = stand("gefs-windless", &[0, 3, 6]);
+    let windless = || stand.loader_of(Arc::new(now), 6, Loader::without_wind);
+    let run: UtcSecond = RUN.parse().unwrap();
+    let plan = block_on(windless().plan(run)).unwrap().unwrap();
+    assert_eq!(plan.fields.keys().collect::<Vec<_>>(), [&"APCP", &"TMP"]);
+    let report = block_on(windless().load(run)).unwrap();
+    assert!(report.is_complete(), "{report:?}");
+    assert_eq!(report.new, MEMBERS * (3 + 2));
+    assert_eq!(
+        kept(&stand),
+        ["APCP", "HGT", "TMP"].map(str::to_owned).into()
+    );
+
+    // Neither setting asks for anything more, also after the wind is wanted again.
+    stand.site().asked.clear();
+    for set_up in [Loader::without_wind, |loader| loader] {
+        let loader = stand.loader_of(Arc::new(now), 6, set_up);
+        assert_eq!(block_on(loader.plan(run)).unwrap(), Some(Plan::default()));
+        let report = block_on(loader.load(run)).unwrap();
+        assert!(report.is_complete() && report.new == 0, "{report:?}");
+    }
+    assert!(stand.site().asked.is_empty());
+}
+
+/// The setting changes while the run is coming.
+#[test]
+fn wind_of_a_run_that_is_half_here_is_not_loaded_without_need() {
+    let stand = stand("gefs-wind-off", &[0, 3]);
+    let run: UtcSecond = RUN.parse().unwrap();
+    assert!(!stand.load(6).is_complete());
+    for member in 0..31 {
+        publish(&stand, member, 6, &messages(member, 6, rain(member, 6)));
+    }
+    let loader = stand.loader_of(Arc::new(now), 6, Loader::without_wind);
+    let report = block_on(loader.load(run)).unwrap();
+    assert!(report.is_complete(), "{report:?}");
+    let fields = stand.fields(RUN);
+    assert_eq!(members(&fields, "TMP", at(6)).len(), MEMBERS);
+    assert_eq!(members(&fields, "UGRD", at(3)).len(), MEMBERS);
+    assert!(members(&fields, "UGRD", at(6)).is_empty());
+}
+
+/// A load that has stopped in the middle of its first files is not a run without wind.
+#[test]
+fn wind_that_has_not_come_yet_is_still_awaited() {
+    let stand = Stand::empty("gefs-wind-late", &GEFS025);
+    for member in 0..31 {
+        let mut all = messages(member, 0, 0.0);
+        if member < 4 {
+            all.retain(|one| !["UGRD", "VGRD"].contains(&one.name));
+            publish(&stand, member, 0, &all);
+        }
+    }
+    let report = stand.load(0);
+    assert_eq!((report.new, report.failures.len()), (4, 2 * 4));
+    for member in 0..31 {
+        publish(&stand, member, 0, &messages(member, 0, 0.0));
+    }
+    let report = stand.load(0);
+    assert!(report.is_complete(), "{report:?}");
+    assert_eq!(members(&stand.fields(RUN), "UGRD", at(0)).len(), MEMBERS);
 }

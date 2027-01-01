@@ -17,8 +17,11 @@ pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {
     grid: IFS_GRID,
     bases: &[
         "https://data.ecmwf.int/forecasts/",
+        // Both are copies of the same bytes, but the one at AWS often asks to slow down.
+        "https://storage.googleapis.com/ecmwf-open-data/",
         "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/",
     ],
+    window: None,
     provider: "ecmwf",
     publisher: Publisher::Ecmwf {
         class: "od",
@@ -33,6 +36,7 @@ pub static IFS025: LazyLock<Product> = LazyLock::new(|| Product {
     path,
     surface: geopotential_of_ground(),
     variables: variables(),
+    winds: &[],
 });
 
 /// The levels of pressure have a geopotential of the same name.

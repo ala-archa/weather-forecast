@@ -14,9 +14,9 @@ use ala::node::{Node, SharedClock};
 use ala::store::{Catalog, Limits, Scenes, SnapshotStore, Traffic};
 use ala::wire::Moment;
 
-use crate::download::{Downloader, Route};
+use crate::download::{Downloader, Provider, Route};
 use crate::nwp::{
-    DWD, LAST_LEAD_H, Loader, Now, OPEN_METEO, Report, icon, open_meteo, product, products,
+    self, DWD, LoadError, Loader, Now, OPEN_METEO, Report, icon, open_meteo, product, products,
     provider as provider_of,
 };
 use crate::satellite::{self, viirs};
@@ -73,32 +73,45 @@ fn load(
     }
     let run = time(run)?;
     let (_node, downloader, now) = start(config)?;
-    let route = |provider: &str, base: &str| {
+    let route = |provider: Arc<Provider>, base: &str| {
         Ok::<_, url::ParseError>(Route {
-            downloader,
-            provider: provider_of(provider),
+            downloader: Arc::clone(&downloader),
+            provider,
             base: Url::parse(base)?,
         })
     };
     let (root, mode) = (&config.node.root, config.node.mode);
-    let store = SnapshotStore::open(root, mode)?;
-    let catalog = Catalog::open(root, mode)?;
+    let open = || {
+        let store = SnapshotStore::open(root, mode)?;
+        Ok::<_, Box<dyn Error>>((store, Catalog::open(root, mode)?))
+    };
+    let sources = &config.node.sources;
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
     let (report, spent) = if let Some(product) = product {
-        let route = route(product.provider, product.bases[0])?;
-        let loader = Loader::new(route, product, LAST_LEAD_H, store, catalog, now)?;
-        let loader = Arc::new(loader);
-        let report = runtime.block_on(loader.load(run));
-        let spent = loader.spent().map_err(|error| error.to_string());
-        (report.map_err(Into::into), spent)
+        let ways = (&downloader, &provider_of(product.provider));
+        let hosts = nwp::loaders(sources, product, ways, open, &now)?;
+        let load = |host: &Arc<Loader>| (runtime.block_on(host.load(run)), host.is_window());
+        let report = first_good(&hosts, load);
+        (report, spent_of(hosts.first().map(|one| one.spent())))
     } else if source == icon::SOURCE {
-        let route = route(DWD, icon::HOST)?;
-        let loader = Arc::new(icon::loader(route, store, catalog, now)?);
-        let report = runtime.block_on(icon::load(&loader, run));
-        let spent = loader.spent().map_err(|error| error.to_string());
-        (report.map_err(Into::into), spent)
+        let provider = provider_of(DWD);
+        let mut hosts = Vec::new();
+        for base in nwp::icon_bases(&sources.mirrors) {
+            let route = route(Arc::clone(&provider), &base)?;
+            let (store, catalog) = open()?;
+            hosts.push(Arc::new(icon::loader(
+                route,
+                store,
+                catalog,
+                Arc::clone(&now),
+            )?));
+        }
+        let load = |host: &Arc<icon::Loader>| (runtime.block_on(icon::load(host, run)), false);
+        let report = first_good(&hosts, load);
+        (report, spent_of(hosts.first().map(|one| one.spent())))
     } else {
-        let route = route(OPEN_METEO, open_meteo::URL)?;
+        let route = route(provider_of(OPEN_METEO), open_meteo::URL)?;
+        let (store, catalog) = open()?;
         let loader = open_meteo::Loader::new(route, source.parse()?, store, catalog, now);
         let report = runtime.block_on(loader.load(run));
         let spent = loader.spent().map_err(|error| error.to_string());
@@ -109,6 +122,40 @@ fn load(
         Err(error) => eprintln!("valley: traffic is not known: {error}"),
     }
     report
+}
+
+fn spent_of(spent: Option<Result<u64, LoadError>>) -> Result<u64, String> {
+    let spent = spent.ok_or("no host is known")?;
+    spent.map_err(|error| error.to_string())
+}
+
+/// Asks every next host only for what the others have not given. An answer of the service
+/// with the windows, whatever it is, says nothing about the whole files.
+fn first_good<L>(
+    hosts: &[L],
+    load: impl Fn(&L) -> (Result<Report, LoadError>, bool),
+) -> Result<Report, Box<dyn Error>> {
+    let mut new = 0;
+    for (number, host) in hosts.iter().enumerate() {
+        let (mut result, is_window) = load(host);
+        let (is_enough, reason) = match &mut result {
+            Ok(report) => {
+                report.new += new;
+                new = report.new;
+                let is_enough = report.is_complete() || !is_window && !report.is_of_host();
+                let reason = report.stopped.as_ref().map(ToString::to_string);
+                let failure = || report.failures.first().map(|one| one.reason.clone());
+                (is_enough, reason.or_else(failure))
+            }
+            Err(error) => (!is_window && !error.is_of_host(), Some(error.to_string())),
+        };
+        if is_enough || number + 1 == hosts.len() {
+            return result.map_err(Into::into);
+        }
+        let reason = reason.unwrap_or_else(|| "not everything is there".to_owned());
+        eprintln!("valley: the next host is asked for the rest: {reason}");
+    }
+    Err("no host is known".into())
 }
 
 /// Lets a host be asked again after it has refused access, when the reason is known and
@@ -274,5 +321,46 @@ fn tell(report: &Report) {
     }
     if let Some(error) = &report.stopped {
         eprintln!("stopped: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a host is and which load of it is the last one.
+    fn ask(hosts: &[(&str, bool)]) -> (Result<usize, String>, usize) {
+        let asked = std::cell::Cell::new(0);
+        let found = first_good(hosts, |(what, is_window)| {
+            asked.set(asked.get() + 1);
+            let mut report = Report {
+                new: 2,
+                ..Report::default()
+            };
+            let result = match *what {
+                "good" => Ok(report),
+                "broken" => {
+                    report.stopped = Some(LoadError::Useless);
+                    Ok(report)
+                }
+                "early" => Err(LoadError::Unpublished),
+                _ => Err(LoadError::Useless),
+            };
+            (result, *is_window)
+        });
+        let found = found.map(|report| report.new);
+        (found.map_err(|error| error.to_string()), asked.get())
+    }
+
+    #[test]
+    fn next_host_is_asked_only_when_it_can_help() {
+        let (bad, broken, good) = (("bad", false), ("broken", false), ("good", false));
+        assert_eq!(ask(&[good, good]), (Ok(2), 1));
+        assert_eq!(ask(&[bad, good, good]), (Ok(2), 2));
+        assert_eq!(ask(&[broken, bad, good]), (Ok(4), 3));
+        // All hosts of the whole files publish the same.
+        assert!(matches!(ask(&[("early", false), good]), (Err(_), 1)));
+        assert_eq!(ask(&[("early", true), good]), (Ok(2), 2));
+        assert!(matches!(ask(&[bad, bad]), (Err(_), 2)));
     }
 }

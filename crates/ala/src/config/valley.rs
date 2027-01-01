@@ -4,7 +4,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::Problem;
-use super::check::{Check, has_credentials};
+use super::check::{Check, has_credentials, is_public_name};
 use crate::domain::{Mode, Sha256Digest, StreamId};
 use crate::wire::BLOCK_BYTES;
 
@@ -12,6 +12,8 @@ use crate::wire::BLOCK_BYTES;
 pub(super) const MIN_LINK_BPS: u32 = 80_000;
 /// Between the two speeds of the wind over the relief.
 const MIN_MIXING_MS: f64 = 1.0;
+/// Every one may cost several minutes before the next one is asked.
+const MAX_MIRRORS: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct ValleySettings {
@@ -86,6 +88,34 @@ pub struct ValleySources {
     pub wis2_poll_minutes: u32,
     pub sentinel2: bool,
     pub sentinel2_poll_hours: u32,
+    /// Without it the members of the ensembles are loaded without their wind. Nothing on
+    /// the map needs it, only the chance of a gust in the journal of the hut.
+    #[serde(default = "yes")]
+    pub ensemble_wind: bool,
+    /// GFS is cut to the area by NOMADS, and its whole fields are only the last resort.
+    #[serde(default)]
+    pub gfs_window: bool,
+    #[serde(default)]
+    pub mirrors: Mirrors,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Addresses with the files of the providers, in the order of the attempts. Those that are
+/// not named are the built-in ones.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mirrors {
+    #[serde(default)]
+    pub ecmwf: Option<Vec<String>>,
+    #[serde(default)]
+    pub gfs: Option<Vec<String>>,
+    #[serde(default)]
+    pub gefs: Option<Vec<String>>,
+    #[serde(default)]
+    pub dwd: Option<Vec<String>>,
 }
 
 impl ValleySources {
@@ -102,9 +132,11 @@ impl ValleySources {
             &mut self.isoc,
             &mut self.wis2,
             &mut self.sentinel2,
+            &mut self.gfs_window,
         ] {
             *one = false;
         }
+        self.mirrors = Mirrors::default();
     }
 }
 
@@ -260,6 +292,45 @@ fn check_sources(check: &mut Check<'_>, sources: &ValleySources) {
         sources.sentinel2_poll_hours,
         1..=24,
     );
+    let Mirrors {
+        ecmwf,
+        gfs,
+        gefs,
+        dwd,
+    } = &sources.mirrors;
+    for (name, mirrors) in [("ecmwf", ecmwf), ("gfs", gfs), ("gefs", gefs), ("dwd", dwd)] {
+        if let Some(mirrors) = mirrors {
+            check_mirrors(check, &format!("sources.mirrors.{name}"), mirrors);
+        }
+    }
+}
+
+/// Only what the download of a public file needs: no secrets and no machine nearby.
+fn check_mirrors(check: &mut Check<'_>, field: &str, mirrors: &[String]) {
+    check.range(field, mirrors.len(), 1..=MAX_MIRRORS);
+    let mut seen = Vec::new();
+    for (number, mirror) in mirrors.iter().enumerate() {
+        let field = format!("{field}[{number}]");
+        let Some(url) = check.parsed(&field, Url::parse(mirror)) else {
+            continue;
+        };
+        check.ensure(url.scheme() == "https", &field, "must use https");
+        check.ensure(
+            is_public_name(&url),
+            &field,
+            "must have the public name of a host and not an address",
+        );
+        check.ensure(url.port().is_none(), &field, "must not have a port");
+        check.ensure(
+            !has_credentials(&url) && url.query().is_none() && url.fragment().is_none(),
+            &field,
+            "must not have credentials, query or fragment",
+        );
+        // Otherwise the last part of the path would be lost.
+        check.ensure(url.path().ends_with('/'), &field, "must end with /");
+        check.ensure(!seen.contains(&url), &field, "is repeated");
+        seen.push(url);
+    }
 }
 
 fn check_link(check: &mut Check<'_>, raw: RawLink, mode: Mode) -> Option<ValleyLink> {

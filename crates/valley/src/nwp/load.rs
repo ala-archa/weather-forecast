@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 pub(crate) mod tests;
+mod window;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt::{self, Display};
@@ -28,7 +29,7 @@ use ala::store::{
 
 use super::grib::{GribError, read_message};
 use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
-use super::product::{self, Product, Publisher, Unlike, Variable};
+use super::product::{self, Members, Product, Publisher, Unlike, Variable};
 use crate::download::{Answer, Ask, DownloadError, Failed, Part, Route};
 
 /// That of an ensemble has 2 MB.
@@ -64,6 +65,9 @@ pub enum LoadError {
     Useless,
     #[error("the run is not published yet or any more")]
     Unpublished,
+    /// The whole files may still have the run.
+    #[error("no window of the area: {0}")]
+    NoWindow(String),
     #[error("no model surface: {0}")]
     NoSurface(String),
     #[error("model surface: {0}")]
@@ -84,7 +88,7 @@ impl LoadError {
     /// Whether a copy of the files at another host may still help.
     pub fn is_of_host(&self) -> bool {
         match self {
-            Self::Useless => true,
+            Self::Useless | Self::NoWindow(_) => true,
             Self::Download { source, .. } => source.is_of_host(),
             _ => false,
         }
@@ -169,6 +173,11 @@ pub struct Report {
 }
 
 impl Report {
+    /// Whether another host with the same files may give what is absent here.
+    pub fn is_of_host(&self) -> bool {
+        self.is_broken || self.stopped.as_ref().is_some_and(LoadError::is_of_host)
+    }
+
     pub fn is_complete(&self) -> bool {
         self.failures.is_empty()
             && self.rejected == 0
@@ -235,6 +244,8 @@ struct Run {
     /// The same of the deterministic run that is the control of this ensemble.
     control: Vec<FieldKey>,
     left_out: LeftOut,
+    /// Left out as well, but nobody waits for them.
+    unwanted: LeftOut,
 }
 
 /// One field that is looked for in one file.
@@ -273,6 +284,10 @@ pub struct Loader<P = &'static Product> {
     pub(super) keeper: Mutex<Keeper>,
     now: Now,
     last: Mutex<Option<UtcInstant>>,
+    /// The route leads to the service that cuts the files.
+    is_window: bool,
+    /// Fields that are never loaded.
+    unwanted: LeftOut,
 }
 
 impl<P: Send + Sync + 'static> Loader<P> {
@@ -292,7 +307,13 @@ impl<P: Send + Sync + 'static> Loader<P> {
             keeper: Mutex::new(Keeper { store, catalog }),
             now,
             last: Mutex::new(None),
+            is_window: false,
+            unwanted: &[],
         }
+    }
+
+    pub fn provider(&self) -> &str {
+        self.route.provider.name()
     }
 
     /// Bytes that all models have cost in the last 24 hours.
@@ -360,6 +381,54 @@ impl Loader {
         Ok(Self::of(product, route, what, store, catalog, now))
     }
 
+    /// The route is that of the service with the windows, if the product has one.
+    pub fn by_window(mut self) -> Self {
+        self.is_window = self.product.window.is_some();
+        self
+    }
+
+    pub fn is_window(&self) -> bool {
+        self.is_window
+    }
+
+    /// Loads no wind of the members of an ensemble.
+    pub fn without_wind(mut self) -> Self {
+        self.unwanted = self.product.winds;
+        self
+    }
+
+    /// Fields that a run is whole without. One that was begun without wind also ends
+    /// without it: the forecast reads such a run as it is, and the bytes of the wind are
+    /// for the runs that come.
+    fn unwanted(&self, known: &[FieldRecord]) -> LeftOut {
+        let winds = self.product.winds;
+        if winds.is_empty() || !self.unwanted.is_empty() {
+            return self.unwanted;
+        }
+        let Some(first) = self.product.variables.first() else {
+            return &[];
+        };
+        let has_wind = known.iter().any(|one| winds.contains(&&*one.key.variable));
+        // A file that was read only in part has no wind either, there may be one in every
+        // worker.
+        let files: HashSet<_> = known
+            .iter()
+            .filter(|one| one.key.variable == first.name)
+            .map(|one| {
+                let member = match self.product.members {
+                    Members::Together(_) => None,
+                    _ => one.key.member,
+                };
+                (member, one.key.timing)
+            })
+            .collect();
+        if has_wind || files.len() <= 2 * IN_FLIGHT {
+            &[]
+        } else {
+            winds
+        }
+    }
+
     fn check_start(&self, start: UtcSecond) -> Result<(), LoadError> {
         let period_h = self.product.run_period_h;
         if start.unix() % (i64::from(period_h) * 3600) != 0 {
@@ -381,6 +450,11 @@ impl Loader {
             return Err(no_control(control).into());
         }
         let known = self.known(product, start)?;
+        let unwanted = self.unwanted(&known);
+        let wanted = || {
+            let all = product.variables.iter();
+            all.filter(|one| !unwanted.contains(&one.name))
+        };
         let known: HashSet<_> = known
             .iter()
             .map(|one| {
@@ -403,7 +477,7 @@ impl Loader {
                     if product.control.is_some() && member == Some(0) {
                         continue;
                     }
-                    for variable in &product.variables {
+                    for variable in wanted() {
                         for periods in variable.wanted(lead_h) {
                             let times = periods.iter().map(|one| product::timing(start, *one));
                             let times = times.collect::<Result<Vec<_>, _>>();
@@ -431,6 +505,10 @@ impl Loader {
         let Some((lead_h, file)) = sample else {
             return Ok(Some(plan));
         };
+        if self.is_window {
+            // There is no index, and a request costs as much as the data.
+            return Ok(None);
+        }
         let (_, index_url) = self.urls(start, lead_h, file)?;
         let Some((index, ..)) = self.index(&index_url).await? else {
             return Ok(None);
@@ -438,7 +516,7 @@ impl Loader {
         // The control may be absent, all the others are alike.
         let member = product.members.of_file(file).last().copied().flatten();
         let mut sizes: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
-        for variable in &product.variables {
+        for variable in wanted() {
             for periods in variable.wanted(lead_h) {
                 let wish = Wish {
                     variable,
@@ -473,6 +551,9 @@ impl Loader {
         left_out: LeftOut,
     ) -> Result<Report, LoadError> {
         self.check_start(start)?;
+        if self.is_window {
+            self.check_age(start)?;
+        }
         let run = Arc::new(self.prepare(start, left_out).await?);
         let step = usize::try_from(self.product.step_h).unwrap_or(usize::MAX);
         let leads = (0..=self.last_lead_h).step_by(step);
@@ -484,7 +565,9 @@ impl Loader {
             report: Report::default(),
         }));
         let mut workers = JoinSet::new();
-        for _ in 0..IN_FLIGHT {
+        // The service answers one question at a time.
+        let workers_count = if self.is_window { 1 } else { IN_FLIGHT };
+        for _ in 0..workers_count {
             let (loader, run) = (Arc::clone(self), Arc::clone(&run));
             let progress = Arc::clone(&progress);
             workers.spawn(async move { loader.work(&run, &progress).await });
@@ -528,7 +611,11 @@ impl Loader {
                 continue;
             }
             let mut file = Report::default();
-            let result = self.file(run, (lead_h, member), &wishes, &mut file).await;
+            let result = if self.is_window {
+                self.window_file(run, lead_h, &wishes, &mut file).await
+            } else {
+                self.file(run, (lead_h, member), &wishes, &mut file).await
+            };
             let mut progress = lock(progress);
             if file.new > 0 {
                 progress.useless = 0;
@@ -579,6 +666,7 @@ impl Loader {
             (None, None) => self.surface(start).await?,
             (None, Some(control)) => return Err(no_control(control)),
         };
+        let unwanted = self.unwanted(&known);
         let keys = |records: Vec<FieldRecord>| records.into_iter().map(|one| one.key).collect();
         Ok(Run {
             start,
@@ -588,6 +676,7 @@ impl Loader {
             known: keys(known),
             control: keys(control),
             left_out,
+            unwanted,
         })
     }
 
@@ -600,7 +689,7 @@ impl Loader {
             .map(|one| one.record)
             // A new version of the code has to read the messages again, and instead of
             // damaged values the provider may have others.
-            .filter(|record| record.parser == product.parser && record.rejection.is_none())
+            .filter(|record| product.has_made(&record.parser) && record.rejection.is_none())
             .collect())
     }
 
@@ -630,19 +719,25 @@ impl Loader {
             },
             other => LoadError::NoSurface(other.to_string()),
         };
-        let (url, index_url) = self.urls(start, 0, member)?;
-        let (index, _, first_seen) = self
-            .index(&index_url)
-            .await
-            .map_err(no_surface)?
-            .ok_or(LoadError::Unpublished)?;
-        let (range, periods) = find(self.product, &index, &wish, start)
-            .map_err(|error| LoadError::NoSurface(error.to_string()))?;
-        let (answer, received_at) = self.message(&url, range, None).await.map_err(no_surface)?;
-        let cut = self
-            .cut(&answer, &wish, start, periods)
-            .await
-            .map_err(no_surface)?;
+        let (cut, uri, times) = if self.is_window {
+            self.window_surface(start, &wish).await?
+        } else {
+            let (url, index_url) = self.urls(start, 0, member)?;
+            let (index, _, first_seen) = self
+                .index(&index_url)
+                .await
+                .map_err(no_surface)?
+                .ok_or(LoadError::Unpublished)?;
+            let (range, periods) = find(self.product, &index, &wish, start)
+                .map_err(|error| LoadError::NoSurface(error.to_string()))?;
+            let (answer, received_at) =
+                self.message(&url, range, None).await.map_err(no_surface)?;
+            let cut = self
+                .cut(&answer, &wish, start, periods)
+                .await
+                .map_err(no_surface)?;
+            (cut, part_of(&url, range), (first_seen, received_at))
+        };
         if let Some(reason) = cut.rejection {
             return Err(LoadError::NoSurface(reason));
         }
@@ -664,6 +759,7 @@ impl Loader {
             })
             .collect::<Result<Vec<_>, LoadError>>()?;
         let geometry = Geometry::new(nodes, HeightCorrection::None)?;
+        let geometry = self.familiar(geometry, cut.excerpt.packing_error())?;
         lock(&self.keeper).catalog.put_geometry(&geometry)?;
         let run = Run {
             start,
@@ -673,16 +769,10 @@ impl Loader {
             known: Vec::new(),
             control: Vec::new(),
             left_out: &[],
+            unwanted: &[],
         };
         let taken = self
-            .describe(
-                &run,
-                (&wish, cut.period),
-                (&url, range),
-                (first_seen, received_at),
-                &cut.excerpt,
-                None,
-            )
+            .describe(&run, (&wish, cut.period), uri, times, &cut.excerpt, None)
             .map_err(no_surface)?;
         self.keep(vec![taken]).await?;
         Ok(run.geometry)
@@ -702,7 +792,7 @@ impl Loader {
         let mut known = 0;
         let mut wishes = Vec::new();
         for variable in &self.product.variables {
-            if run.left_out.contains(&variable.name) {
+            if run.left_out.contains(&variable.name) || run.unwanted.contains(&variable.name) {
                 continue;
             }
             for periods in variable.wanted(lead_h) {
@@ -865,17 +955,11 @@ impl Loader {
             version.clone_from(&answer.version);
         }
         let cut = self.cut(&answer, wish, run.start, periods).await?;
-        let is_same_place = |((index, place), node): (&(u32, LonLat), &SurfaceNode)| {
-            (*index, place.lat, place.lon) == (node.index, node.lat, node.lon)
-        };
-        let nodes = run.geometry.nodes();
-        if cut.nodes.len() != nodes.len() || !cut.nodes.iter().zip(nodes).all(is_same_place) {
-            return Err(FieldError::Unlike("other nodes".to_owned()));
-        }
+        check_nodes(&cut, run)?;
         self.describe(
             run,
             (wish, cut.period),
-            (url, range),
+            part_of(url, range),
             (first_seen, received_at),
             &cut.excerpt,
             cut.rejection,
@@ -886,14 +970,13 @@ impl Loader {
         &self,
         run: &Run,
         (wish, period): (&Wish, Period),
-        (url, range): (&Url, ByteRange),
+        uri: String,
         (first_seen, received_at): (UtcInstant, UtcInstant),
         excerpt: &Excerpt,
         rejection: Option<String>,
     ) -> Result<Taken, FieldError> {
         let variable = wish.variable;
         let contents = excerpt.encode()?;
-        let last = range.offset + (range.length - 1);
         let timing = product::timing(run.start, period).map_err(LoadError::from)?;
         let record = FieldRecord {
             key: FieldKey {
@@ -910,8 +993,8 @@ impl Loader {
             geometry: run.id,
             unit: variable.unit(),
             model_version: None,
-            parser: self.product.parser.to_owned(),
-            uri: format!("{url}#bytes={}-{last}", range.offset),
+            parser: self.parser().to_owned(),
+            uri,
             published_at: None,
             first_seen,
             received_at,
@@ -995,6 +1078,25 @@ impl Loader {
         let (file, index) = self.product.paths(run, lead_h, member);
         let base = &self.route.base;
         Ok((base.join(&file)?, base.join(&index)?))
+    }
+}
+
+/// Address of a part of a file.
+fn part_of(url: &Url, range: ByteRange) -> String {
+    let last = range.offset + (range.length - 1);
+    format!("{url}#bytes={}-{last}", range.offset)
+}
+
+/// Compares the nodes of a field with those of the surface of its run.
+fn check_nodes(cut: &Cut, run: &Run) -> Result<(), FieldError> {
+    let is_same = |((index, place), node): (&(u32, LonLat), &SurfaceNode)| {
+        (*index, place.lat, place.lon) == (node.index, node.lat, node.lon)
+    };
+    let nodes = run.geometry.nodes();
+    if cut.nodes.len() == nodes.len() && cut.nodes.iter().zip(nodes).all(is_same) {
+        Ok(())
+    } else {
+        Err(FieldError::Unlike("other nodes".to_owned()))
     }
 }
 

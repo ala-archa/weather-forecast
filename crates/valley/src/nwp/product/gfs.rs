@@ -10,6 +10,12 @@ pub static GFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: GFS_COLUMN.source,
     grid: "0p25",
     bases: &["https://noaa-gfs-bdp-pds.s3.amazonaws.com/"],
+    window: Some(Window {
+        url: "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl",
+        parser: "gfs-window-1",
+        // The sums are sent in sixteenths of a millimetre.
+        constant_sum_error: 1.0 / 32.0,
+    }),
     provider: "aws_noaa",
     publisher: Publisher::Noaa,
     members: Members::None,
@@ -28,6 +34,7 @@ pub static GFS025: LazyLock<Product> = LazyLock::new(|| Product {
         (-500.0, 9000.0),
     ),
     variables: variables(),
+    winds: &[],
 });
 
 fn variables() -> Vec<Variable> {

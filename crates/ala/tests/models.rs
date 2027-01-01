@@ -561,16 +561,29 @@ impl Stand {
 
     /// Hours 6 and 9 of a member of IFS: the temperature at them and 3 mm between them.
     fn ifs_member(&self, source: &str, run: i64, member: Option<u16>, celsius: f64) {
+        let ends = [(6, 0.001), (9, 0.004)];
+        self.ifs_member_of(source, (run, member), celsius, (true, &ends));
+    }
+
+    fn ifs_member_of(
+        &self,
+        source: &str,
+        (run, member): (i64, Option<u16>),
+        celsius: f64,
+        (has_wind, ends): (bool, &[(i64, f64)]),
+    ) {
         let put = |timing, field| match member {
             Some(member) => self.member(source, (run, member), timing, field),
             None => self.put(source, run, timing, field, "05:00:00"),
         };
         let speed = SourceUnit::MetrePerSecond;
-        for (end, metres) in [(6, 0.001), (9, 0.004)] {
+        for &(end, metres) in ends {
             let now = Timing::Instant(hour(end));
             put(now, ("2t", AT_2_M, SourceUnit::Kelvin, celsius + 273.15));
-            put(now, ("10u", AT_10_M, speed, 3.0));
-            put(now, ("10v", AT_10_M, speed, 4.0));
+            if has_wind {
+                put(now, ("10u", AT_10_M, speed, 3.0));
+                put(now, ("10v", AT_10_M, speed, 4.0));
+            }
             let sum = Interval::new(hour(run), hour(end)).unwrap();
             let sum = Timing::Over(sum, Statistic::Sum);
             let water = ("tp", Level::Surface, SourceUnit::MetreOfWater, metres);
@@ -655,6 +668,52 @@ fn earlier_run_of_an_ensemble_is_read_only_for_what_is_missing() {
     // The hour 6 needs only its own moment, the hour 7 both of its neighbours.
     let runs = [0, 1].map(|number| scenarios(&models, number).temperature.voices[1]);
     assert_eq!(runs.map(|voice| voice.unwrap().run), [0, 1]);
+}
+
+/// The setting may change between two runs, in both directions.
+#[test]
+fn runs_with_and_without_wind_follow_each_other() {
+    let read = |name: &str, later: bool, earlier: bool| {
+        let stand = Stand::new(name);
+        // All hours that are read, so that the later run is whole.
+        let ends = [(6, 0.001), (9, 0.004), (12, 0.004)];
+        for run in [0, -12] {
+            // The control is the deterministic run, its wind is always there.
+            stand.ifs_member_of("ifs025", (run, None), 0.0, (true, &ends));
+        }
+        for (run, has_wind) in [(0, later), (-12, earlier)] {
+            for member in 1..=50 {
+                let celsius = f64::from(member) / 10.0;
+                let member = (run, Some(member));
+                stand.ifs_member_of("ifs_ens025", member, celsius, (has_wind, &ends));
+            }
+        }
+        stand.read(6)
+    };
+    let usual = read("wind-both", true, true);
+    let gusts = scenarios(&usual, 2).gust;
+    close(gusts.value, 10.0 / 51.0);
+    for (name, later, earlier) in [
+        ("wind-off", false, true),
+        ("wind-on", true, false),
+        ("wind-none", false, false),
+    ] {
+        let models = read(name, later, earlier);
+        // Neither of them is a reason to read an earlier run.
+        let starts = models.ensemble_origins.iter().map(|one| one.start);
+        assert!(starts.eq([hour(0)]), "{name}");
+        for number in 0..3 {
+            let (found, before) = (scenarios(&models, number), scenarios(&usual, number));
+            assert_eq!(found.temperature, before.temperature, "{name} {number}");
+            assert_eq!(found.wet, before.wet, "{name} {number}");
+            if later {
+                assert_eq!(found.gust, before.gust, "{name} {number}");
+            } else {
+                assert_eq!(found.gust.value, None, "{name} {number}");
+                assert_eq!(found.gust.voices[1], Err(Absent::NoWind));
+            }
+        }
+    }
 }
 
 #[test]

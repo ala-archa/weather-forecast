@@ -139,7 +139,11 @@ fn band(
     is_whole.then_some(found)
 }
 
-/// Regular grid, rows go from north to south and columns from west to east.
+/// Rows go from south to north, the other way is 0. Columns go from west to east.
+const FROM_SOUTH: u8 = 0x40;
+
+/// Regular grid, rows go from north to south and columns from west to east. Those of a
+/// message from the south are turned while it is read, nobody else has to know.
 ///
 /// The axes point to the east and to the north, so components of wind need no rotation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,9 +156,26 @@ pub struct LatLonGrid {
     west: i64,
     row_step: i64,
     col_step: i64,
+    /// How the message had its rows.
+    is_from_south: bool,
 }
 
 impl LatLonGrid {
+    /// Nodes of the whole Earth from the North Pole and from Greenwich, both poles
+    /// included.
+    pub fn of_earth(rows: u32, cols: u32, earth_shape: u8) -> Self {
+        Self {
+            rows,
+            cols,
+            earth_shape,
+            north: 90 * DEGREE,
+            west: 0,
+            row_step: 180 * DEGREE / i64::from(rows.max(2) - 1),
+            col_step: CIRCLE / i64::from(cols.max(1)),
+            is_from_south: false,
+        }
+    }
+
     /// Place of a value, the longitude is from -180 to 180 without the end.
     pub fn location(&self, index: usize) -> Option<LonLat> {
         let index = u32::try_from(index).ok()?;
@@ -201,9 +222,16 @@ impl LatLonGrid {
             return Err(GribError::Damaged("a regular grid has a list of points"));
         }
         let (steps, grid) = (&template.lat_lon, &template.lat_lon.grid);
-        if steps.scanning_mode.0 != 0 {
-            return Err(unsupported("scanning mode", steps.scanning_mode.0));
-        }
+        let is_from_south = match steps.scanning_mode.0 {
+            0 => false,
+            FROM_SOUTH => true,
+            other => return Err(unsupported("scanning mode", other)),
+        };
+        let (north, south) = if is_from_south {
+            (grid.last_point_lat, grid.first_point_lat)
+        } else {
+            (grid.first_point_lat, grid.last_point_lat)
+        };
         if grid.initial_production_domain_basic_angle != 0 {
             let angle = grid.initial_production_domain_basic_angle;
             return Err(unsupported("basic angle", angle));
@@ -212,10 +240,11 @@ impl LatLonGrid {
             rows: grid.nj,
             cols: grid.ni,
             earth_shape: template.earth.shape.0,
-            north: i64::from(grid.first_point_lat),
+            north: i64::from(north),
             west: i64::from(grid.first_point_lon),
             row_step: i64::from(steps.j_direction_inc),
             col_step: i64::from(steps.i_direction_inc),
+            is_from_south,
         };
         let last = |count: u32, step| i64::from(count).checked_sub(1)?.checked_mul(step);
         let (Some(height), Some(width)) = (
@@ -224,14 +253,14 @@ impl LatLonGrid {
         ) else {
             return Err(GribError::Damaged("the grid is too large"));
         };
-        let south = read.north - height;
+        let lowest = read.north - height;
         let is_whole = u64::from(read.rows) * u64::from(read.cols) == u64::from(payload.num_points)
             && payload.num_points > 0
             && read.row_step > 0
             && read.col_step > 0
             && read.north <= 90 * DEGREE
-            && south >= -90 * DEGREE
-            && south == i64::from(grid.last_point_lat)
+            && lowest >= -90 * DEGREE
+            && lowest == i64::from(south)
             && read.west < CIRCLE
             && width < CIRCLE
             && (read.west + width) % CIRCLE == i64::from(grid.last_point_lon);
@@ -265,6 +294,11 @@ impl CellGrid {
 trait Grid: Sized {
     fn read(section: &Section3) -> Result<Self, GribError>;
     fn count(&self) -> u64;
+
+    /// Puts the values of a message into the order of its grid.
+    fn arrange(&self, values: Vec<f32>) -> Vec<f32> {
+        values
+    }
 }
 
 impl Grid for LatLonGrid {
@@ -274,6 +308,16 @@ impl Grid for LatLonGrid {
 
     fn count(&self) -> u64 {
         u64::from(self.rows) * u64::from(self.cols)
+    }
+
+    fn arrange(&self, values: Vec<f32>) -> Vec<f32> {
+        match usize::try_from(self.cols) {
+            // Only whole rows come here.
+            Ok(cols) if self.is_from_south && cols > 0 => {
+                values.chunks(cols).rev().flatten().copied().collect()
+            }
+            _ => values,
+        }
     }
 }
 
@@ -334,6 +378,26 @@ impl<G> Field<G> {
             .copied()
             .filter(|value| !value.is_nan())
     }
+}
+
+/// Splits messages that follow each other without anything in between.
+pub fn split_messages(mut bytes: &[u8]) -> Result<Vec<&[u8]>, GribError> {
+    let mut messages = Vec::new();
+    while !bytes.is_empty() {
+        let header: Option<&[u8; 16]> = bytes.first_chunk();
+        let Some(header) = header.filter(|header| header.starts_with(MAGIC)) else {
+            return Err(GribError::Damaged("it does not start with GRIB"));
+        };
+        let [_, _, _, _, _, _, _, _, length @ ..] = *header;
+        let length = usize::try_from(u64::from_be_bytes(length));
+        let length = length.ok().filter(|length| *length >= header.len());
+        let Some((message, rest)) = length.and_then(|length| bytes.split_at_checked(length)) else {
+            return Err(GribError::Damaged("its length is not the received one"));
+        };
+        messages.push(message);
+        bytes = rest;
+    }
+    Ok(messages)
 }
 
 /// Reads exactly one message on a regular grid, which may hold several fields.
@@ -448,6 +512,9 @@ fn read_field<G: Grid>(
     };
     *values_left = left;
     let packing: Section5 = parse(packing)?;
+    let packing_error = packing_error(&packing)?;
+    let values = unpack(count, &packing, [sections[5], bitmap, data])?;
+    let values = grid.arrange(values);
     Ok(Field {
         centre: identification.centre_id.0,
         run,
@@ -462,8 +529,8 @@ fn read_field<G: Grid>(
         level,
         level_to: read_level(&product.levels.second_surface)?,
         grid,
-        packing_error: packing_error(&packing)?,
-        values: unpack(count, &packing, [sections[5], bitmap, data])?,
+        packing_error,
+        values,
     })
 }
 

@@ -1049,6 +1049,8 @@ fn absent_variable_does_not_stop_the_others() {
     // One failure stands for the whole list.
     assert_eq!(report.failures.len(), 1);
     assert_eq!(report.new, FIRST + 6 * USUAL - 7);
+    // A mirror may still have it.
+    assert!(report.is_of_host());
 
     // The same when the list is good and the files are not.
     let stand = Stand::published("damaged", 6);
@@ -1082,6 +1084,7 @@ fn provider_that_refuses_is_left_alone() {
         matches!(report.stopped, Some(LoadError::Download { .. })),
         "{report:?}"
     );
+    assert!(report.is_of_host());
     // What has come is not lost.
     assert_eq!(stand.fields(0).len(), report.new + CONSTANTS);
     assert!(report.new >= FIRST + 2 * USUAL - 1);

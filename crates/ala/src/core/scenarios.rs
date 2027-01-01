@@ -40,6 +40,9 @@ pub struct EnsembleRun {
     pub water_periods: Vec<Interval>,
     /// Whether the source gives the strongest gust before each end of these periods.
     pub has_maxima: bool,
+    /// Whether the run was loaded with the wind of its members. Without it the run is whole
+    /// as well, but it says nothing about gusts.
+    pub has_wind: bool,
 }
 
 impl EnsembleRun {
@@ -54,10 +57,9 @@ impl EnsembleRun {
                 && members.iter().all(|member| {
                     periods.clone().all(|&period| {
                         let has_air = |time| {
-                            let [u, v] = &member.wind;
-                            [&member.temperature, u, v]
-                                .iter()
-                                .all(|one| one.at(time).is_some())
+                            let is_known = |one: &Series| one.at(time).is_some();
+                            is_known(&member.temperature)
+                                && (!self.has_wind || member.wind.iter().all(is_known))
                         };
                         let mut maxima = member.maxima.iter();
                         (!self.has_maxima || maxima.any(|(one, _)| one.end() == period.end()))
@@ -119,6 +121,7 @@ struct RunHour {
     mesh: usize,
     /// Period with the hour that the source gives water for.
     period: Option<Interval>,
+    has_wind: bool,
     nodes: Vec<Option<NodeHour>>,
 }
 
@@ -146,6 +149,7 @@ impl RunHour {
             ensemble: run.ensemble,
             mesh: run.mesh,
             period,
+            has_wind: run.has_wind,
             nodes: run.nodes.iter().map(node).collect(),
         }
     }
@@ -272,6 +276,11 @@ impl HourScenarios<'_> {
                 Ok((local.voice, local.values.map(|[amount]| amount * share)))
             });
             gust.add(ensemble, || {
+                // An earlier run with wind would be an older forecast than all the others.
+                let latest = self.runs.iter().find(|run| run.ensemble == ensemble);
+                if latest.is_some_and(|run| !run.has_wind) {
+                    return Err(Absent::NoWind);
+                }
                 let base = wind?;
                 let local = self.local(spot, ensemble, |node| node.gust.as_deref());
                 let mut local = local.map_err(|absent| match absent {

@@ -568,6 +568,82 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    /// Temperature of all members of IFS and of the run that they belong to, without wind.
+    fn windless(store: &SnapshotStore, catalog: &mut Catalog, ready: UtcInstant) {
+        // Six nodes around the hut, in the order of the rows.
+        let nodes = (0..6).map(|number| {
+            let (row, col) = (number / 2, number % 2);
+            SurfaceNode {
+                index: row * 10 + col,
+                lat: 42.75 - 0.25 * f64::from(row),
+                lon: 74.5 + 0.25 * f64::from(col),
+                surface_m: Some(3370.0),
+            }
+        });
+        let geometry = Geometry::new(nodes.collect(), HeightCorrection::None).unwrap();
+        catalog.put_geometry(&geometry).unwrap();
+        let excerpt = Excerpt::new(0.0, vec![Some(270.0); 6]).unwrap();
+        let contents = excerpt.encode().unwrap();
+        let sha256 = store.put_object(&contents).unwrap();
+        let members = (1..=50).map(Some).chain([None]);
+        let records = members.flat_map(|member| {
+            let geometry = &geometry;
+            [0, 3, 6, 9].map(|number| FieldRecord {
+                key: FieldKey {
+                    source: member.map_or("ifs025", |_| "ifs_ens025").parse().unwrap(),
+                    access: Access::NativeGrib,
+                    grid: ala::ingest::IFS_GRID.to_owned(),
+                    place: geometry.place(),
+                    run: hour(0),
+                    member,
+                    variable: "2t".to_owned(),
+                    level: Level::AboveGroundM(2),
+                    timing: Timing::Instant(hour(number)),
+                },
+                geometry: geometry.id(),
+                unit: SourceUnit::Kelvin,
+                model_version: None,
+                parser: "test-1".to_owned(),
+                uri: "https://example.org/t".to_owned(),
+                published_at: None,
+                first_seen: ready,
+                received_at: ready,
+                decoded_at: ready,
+                sha256,
+                bytes: contents.len() as u64,
+                rejection: None,
+            })
+        });
+        let records: Vec<_> = records.collect();
+        catalog
+            .admit(Origin::Live, &records, || Some(ready))
+            .unwrap();
+    }
+
+    #[test]
+    fn gusts_of_members_without_wind_are_a_gap_with_its_reason() {
+        let root = Root::new("hut-windless");
+        let config = config(&root);
+        let store = SnapshotStore::open(&root.0, config.node.mode).unwrap();
+        let mut catalog = Catalog::open(&root.0, config.node.mode).unwrap();
+        let ready = "2026-12-29T05:00:00Z".parse().unwrap();
+        windless(&store, &mut catalog, ready);
+        let cutoff: UtcHour = hour(6).try_into().unwrap();
+        catalog.close(cutoff).unwrap();
+        let snapshot = Sha256Digest::of(b"snapshot");
+        let now = || Some("2026-12-29T06:00:07Z".parse().unwrap());
+        freeze(&config, (&store, &catalog), (cutoff, snapshot), now).unwrap();
+        let kept = read(&config, cutoff);
+        let hour: Value = serde_json::from_str(&kept.hours[1].details).unwrap();
+        let scenarios = &hour["scenarios"];
+        assert!(scenarios["temperature"]["value"].is_array(), "{scenarios}");
+        assert_eq!(scenarios["gust"]["value"], Value::Null);
+        assert_eq!(
+            scenarios["gust"]["voices"][1]["missing"],
+            "the wind of the members is not loaded"
+        );
+    }
+
     fn read(config: &Loaded<ValleySettings>, cutoff: UtcHour) -> ala::store::Frozen {
         ForecastLog::open(&config.node.root)
             .unwrap()

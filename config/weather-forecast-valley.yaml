@@ -28,6 +28,8 @@ sources:
   wis2_poll_minutes: 10
   sentinel2: false
   sentinel2_poll_hours: 6
+  ensemble_wind: true
+  gfs_window: false
 link:
   url: https://edge.test:9443/sync/v1
   client_cert: /run/credentials/weather-forecast/server.pem

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use ala::config::load_valley;
 use ala::domain::{Mode, UtcInstant, UtcSecond};
 use ala::store::{Catalog, Channel, Limits, Purpose, Traffic};
 
-use super::models::{MODELS, Model, Outcome, Shared, Source, Watch, lanes};
+use super::models::{MODELS, Model, Outcome, Shared, Source, WINDLESS, Watch, lanes};
 use super::*;
 use crate::download::{Downloader, Provider, Route};
 use crate::nwp::emulator::{Stand, gefs, ifs, ifs_ens, messages};
@@ -86,6 +86,23 @@ impl Valley {
         Watch::new(model(product.source), Source::Grib(loaders.collect()))
     }
 
+    /// GFS from the service with the windows and then from the host with the whole files.
+    fn windows(&self, service: &Stand, files: &Stand, last_lead_h: u32) -> Watch {
+        let gfs025 = product("gfs025").unwrap();
+        let loader = |stand: &Stand| {
+            let root = &self.shared.root;
+            let store = SnapshotStore::open(root, Mode::Shadow).unwrap();
+            let catalog = Catalog::open(root, Mode::Shadow).unwrap();
+            let (route, now) = (self.route(&stand.host, 100_000), Arc::clone(&self.now));
+            Loader::new(route, gfs025, last_lead_h, store, catalog, now).unwrap()
+        };
+        let hosts = vec![
+            Arc::new(loader(service).by_window()),
+            Arc::new(loader(files)),
+        ];
+        Watch::new(model("gfs025"), Source::Grib(hosts))
+    }
+
     fn lane(&self, watches: Vec<Watch>) -> models::Lane {
         models::Lane {
             watches,
@@ -103,6 +120,12 @@ impl Valley {
         let mut complete = self.shared.complete.lock().unwrap();
         complete.insert(source, time(run));
     }
+}
+
+/// Those of the repository.
+fn settings() -> Loaded<ValleySettings> {
+    let config = |name: &str| format!("{ROOT}/config/weather-forecast-{name}.yaml");
+    load_valley(Path::new(&config("project")), Path::new(&config("valley"))).unwrap()
 }
 
 fn block_on<T>(work: impl Future<Output = T>) -> T {
@@ -141,6 +164,25 @@ fn timetable_is_that_of_the_specification() {
             assert_eq!(at(run + after * 60) == run, is_run, "{}", ours.source);
             assert!(at(run + after * 60 - 1) < run);
         }
+    }
+    // Without the wind only the last portion differs.
+    for model in &WINDLESS {
+        let usual = self::model(model.source);
+        let times = |one: &Model| {
+            let at = |hour: i64| one.newest(time(RUN + hour * HOUR).into()).unwrap();
+            (0..24).map(at).collect::<Vec<_>>()
+        };
+        assert_eq!(times(model), times(usual));
+        let [first, last] = model.portions else {
+            panic!("{}", model.source);
+        };
+        assert_eq!(first.fields, usual.portions[0].fields);
+        assert_eq!(first.bytes, usual.portions[0].bytes);
+        let mut fields = last.fields.to_vec();
+        fields.extend(product(model.source).unwrap().winds);
+        let usual: BTreeSet<_> = usual.portions[1].fields.iter().collect();
+        assert!(fields.iter().collect::<BTreeSet<_>>() == usual && fields.len() == usual.len());
+        assert_eq!(last.rank, 2);
     }
     // Every field belongs to one portion, or a load would forget it.
     for model in &MODELS {
@@ -304,7 +346,8 @@ fn publish_ifs(stand: &Stand, lead_h: u32, is_reversed: bool) {
 #[test]
 fn mirror_gives_both_the_index_and_the_field() {
     let ifs025 = product("ifs025").unwrap();
-    assert!(ifs025.bases[1].contains("ecmwf-forecasts"));
+    assert!(ifs025.bases[1].contains("ecmwf-open-data"));
+    assert!(ifs025.bases[2].contains("ecmwf-forecasts"));
     for part in ["index", "grib2", "-3h-"] {
         let first = Stand::empty(&format!("schedule-first-{part}"), ifs025);
         let mirror = Stand::empty(&format!("schedule-mirror-{part}"), ifs025);
@@ -438,9 +481,7 @@ fn ensemble_is_switched_off_and_on_again() {
             ifs::publish_of(product, &stand, hour, 0, &messages);
         }
     }
-    let config = |name: &str| format!("{ROOT}/config/weather-forecast-{name}.yaml");
-    let config = load_valley(Path::new(&config("project")), Path::new(&config("valley")));
-    let mut sources = config.unwrap().node.sources;
+    let mut sources = settings().node.sources;
     sources.ifs025 = true;
     // A server that starts with these settings loads whatever is due.
     let mut work = |is_on: bool, minutes: i64| {
@@ -565,24 +606,28 @@ fn short_budget_leaves_out_fields_of_all_members() {
     // One run of the sums is 0.66 GB, the other fields give way to the next sums too.
     let sums = load(8_500_000_000);
     let problem = sums.problem.unwrap();
-    assert!(problem.contains("for TMP, UGRD, VGRD, GUST"), "{problem}");
+    assert!(problem.ends_with("for TMP, UGRD, VGRD"), "{problem}");
     assert_eq!(sums.new, 31);
     // The surface of the model is needed to read any field.
     assert_eq!(names(), ["APCP", "HGT"].map(str::to_owned).into());
     let rest = load(20_000_000_000);
     assert!(rest.is_complete, "{rest:?}");
-    assert_eq!(rest.new, 31 * (4 + 4));
+    assert_eq!(rest.new, 31 * (3 + 3));
 }
 
 /// Days of loading by the plan, every run comes in ten parts within 40 minutes. Tells how
 /// many portions of a rank were taken and refused on the last two days.
-fn simulate(nwp: u64) -> BTreeMap<u8, (u32, u32)> {
-    let dir = std::env::temp_dir().join(format!("valley-budget-{nwp}-{}", std::process::id()));
+fn simulate(nwp: u64, models: &[&'static Model]) -> BTreeMap<u8, (u32, u32)> {
+    // Two tests take the same budget at the same time.
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let dir = format!("valley-budget-{count}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(dir);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let limits = Limits { nwp, ..LARGE };
-    let sources = MODELS.each_ref().map(|one| one.source);
-    let valley = Valley::new(&dir, limits, &sources);
+    let mut valley = Valley::new(&dir, limits, &[]);
+    Arc::get_mut(&mut valley.shared).unwrap().models = models.to_vec();
     let mut coming: Vec<(i64, &str, u64)> = Vec::new();
     let mut counts: BTreeMap<u8, (u32, u32)> = BTreeMap::new();
     let mut last: BTreeMap<&str, UtcSecond> = BTreeMap::new();
@@ -601,7 +646,7 @@ fn simulate(nwp: u64) -> BTreeMap<u8, (u32, u32)> {
             traffic.settle(&lease, Some(now), bytes).unwrap();
             false
         });
-        for model in &MODELS {
+        for model in models {
             let run = model.newest(now).unwrap();
             if last.insert(model.source, run) == Some(run) {
                 continue;
@@ -638,9 +683,11 @@ fn budget_is_given_up_from_the_least_important_side() {
         (3, (8, 0)),
         (4, (8, 0)),
     ];
+    let models: Vec<&'static Model> = MODELS.iter().collect();
+    let simulate = |nwp| simulate(nwp, &models);
     assert_eq!(simulate(42_000_000_000), all.into());
     // Without the learned model, 0.77 GB a day, and then without the gusts of ICON.
-    for (nwp, whole) in [(38_800_000_000, 3), (37_500_000_000, 2)] {
+    for (nwp, whole) in [(38_500_000_000, 3), (37_000_000_000, 2)] {
         let counts = simulate(nwp);
         let is_whole = |rank: u8| counts[&rank].1 == 0;
         for rank in 0..=4 {
@@ -648,10 +695,116 @@ fn budget_is_given_up_from_the_least_important_side() {
         }
     }
     // Half of the ensembles, their precipitation stays.
-    let counts = simulate(30_000_000_000);
+    let counts = simulate(30_500_000_000);
     assert_eq!((counts[&0].1, counts[&1].1), (0, 0), "{counts:?}");
     assert!(counts[&2].1 > 0, "{counts:?}");
     assert_eq!((counts[&3].0, counts[&4].0), (0, 0), "{counts:?}");
+}
+
+/// Without the wind of the members everything else has its place in a much smaller budget.
+#[test]
+fn ensembles_without_wind_need_less() {
+    let mut sources = settings().node.sources;
+    for one in [
+        &mut sources.gfs025,
+        &mut sources.icon13,
+        &mut sources.ifs025,
+        &mut sources.ifs_o1280,
+        &mut sources.gefs025,
+        &mut sources.ifs_ens025,
+        &mut sources.aifs025,
+    ] {
+        *one = true;
+    }
+    let needed = |sources: &ala::config::ValleySources| {
+        let models = models::switched_on(sources);
+        assert_eq!(models.len(), MODELS.len());
+        let mut nwp = 42_000_000_000;
+        while simulate(nwp, &models)
+            .values()
+            .all(|(_, refused)| *refused == 0)
+        {
+            nwp -= 1_000_000_000;
+        }
+        nwp + 1_000_000_000
+    };
+    let usual = needed(&sources);
+    sources.ensemble_wind = false;
+    let windless = needed(&sources);
+    assert!(usual - windless >= 6_000_000_000, "{usual} {windless}");
+}
+
+#[test]
+fn whole_files_follow_the_service_with_the_windows() {
+    // What the service answers about the lead 1, and whether the whole file is asked for
+    // at the first poll.
+    for (answer, is_replaced) in [
+        (None, false),
+        (Some("404 Not Found"), false),
+        (Some("403 Forbidden"), true),
+        (Some("429 Too Many Requests"), true),
+        (Some("500 Internal Server Error"), true),
+        (Some("200 OK"), true),
+    ] {
+        let name = answer.map_or("good", |one| &one[..3]);
+        let service = gfs(&format!("window-{name}"));
+        let mut files = gfs(&format!("window-{name}-files"));
+        // A refusal is remembered by the name of the host.
+        files.host.set_host(Some("localhost")).unwrap();
+        for lead_h in 0..3 {
+            service.site().publish_window(0, lead_h, &messages(lead_h));
+            files.site().publish(0, lead_h, &messages(lead_h));
+        }
+        match answer {
+            Some("200 OK") => service.site().page = Some((".f001&", b"<html>busy".to_vec())),
+            Some(status) => service.site().broken = Some((".f001&", status)),
+            None => {}
+        }
+        let valley = Valley::new(&service.dir, LARGE, &["gfs025"]);
+        valley.set_complete("gfs025", RUN - 6 * HOUR);
+        let mut lane = valley.lane(vec![valley.windows(&service, &files, 2)]);
+        valley.at(215);
+        let (_, outcome) = step(&mut lane).unwrap();
+        let is_absent = answer == Some("404 Not Found");
+        assert_eq!(outcome.is_complete, !is_absent, "{name}: {outcome:?}");
+        assert_eq!(outcome.is_early, is_absent, "{name}: {outcome:?}");
+        let paths = asked(&files);
+        assert_eq!(!paths.is_empty(), is_replaced, "{name}: {paths:?}");
+        assert!(!paths.iter().any(|path| path.contains(".f000")), "{name}");
+        if is_absent {
+            // The service is late by more than an hour, but the files are there.
+            valley.at(215 + 59);
+            assert!(step(&mut lane).unwrap().1.is_early);
+            assert!(asked(&files).is_empty());
+            valley.at(215 + 59 + 17);
+            assert!(step(&mut lane).unwrap().1.is_complete);
+            assert!(!asked(&files).is_empty());
+        }
+        assert_eq!(valley.complete("gfs025"), Some(RUN), "{name}");
+        // Every field is there once, whoever has given it.
+        let fields = service.fields("2026-12-29T00:00:00Z");
+        assert!(fields.iter().all(|one| one.revision == 1), "{name}");
+        let keys: BTreeSet<String> = fields
+            .iter()
+            .map(|one| format!("{:?}", one.record.key))
+            .collect();
+        assert_eq!(keys.len(), fields.len(), "{name}");
+
+        // Only a refusal of access is remembered.
+        if name == "429" {
+            // Its provider is still on a pause by the clock of the machine.
+            continue;
+        }
+        asked(&service);
+        service.site().broken = None;
+        valley.at(360 + 215);
+        step(&mut lane).unwrap();
+        assert_eq!(
+            asked(&service).is_empty(),
+            answer == Some("403 Forbidden"),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -698,9 +851,7 @@ fn refused_request_is_not_taken_for_an_absent_run() {
 /// Nothing but the thread itself is absent here: it would go to the real hosts.
 #[test]
 fn every_source_has_its_loader() {
-    let config = |name: &str| format!("{ROOT}/config/weather-forecast-{name}.yaml");
-    let config = load_valley(Path::new(&config("project")), Path::new(&config("valley")));
-    let mut config = config.unwrap();
+    let mut config = settings();
     assert!(models::switched_on(&config.node.sources).is_empty());
     start(&config).unwrap();
     assert!(!config.node.root.exists());
@@ -733,13 +884,39 @@ fn every_source_has_its_loader() {
                 Source::Grib(hosts) => {
                     let product = product(watch.model.source).unwrap();
                     assert_eq!(hosts.len(), product.bases.len());
+                    assert!(!hosts[0].is_window());
                 }
-                Source::Icon(_) => assert_eq!(watch.model.source, "icon13"),
+                Source::Icon(hosts) => {
+                    assert_eq!((watch.model.source, hosts.len()), ("icon13", 1));
+                }
                 Source::OpenMeteo(_) => assert_eq!(watch.model.source, "ifs_o1280"),
             }
         }
     }
     assert_eq!(LAST_LEAD_H, 96);
+    drop(lanes);
+
+    // The service with the windows goes before the whole files, and only GFS has it.
+    config.node.sources.gfs_window = true;
+    config.node.sources.mirrors.dwd = Some(
+        ["https://a.example.org/", "https://b.example.org/"]
+            .map(str::to_owned)
+            .into(),
+    );
+    let lanes = models::lanes(&config, &all, &valley.shared.downloader, &valley.now).unwrap();
+    for watch in lanes.iter().flat_map(|lane| &lane.watches) {
+        match &watch.source {
+            Source::Grib(hosts) => {
+                let product = product(watch.model.source).unwrap();
+                let windows = usize::from(watch.model.source == "gfs025");
+                assert_eq!(hosts.len(), product.bases.len() + windows);
+                let is_window = hosts.iter().map(|one| one.is_window());
+                assert!(is_window.eq((0..hosts.len()).map(|number| number < windows)));
+            }
+            Source::Icon(hosts) => assert_eq!(hosts.len(), 2),
+            Source::OpenMeteo(_) => {}
+        }
+    }
 }
 
 #[test]

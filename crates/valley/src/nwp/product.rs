@@ -6,11 +6,13 @@ mod gfs;
 mod ifs;
 mod ifs_ens;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use thiserror::Error;
 
 use ala::domain::{self, Interval, SourceUnit, TimeError, Timing, UtcSecond};
+use ala::geo::LonLat;
 
 pub use self::aifs::AIFS025;
 pub use self::gefs::GEFS025;
@@ -18,7 +20,7 @@ pub use self::gfs::GFS025;
 pub use self::ifs::IFS025;
 pub use self::ifs_ens::IFS_ENS025;
 use super::Statistic;
-use super::grib::{Area, Field, Level, Parameter};
+use super::grib::{Area, Field, LatLonGrid, Level, Parameter};
 use super::index::{CONTROL, EcmwfKey, NoaaKey, Period};
 
 /// Between the starts of two runs.
@@ -37,6 +39,7 @@ const WINDOW_H: u32 = 6;
 const PROFILE_STEP_H: u32 = 3;
 const ROWS: u32 = 721;
 const COLS: u32 = 1440;
+const STEP_DEG: f64 = 0.25;
 /// A sphere with the radius of 6371229 m.
 const EARTH_SHAPE: u8 = 6;
 
@@ -130,6 +133,8 @@ pub struct Product {
     /// The same files at all hosts, the best one first. Offsets of one copy are never
     /// used for another.
     pub bases: &'static [&'static str],
+    /// The same fields already cut to the area, from a service of another provider.
+    pub window: Option<Window>,
     /// Limits are common to all products of a provider.
     pub provider: &'static str,
     pub publisher: Publisher,
@@ -149,9 +154,70 @@ pub struct Product {
     pub surface: Variable,
     /// The levels of pressure are the last.
     pub variables: Vec<Variable>,
+    /// Those of them that an ensemble may be loaded without.
+    pub winds: &'static [&'static str],
+}
+
+/// How a service cuts the files of a product. The fields stay those of the same source:
+/// the values, the nodes and the surface are the same.
+#[derive(Debug)]
+pub struct Window {
+    pub url: &'static str,
+    /// Instead of that of the product.
+    pub parser: &'static str,
+    /// The service tells no step of a field that has one value in the whole area. This is
+    /// half a step of the sums of precipitation in the whole fields.
+    pub constant_sum_error: f64,
 }
 
 impl Product {
+    /// Whether this code has made a field, from a whole file or from a window.
+    pub fn has_made(&self, parser: &str) -> bool {
+        self.parsers().any(|one| one == parser)
+    }
+
+    pub fn parsers(&self) -> impl Iterator<Item = &'static str> {
+        let window = self.window.as_ref().map(|window| window.parser);
+        [self.parser].into_iter().chain(window)
+    }
+
+    /// Address of the fields of one file in the area, by the names and the levels.
+    pub fn window_query(&self, variables: &[&Variable], run: UtcSecond, lead_h: u32) -> String {
+        let (file, _) = self.paths(run, lead_h, None);
+        let (directory, name) = file.rsplit_once('/').unwrap_or(("", &file));
+        // The names and the levels do not depend on it.
+        let period = Period {
+            statistic: Statistic::Instant,
+            start_h: lead_h,
+            end_h: lead_h,
+        };
+        let (mut names, mut levels) = (BTreeSet::new(), BTreeSet::new());
+        for one in variables {
+            let key = one.noaa_key(None, run, period);
+            names.insert(key.parameter);
+            levels.insert(key.level.replace(' ', "_"));
+        }
+        let names: String = names.iter().map(|one| format!("&var_{one}=on")).collect();
+        let levels: String = levels.iter().map(|one| format!("&lev_{one}=on")).collect();
+        // One more row of neighbours on every side, as the whole fields are cut.
+        let [south, north, west, east] = [
+            f64::from(AREA.lat.0) - STEP_DEG,
+            f64::from(AREA.lat.1) + STEP_DEG,
+            f64::from(AREA.lon.0) - STEP_DEG,
+            f64::from(AREA.lon.1) + STEP_DEG,
+        ];
+        format!(
+            "dir=%2F{}&file={name}{names}{levels}&subregion=&toplat={north}\
+             &leftlon={west}&rightlon={east}&bottomlat={south}",
+            directory.replace('/', "%2F")
+        )
+    }
+
+    /// Nodes that every window has to hold, with the indexes of the whole grid.
+    pub fn window_nodes(&self) -> Option<Vec<(u32, LonLat)>> {
+        LatLonGrid::of_earth(ROWS, COLS, EARTH_SHAPE).around(AREA)
+    }
+
     /// Paths of a file and of its index below the base.
     pub fn paths(&self, run: UtcSecond, lead_h: u32, member: Option<u8>) -> (String, String) {
         let file = (self.path)(run, lead_h, member);
@@ -210,6 +276,22 @@ impl Product {
         run: UtcSecond,
         periods: &[Period],
     ) -> Result<Period, Unlike> {
+        let grid = &field.grid;
+        if (grid.rows, grid.cols) != (ROWS, COLS) {
+            return Err(Unlike("grid"));
+        }
+        self.check_apart_from_nodes(variable, member, field, run, periods)
+    }
+
+    /// The same for a window, whoever calls it compares the nodes.
+    pub fn check_apart_from_nodes(
+        &self,
+        variable: &Variable,
+        member: Option<u8>,
+        field: &Field,
+        run: UtcSecond,
+        periods: &[Period],
+    ) -> Result<Period, Unlike> {
         let time = |hours: u32| run.checked_add(i64::from(hours) * 3600).ok();
         let (discipline, category, number) = variable.parameter;
         let parameter = Parameter {
@@ -217,7 +299,6 @@ impl Product {
             category,
             number,
         };
-        let grid = &field.grid;
         for (is_same, what) in [
             (field.centre == self.centre, "centre"),
             (field.run == run, "run"),
@@ -225,10 +306,7 @@ impl Product {
             (field.parameter == parameter, "parameter"),
             (field.unit == variable.unit, "unit"),
             ((field.level, field.level_to) == variable.place, "level"),
-            (
-                (grid.rows, grid.cols, grid.earth_shape) == (ROWS, COLS, EARTH_SHAPE),
-                "grid",
-            ),
+            (field.grid.earth_shape == EARTH_SHAPE, "grid"),
         ] {
             if !is_same {
                 return Err(Unlike(what));

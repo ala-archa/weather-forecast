@@ -151,6 +151,8 @@ pub struct Provider {
     channel: Channel,
     in_flight: Semaphore,
     start_period: Duration,
+    /// After an answer.
+    rest: Duration,
     next_start: Mutex<Instant>,
 }
 
@@ -161,8 +163,23 @@ impl Provider {
             channel,
             in_flight: Semaphore::new(in_flight.max(1)),
             start_period: Duration::from_secs(1) / starts_per_second.max(1),
+            rest: Duration::ZERO,
             next_start: Mutex::new(Instant::now()),
         }
+    }
+
+    /// For a service that is asked slowly: one question at a time, and as much silence
+    /// after the answer as before the next question.
+    pub fn patient(name: &str, channel: Channel, pause: Duration) -> Self {
+        Self {
+            start_period: pause,
+            rest: pause,
+            ..Self::new(name, channel, 1, 1)
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Waits for the next start, but not through a long pause. A pause that begins
@@ -433,6 +450,9 @@ impl Downloader {
         .unwrap_or(Err(DownloadError::Timeout));
         // What is not written now is written before the next reserve, or that one fails.
         let _ = charge.settle();
+        if !provider.rest.is_zero() {
+            provider.pause(provider.rest);
+        }
         if let Err(DownloadError::Refused(status)) = &result {
             self.traffic().refuse(host, *status, now)?;
         }

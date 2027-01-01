@@ -590,6 +590,7 @@ async fn files(loader: &Loader, run: &Run, left_out: LeftOut) -> Result<Progress
                 break;
             }
             Err(error) => {
+                report.is_broken |= matches!(error, FieldError::Broken(..));
                 report.failures.push(Failure {
                     lead_h: *first,
                     field: variable.name.to_owned(),
@@ -713,6 +714,7 @@ async fn work(loader: &Arc<Loader>, run: &Arc<Run>, progress: &Mutex<Progress>) 
                 progress.report.stopped.get_or_insert(error);
             }
             Err(error) => {
+                progress.report.is_broken |= matches!(error, FieldError::Broken(..));
                 progress.report.failures.push(Failure {
                     lead_h: file.lead_h,
                     field: file.variable.name.to_owned(),

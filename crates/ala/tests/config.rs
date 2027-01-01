@@ -1232,15 +1232,93 @@ fn sources_are_off_until_they_are_switched_on() {
     let (project, lab) = (original("project"), original("lab"));
     let plain = load_valley(&project, &original("valley")).unwrap();
     let plain = format!("{:?}", plain.node.sources);
-    assert_eq!((count(&plain), plain.matches(": false").count()), (0, 10));
+    // The wind of the ensembles is loaded with them, the windows of GFS are not.
+    assert!(plain.contains("ensemble_wind: true") && plain.contains("gfs_window: false"));
+    assert_eq!((count(&plain), plain.matches(": false").count()), (1, 11));
 
     let lines = SOURCES.map(|name| [format!("  {name}: false"), format!("  {name}: true")]);
     let changes: Vec<(&str, &str)> = lines.iter().map(|[from, to]| (&**from, &**to)).collect();
     let file = altered("sources", "valley", &changes);
     let on = load_valley(&project, &file).unwrap();
-    assert_eq!(count(&format!("{:?}", on.node.sources)), 10);
+    assert_eq!(count(&format!("{:?}", on.node.sources)), 11);
     let stand = load_valley_in_lab(&project, &file, &lab).unwrap();
-    assert_eq!(count(&format!("{:?}", stand.node.sources)), 0);
+    assert_eq!(count(&format!("{:?}", stand.node.sources)), 1);
+}
+
+/// A file of an earlier version has none of these keys and works as before.
+#[test]
+fn ways_of_loading_may_be_left_out_of_the_settings() {
+    let keys = "  ensemble_wind: true\n  gfs_window: false\n";
+    let file = altered("ways-old", "valley", &[(keys, "")]);
+    let sources = load_valley(&original("project"), &file)
+        .unwrap()
+        .node
+        .sources;
+    assert!(sources.ensemble_wind && !sources.gfs_window);
+    let mirrors = format!("{:?}", sources.mirrors);
+    assert_eq!(mirrors.matches("None").count(), 4, "{mirrors}");
+
+    let other = "  ensemble_wind: false\n  gfs_window: true\n";
+    let file = altered("ways-new", "valley", &[(keys, other)]);
+    let sources = load_valley(&original("project"), &file)
+        .unwrap()
+        .node
+        .sources;
+    assert!(!sources.ensemble_wind && sources.gfs_window);
+    // The stand has no way out, and the addresses are not for it either.
+    let named = format!("{other}  mirrors: {{dwd: [\"https://example.org/\"]}}\n");
+    let file = altered("ways-lab", "valley", &[(keys, &named)]);
+    let lab = load_valley_in_lab(&original("project"), &file, &original("lab")).unwrap();
+    let sources = lab.node.sources;
+    assert!(!sources.gfs_window && sources.mirrors.dwd.is_none());
+}
+
+#[test]
+fn mirrors_are_public_addresses_of_files() {
+    let key = "  gfs_window: false\n";
+    let section = |mirrors: &str| format!("{key}  mirrors:\n    ecmwf: {mirrors}\n");
+    let named = section("[\"https://one.example.org/a/\", \"https://two.example.org/\"]");
+    let file = altered("mirrors", "valley", &[(key, &named)]);
+    let sources = load_valley(&original("project"), &file)
+        .unwrap()
+        .node
+        .sources;
+    let expected = ["https://one.example.org/a/", "https://two.example.org/"];
+    assert_eq!(
+        sources.mirrors.ecmwf.unwrap(),
+        expected.map(str::to_owned).to_vec()
+    );
+    assert!(sources.mirrors.gfs.is_none());
+
+    for (mirrors, field, reason) in [
+        ("[]", "", "outside"),
+        ("[\"http://example.org/\"]", "[0]", "https"),
+        ("[\"ftp://example.org/\"]", "[0]", "https"),
+        ("[\"example.org/\"]", "[0]", "relative URL"),
+        ("[\"https://example.org/files\"]", "[0]", "end with /"),
+        ("[\"https://example.org:8443/\"]", "[0]", "port"),
+        ("[\"https://user:word@example.org/\"]", "[0]", "credentials"),
+        ("[\"https://example.org/?key=1/\"]", "[0]", "query"),
+        ("[\"https://example.org/#/\"]", "[0]", "fragment"),
+        ("[\"https://127.0.0.1/\"]", "[0]", "public name"),
+        ("[\"https://2130706433/\"]", "[0]", "public name"),
+        ("[\"https://[::1]/\"]", "[0]", "public name"),
+        ("[\"https://localhost/\"]", "[0]", "public name"),
+        ("[\"https://metadata/\"]", "[0]", "public name"),
+        ("[\"https://mirror.test/\"]", "[0]", "public name"),
+        (
+            "[\"https://example.org/\", \"https://EXAMPLE.org/\"]",
+            "[1]",
+            "repeated",
+        ),
+    ] {
+        let changed = section(mirrors);
+        let field = format!("sources.mirrors.ecmwf{field}");
+        assert_rejected("mirrors-bad", "valley", &[(key, &changed)], &field, reason);
+    }
+    let unknown = format!("{key}  mirrors: {{nasa: [\"https://example.org/\"]}}\n");
+    let file = altered("mirrors-name", "valley", &[(key, &unknown)]);
+    assert!(load("valley", &file).is_err());
 }
 
 #[test]

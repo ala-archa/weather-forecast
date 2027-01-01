@@ -172,8 +172,15 @@ impl Stand {
     }
 
     fn ensemble(&self, ensemble: Ensemble, start: i64, last_h: u32) {
+        self.ensemble_of(ensemble, start, last_h, true);
+    }
+
+    fn ensemble_of(&self, ensemble: Ensemble, start: i64, last_h: u32, has_wind: bool) {
         let mut all = ENSEMBLE_FIELDS.iter();
-        let fields = all.find(|one| one.ensemble == ensemble).unwrap().fields();
+        let mut fields = all.find(|one| one.ensemble == ensemble).unwrap().fields();
+        let count = fields.len();
+        fields.retain(|one| has_wind || !WINDS.contains(&one.variable));
+        assert_eq!(fields.len(), if has_wind { count } else { count - 2 });
         for member in 0..ensemble.members() {
             let run = Run {
                 source: ensemble.source(),
@@ -198,6 +205,7 @@ impl Stand {
     }
 }
 
+const WINDS: [&str; 4] = ["UGRD", "VGRD", "10u", "10v"];
 const GUSTS: [&str; 3] = ["VMAX_10M", "wind_gusts_10m", "10fg"];
 
 struct Run<'a> {
@@ -556,6 +564,30 @@ impl Stand {
         fs::remove_dir_all(&new).unwrap();
         (manifest, hours)
     }
+}
+
+/// The owner has given up the wind of the members, the map must not notice it.
+#[test]
+fn release_is_the_same_without_the_wind_of_the_members() {
+    let released = |name: &str, has_wind: bool| {
+        let stand = Stand::new(name, 8);
+        for source in ["gfs025", "icon13", "ifs025"] {
+            stand.model(source, -6, 82);
+        }
+        stand.ensemble_of(Ensemble::Gefs025, -6, 84, has_wind);
+        stand.ensemble_of(Ensemble::IfsEns025, -6, 84, has_wind);
+        // The run before them has wind in any case, it must not come back instead.
+        stand.ensemble(Ensemble::Gefs025, -18, 12);
+        stand.released().0
+    };
+    let [usual, windless] =
+        [("winds", true), ("windless", false)].map(|(name, has_wind)| released(name, has_wind));
+    assert!(usual.hours() >= 72);
+    let (one, other) = (usual.release(), windless.release());
+    assert_eq!(one.sources.len(), 5);
+    assert_eq!(one.sources, other.sources);
+    // The digest of an object is that of its bytes.
+    assert_eq!(usual.objects(), windless.objects());
 }
 
 #[test]

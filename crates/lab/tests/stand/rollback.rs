@@ -64,7 +64,9 @@ const CHANGING: [&str; 16] = [
     "streams",
 ];
 /// Lines of the configuration that the old program does not know.
-const NEW_KEYS: [&str; 7] = [
+const NEW_KEYS: [&str; 9] = [
+    "  ensemble_wind: true\n",
+    "  gfs_window: false\n",
     "clock_synced_file: null\n",
     "  frames_public: false\n",
     "  name: Ала-Арча\n",
@@ -1084,6 +1086,19 @@ fn previous_program_goes_on_after_a_killed_write() {
             // The node may be killed at any moment, so it is not asked.
             && stand.ask("edge/state.db", "SELECT active FROM state") == Some(4)
     };
+    // A program that finds the evening written says nothing about it, so its rows tell.
+    let rows = |stand: &Stand| {
+        let of_evening = |database, table| {
+            let question =
+                format!("SELECT count(*) FROM {table} WHERE cutoff_s = unixepoch('{NEXT_NOON}')");
+            stand.ask(database, &question)
+        };
+        [
+            of_evening("valley/outings/outings.db", "entries"),
+            of_evening("valley/forecasts/forecasts.db", "forecasts"),
+        ]
+    };
+    let mut whole = [None; 2];
     let of_stand = |node: &'static str| {
         let all = DATABASES.into_iter();
         all.filter(move |name| node_of(name) == node)
@@ -1100,6 +1115,7 @@ fn previous_program_goes_on_after_a_killed_write() {
         stand.install_with("next", &watched);
         stand.lab("up", &[]);
         wait_long(&stand, &is_done);
+        whole = rows(&stand);
         stand.down();
         let traces = stand.traces();
         for database in all {
@@ -1119,6 +1135,7 @@ fn previous_program_goes_on_after_a_killed_write() {
             points.extend(numbers.into_iter().map(|number| (database, number)));
         }
     }
+    assert!(whole.iter().all(|count| *count > Some(0)), "{whole:?}");
     let killed = Mutex::new(BTreeMap::<&str, usize>::new());
     in_turns(points, |(database, number)| {
         let what = format!("{database}, write {number}");
@@ -1137,7 +1154,11 @@ fn previous_program_goes_on_after_a_killed_write() {
         second.follows(&first, &what);
         stand.install("new");
         stand.up();
-        wait_long(&stand, &is_done);
+        wait_long(&stand, &|stand: &Stand| {
+            is_done(stand)
+                || rows(stand) == whole
+                    && stand.ask("edge/state.db", "SELECT active FROM state") == Some(4)
+        });
         stand.shows(4);
         stand.down();
         let third = stand.read();

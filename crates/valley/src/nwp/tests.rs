@@ -2,15 +2,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
+use std::sync::Arc;
 
 use serde::Deserialize;
 
-use ala::domain::{Sha256Digest, SourceUnit, UtcSecond};
+use ala::config::{ValleySources, load_valley};
+use ala::domain::{Mode, Sha256Digest, SourceUnit, UtcSecond};
 use ala::geo::LonLat;
+use ala::store::{Catalog, Limits, SnapshotStore, Traffic};
 
-use super::Statistic;
 use super::grib::{Area, Field, GribError, Level, Parameter, read_message};
 use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
+use super::{Now, Statistic, icon, icon_bases, loaders, product, products, provider};
+use crate::download::Downloader;
 
 const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -411,6 +415,59 @@ fn last_message_needs_the_size_of_the_file() {
 }
 
 #[test]
+fn hosts_are_asked_in_the_order_of_the_settings() {
+    let dir = std::env::temp_dir().join(format!("valley-hosts-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let limits = Limits {
+        all: 1_000_000,
+        nwp: 1_000_000,
+        service: 100_000,
+    };
+    let now: Now = Arc::new(|| Some(run().into()));
+    let traffic = Traffic::open(&dir, limits, run().into()).unwrap();
+    let downloader = Arc::new(Downloader::plain(traffic, 1_000_000, || Some(run().into())));
+    let config = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/weather-forecast-"
+    );
+    let file = |name: &str| format!("{config}{name}.yaml");
+    let config = load_valley(file("project").as_ref(), file("valley").as_ref());
+    let mut sources = config.unwrap().node.sources;
+    let hosts = |sources: &ValleySources, name: &str| -> Vec<String> {
+        let product = product(name).unwrap();
+        let open = || {
+            let store = SnapshotStore::open(&dir, Mode::Shadow)?;
+            Ok((store, Catalog::open(&dir, Mode::Shadow)?))
+        };
+        let ways = (&downloader, &provider(product.provider));
+        let hosts = loaders(sources, product, ways, open, &now).unwrap();
+        hosts.iter().map(|one| one.route.base.to_string()).collect()
+    };
+    for product in products() {
+        assert_eq!(hosts(&sources, product.source), product.bases);
+    }
+    let named = |name: &str| Some(vec![format!("https://{name}.example.org/")]);
+    sources.mirrors.ecmwf = Some(vec![
+        "https://b.example.org/".to_owned(),
+        "https://a.example.org/x/".to_owned(),
+    ]);
+    (sources.mirrors.gfs, sources.mirrors.gefs) = (named("gfs"), named("gefs"));
+    for source in ["ifs025", "ifs_ens025", "aifs025"] {
+        let expected = ["https://b.example.org/", "https://a.example.org/x/"];
+        assert_eq!(hosts(&sources, source), expected);
+    }
+    assert_eq!(hosts(&sources, "gefs025"), ["https://gefs.example.org/"]);
+    sources.gfs_window = true;
+    let service = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl";
+    let expected = [service, "https://gfs.example.org/"];
+    assert_eq!(hosts(&sources, "gfs025"), expected);
+    assert_eq!(hosts(&sources, "gefs025"), ["https://gefs.example.org/"]);
+    assert_eq!(icon_bases(&sources.mirrors), [icon::HOST]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn area_has_one_row_of_neighbours() {
     let area = |lat, lon| Area { lat, lon };
     // A quarter of a degree, the first longitude is 0 or 180.
@@ -632,7 +689,10 @@ fn what_is_not_understood_is_refused() {
         ("corners", 3, 56, &90_000_000_u32.to_be_bytes()),
         ("corners", 3, 60, &750_000_u32.to_be_bytes()),
         ("corners", 3, 64, &missing),
-        ("scanning mode", 3, 72, &[0x40]),
+        // The corners still say that the rows go from the north.
+        ("corners", 3, 72, &[0x40]),
+        ("scanning mode", 3, 72, &[0x80]),
+        ("scanning mode", 3, 72, &[0x60]),
         ("product 12", 4, 9, &[12]),
         ("is not known", 4, 10, &[200]),
         ("unit of time", 4, 18, &[3]),
@@ -657,6 +717,30 @@ fn what_is_not_understood_is_refused() {
         let text = error.to_string();
         assert!(text.contains(reason), "{reason}: {text}");
     }
+}
+
+/// The only place where the rows are turned.
+#[test]
+fn rows_from_the_south_are_turned() {
+    let usual = Message::small().read().unwrap().remove(0);
+    let mut turned = Message::with(3, 72, &[0x40]);
+    // Both corners keep their longitudes.
+    let grid = turned.0.iter().find(|one| one[4] == 3).unwrap().clone();
+    let corner = |octet: usize| grid[octet - 1..octet + 3].to_vec();
+    let (north, south) = (corner(47), corner(56));
+    turned.put(3, 47, &south);
+    turned.put(3, 56, &north);
+    let turned = turned.read().unwrap().remove(0);
+    let count = (usual.grid.rows * usual.grid.cols) as usize;
+    let cols = usual.grid.cols as usize;
+    assert!(usual.grid.rows > 1 && cols > 1);
+    for index in 0..count {
+        assert_eq!(turned.grid.location(index), usual.grid.location(index));
+        // The same bytes belong to the other end now, but to the same column.
+        let from = count - cols - index / cols * cols + index % cols;
+        assert_eq!(turned.value(index), usual.value(from), "{index}");
+    }
+    assert_ne!(values(&turned), values(&usual));
 }
 
 /// The library adds two numbers of the message without a check.

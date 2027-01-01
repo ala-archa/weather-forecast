@@ -25,7 +25,9 @@ pub use self::project::{
     Algorithm, Area, Clock, Forecast, Ice, ProjectSettings, ShadowModel, Station, Terrain,
 };
 pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
-pub use self::valley::{ReliefWind, ValleyLink, ValleyNetwork, ValleySettings, ValleySources};
+pub use self::valley::{
+    Mirrors, ReliefWind, ValleyLink, ValleyNetwork, ValleySettings, ValleySources,
+};
 pub use self::window_eval::{WindowEval, WindowExperiment, is_fit_set_name};
 
 use crate::domain::{Mode, Sha256Digest, SnapshotContext, StreamId};

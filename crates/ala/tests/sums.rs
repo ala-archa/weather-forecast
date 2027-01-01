@@ -75,6 +75,7 @@ fn run(ensemble: Ensemble, amount: impl Fn(usize) -> f64) -> EnsembleRun {
             .map(|number| period(3 * number, 3 * number + 3))
             .collect(),
         has_maxima: false,
+        has_wind: true,
     }
 }
 

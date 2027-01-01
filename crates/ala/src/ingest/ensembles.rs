@@ -120,6 +120,7 @@ impl EnsembleFields {
                 continue;
             };
             let (run, series) = (first.record.key.run, first.record.series());
+            let has_wind = self.has_wind(&fields);
             let mesh = match meshes.position(catalog, QUARTER, series.geometry)? {
                 Ok(mesh) => mesh,
                 Err(reason) => {
@@ -149,7 +150,8 @@ impl EnsembleFields {
                 .filter_map(|&place| meshes.meshes[mesh].stencil(place))
                 .flat_map(|one| one.nodes().map(|(node, _)| node).collect::<Vec<_>>())
                 .collect();
-            let run = self.run(&fields, &mut origin, (mesh, count), &needed, (from, store))?;
+            let read = self.run(&fields, &mut origin, (mesh, count), &needed, (from, store))?;
+            let run = EnsembleRun { has_wind, ..read };
             let is_whole = run.is_whole(hours);
             found.push((run, origin));
             if is_whole {
@@ -197,7 +199,16 @@ impl EnsembleFields {
             nodes: (0..count).map(node).collect(),
             water_periods: periods.collect::<Result<_, _>>()?,
             has_maxima: self.gust.is_some(),
+            has_wind: true,
         })
+    }
+
+    /// Whether a run was loaded with wind, by the fields of its own members: the control
+    /// from the deterministic run always has it. Both settings load temperature together
+    /// with everything else, so without temperature the run has only begun.
+    fn has_wind(&self, own: &[Available]) -> bool {
+        let has = |name: &str| own.iter().any(|one| one.record.key.variable == name);
+        self.wind.iter().any(|name| has(name)) || !has(self.temperature)
     }
 
     /// Number of the member that a field belongs to. The control from another source has

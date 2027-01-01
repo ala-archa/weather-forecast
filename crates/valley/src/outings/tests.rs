@@ -77,6 +77,8 @@ struct Stand {
     store: SnapshotStore,
     settings: WindowEval,
     surface_m: Option<f64>,
+    /// The ensemble is loaded with the wind of its members.
+    has_wind: bool,
 }
 
 impl Drop for Stand {
@@ -105,6 +107,7 @@ impl Stand {
                 .unwrap()
                 .0,
             surface_m: Some(GROUND_M),
+            has_wind: false,
             config,
         }
     }
@@ -184,6 +187,11 @@ impl Stand {
                 let block = over(hours - weather.gust_h, hours, Statistic::Max);
                 let (above, unit) = (Level::AboveGroundM(10), SourceUnit::MetrePerSecond);
                 put("10fg", above, block, unit, (weather.gust)(member, hours));
+                if self.has_wind {
+                    for name in ["10u", "10v"] {
+                        put(name, above, Timing::Instant(lead(hours)), unit, 20.0);
+                    }
+                }
                 let sum = over(0, hours, Statistic::Sum);
                 let water = weather.water_mm / 1000.0 * ((hours - 24) / 3) as f64;
                 put("tp", Level::Surface, sum, SourceUnit::MetreOfWater, water);
@@ -474,6 +482,25 @@ fn unknown_wind_leaves_the_cold_and_no_choice() {
 }
 
 /// J01: one nanosecond after the cutoff is too late, for a new field and for a revision.
+/// Only the strongest gusts are read, so the shares are the same without the mean wind.
+#[test]
+fn wind_of_the_members_changes_no_share() {
+    let cutoff = hour(EVENING);
+    let forecasts = |name: &str, has_wind: bool| {
+        let mut stand = Stand::new(name);
+        stand.has_wind = has_wind;
+        stand.put(cutoff, &CHANGING);
+        stand.fix(cutoff, 60);
+        let found = stand.forecasts(cutoff).into_iter();
+        found
+            .map(|one| (one.target.clone(), one.days, one.votes, one.share.clone()))
+            .collect::<Vec<_>>()
+    };
+    let found = forecasts("wind-with", true);
+    assert!(found.iter().any(|(_, _, votes, _)| *votes > Some(0)));
+    assert_eq!(found, forecasts("wind-without", false));
+}
+
 #[test]
 fn only_what_was_ready_at_the_cutoff_takes_part() {
     let mut stand = Stand::new("ready");

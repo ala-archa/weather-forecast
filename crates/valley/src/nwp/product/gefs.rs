@@ -10,6 +10,7 @@ pub static GEFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: "gefs025",
     grid: "0p25",
     bases: &["https://noaa-gefs-pds.s3.amazonaws.com/"],
+    window: None,
     provider: "aws_noaa",
     publisher: Publisher::Noaa,
     members: Members::Apart(30),
@@ -22,6 +23,7 @@ pub static GEFS025: LazyLock<Product> = LazyLock::new(|| Product {
     // Of the control, all members have the same one. It is not that of GFS.
     surface: GFS025.surface.clone(),
     variables: variables(),
+    winds: &["UGRD", "VGRD"],
 });
 
 fn variables() -> Vec<Variable> {
@@ -30,7 +32,8 @@ fn variables() -> Vec<Variable> {
         .iter()
         .filter(|one| {
             let is_aloft = matches!(one.level, domain::Level::PressureHpa(_));
-            !is_aloft && ["TMP", "UGRD", "VGRD", "GUST"].contains(&one.name)
+            // Its gusts belong to a moment, nothing reads them.
+            !is_aloft && ["TMP", "UGRD", "VGRD"].contains(&one.name)
         })
         .cloned()
         .collect();

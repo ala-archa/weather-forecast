@@ -96,6 +96,7 @@ fn run(ensemble: Ensemble, of_member: impl Fn(usize) -> Member) -> EnsembleRun {
         nodes: vec![Some((0..ensemble.members()).map(of_member).collect())],
         water_periods: vec![period(0, 3), period(3, 6)],
         has_maxima: false,
+        has_wind: true,
     }
 }
 
@@ -234,6 +235,48 @@ fn only_a_whole_run_makes_the_earlier_ones_needless() {
     run.nodes[0].as_mut().unwrap()[7].water.pop();
     assert!(!run.is_whole(period(0, 6)));
     assert!(run.is_whole(period(0, 3)));
+}
+
+/// A run that was loaded without wind is whole, only the gusts are not known then.
+#[test]
+fn run_without_wind_says_nothing_about_gusts() {
+    let speed = WindSpeed::new(20.0, SpeedUnit::MetersPerSecond).unwrap();
+    let blowing = |_| Member {
+        maxima: (1..=6).map(|end| (period(end - 1, end), speed)).collect(),
+        ..member(7.0, 0.3)
+    };
+    let with_wind = ifs(blowing);
+    let mut without = ifs(|number| Member {
+        wind: [0, 1].map(|_| series(STEPS, |_| None)),
+        ..blowing(number)
+    });
+    // Nobody has said that it has to be absent, so the run is damaged.
+    assert!(!without.is_whole(period(0, 6)));
+    without.has_wind = false;
+    assert!(without.is_whole(period(0, 6)));
+    without.nodes[0].as_mut().unwrap()[7].water.pop();
+    assert!(!without.is_whole(period(0, 6)));
+    let mut without = with_wind.clone();
+    without.has_wind = false;
+
+    let before = at(&bases(), vec![gefs(), with_wind.clone()], 2);
+    let after = at(&bases(), vec![gefs(), without.clone()], 2);
+    assert_eq!(before.gust.value, Some(1.0));
+    assert_eq!(after.gust.value, None);
+    assert_eq!(after.gust.voices[1], Err(Absent::NoWind));
+    assert_eq!(
+        Absent::NoWind.to_string(),
+        "the wind of the members is not loaded"
+    );
+    assert_eq!(
+        (after.temperature, after.wet),
+        (before.temperature, before.wet)
+    );
+    // The gusts of the run before it would be older than everything else.
+    let mixed = at(&bases(), vec![without.clone(), with_wind.clone()], 2);
+    assert_eq!((mixed.gust.value, mixed.wet.value.is_some()), (None, true));
+    let mixed = at(&bases(), vec![with_wind, without], 2);
+    assert_eq!(mixed.gust.value, Some(1.0));
 }
 
 #[test]

@@ -13,6 +13,7 @@ pub static IFS_ENS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: IFS_ENSEMBLE,
     grid: IFS025.grid,
     bases: IFS025.bases,
+    window: None,
     provider: IFS025.provider,
     publisher: Publisher::Ecmwf {
         class: "od",
@@ -32,6 +33,8 @@ pub static IFS_ENS025: LazyLock<Product> = LazyLock::new(|| Product {
         .filter(|one| ["2t", "10u", "10v", "10fg", "tp"].contains(&one.name))
         .cloned()
         .collect(),
+    // The strongest gusts are not among them, the outings read those.
+    winds: &["10u", "10v"],
 });
 
 fn path(run: UtcSecond, lead_h: u32, _: Option<u8>) -> String {

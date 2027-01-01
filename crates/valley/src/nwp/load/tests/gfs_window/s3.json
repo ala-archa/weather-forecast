@@ -1,0 +1,439 @@
+{
+"source": "noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20270101/00/atmos/gfs.t00z.pgrb2.0p25.f072",
+"rows": "from 44.25 to 40.75 N",
+"cols": "from 72.75 to 76.25 E",
+"fields": [
+{
+"name": "VIS",
+"level": "surface",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.20000076293945312
+},
+{
+"name": "GUST",
+"level": "surface",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.05000000018626452
+},
+{
+"name": "HGT",
+"level": "400 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.0103125
+},
+{
+"name": "TMP",
+"level": "400 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "400 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 3.2000244140625e-08
+},
+{
+"name": "UGRD",
+"level": "400 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.05000152587890625
+},
+{
+"name": "VGRD",
+"level": "400 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.0500030517578125
+},
+{
+"name": "HGT",
+"level": "450 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.0103125
+},
+{
+"name": "TMP",
+"level": "450 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "450 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 6.40001220703125e-08
+},
+{
+"name": "UGRD",
+"level": "450 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "450 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.0050024414062500005
+},
+{
+"name": "HGT",
+"level": "500 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.01015625
+},
+{
+"name": "TMP",
+"level": "500 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "500 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 6.400006103515625e-08
+},
+{
+"name": "UGRD",
+"level": "500 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "500 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.0050024414062500005
+},
+{
+"name": "HGT",
+"level": "550 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.01015625
+},
+{
+"name": "TMP",
+"level": "550 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "550 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 1.28000244140625e-07
+},
+{
+"name": "UGRD",
+"level": "550 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "550 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "HGT",
+"level": "600 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.008125
+},
+{
+"name": "TMP",
+"level": "600 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "600 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 8.00006103515625e-08
+},
+{
+"name": "UGRD",
+"level": "600 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "600 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "HGT",
+"level": "650 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.008125
+},
+{
+"name": "TMP",
+"level": "650 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "650 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 1.600006103515625e-07
+},
+{
+"name": "UGRD",
+"level": "650 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "650 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "HGT",
+"level": "700 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.008125
+},
+{
+"name": "TMP",
+"level": "700 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "700 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 1.60001220703125e-07
+},
+{
+"name": "UGRD",
+"level": "700 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "700 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "HGT",
+"level": "750 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.0080625
+},
+{
+"name": "TMP",
+"level": "750 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "SPFH",
+"level": "750 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 1.60001220703125e-07
+},
+{
+"name": "UGRD",
+"level": "750 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "750 mb",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "PRES",
+"level": "surface",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.8015625000000001
+},
+{
+"name": "HGT",
+"level": "surface",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.08001953125
+},
+{
+"name": "TMP",
+"level": "2 m above ground",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "DPT",
+"level": "2 m above ground",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005009765625
+},
+{
+"name": "UGRD",
+"level": "10 m above ground",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "VGRD",
+"level": "10 m above ground",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.005001220703125
+},
+{
+"name": "APCP",
+"level": "surface",
+"statistic": "accum",
+"start_h": 66,
+"end_h": 72,
+"packing_error": 0.03125
+},
+{
+"name": "APCP",
+"level": "surface",
+"statistic": "accum",
+"start_h": 0,
+"end_h": 72,
+"packing_error": 0.03125
+},
+{
+"name": "CAPE",
+"level": "surface",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.5
+},
+{
+"name": "TCDC",
+"level": "entire atmosphere",
+"statistic": "instant",
+"start_h": 72,
+"end_h": 72,
+"packing_error": 0.05
+},
+{
+"name": "TCDC",
+"level": "entire atmosphere",
+"statistic": "avg",
+"start_h": 66,
+"end_h": 72,
+"packing_error": 0.05
+},
+{
+"name": "DSWRF",
+"level": "surface",
+"statistic": "avg",
+"start_h": 66,
+"end_h": 72,
+"packing_error": 0.01
+}
+]
+}

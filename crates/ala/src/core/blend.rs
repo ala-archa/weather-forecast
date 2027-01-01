@@ -13,6 +13,8 @@ pub enum Absent {
     FarNodes,
     #[error("no whole period of the source covers the hour")]
     NoPeriod,
+    #[error("the wind of the members is not loaded")]
+    NoWind,
     #[error("less than half of the weight of the nodes is left")]
     FewNodes,
     #[error(transparent)]

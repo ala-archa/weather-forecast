@@ -189,6 +189,12 @@ pub(super) fn has_credentials(url: &Url) -> bool {
     !url.username().is_empty() || url.password().is_some()
 }
 
+/// Whether the host has a name that may exist outside of this machine and its network.
+pub(super) fn is_public_name(url: &Url) -> bool {
+    matches!(url.host(), Some(Host::Domain(name))
+        if name.contains('.') && is_host_name(name) && !is_test_name(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

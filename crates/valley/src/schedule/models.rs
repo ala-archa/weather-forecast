@@ -18,8 +18,8 @@ use ala::store::{Catalog, Channel, Purpose, SnapshotStore, TrafficError, free_by
 use super::{LOOK_PERIOD, Voice, say};
 use crate::download::{Downloader, Provider, Route, poll_pause};
 use crate::nwp::{
-    self, Cost, DWD, FieldError, LAST_LEAD_H, LeftOut, LoadError, Loader, Now, OPEN_METEO, Plan,
-    Report, icon, open_meteo,
+    self, Cost, DWD, FieldError, LeftOut, LoadError, Loader, Now, OPEN_METEO, Plan, Report, icon,
+    open_meteo,
 };
 
 /// A model writes nothing more when there is less space.
@@ -29,6 +29,9 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(2 * 3600);
 /// A run is loaded within it, so yesterday's one has left the budget by then.
 const LOAD_S: i64 = 3600;
 const DAY_S: i64 = 24 * 3600;
+/// After the first poll. The windows cost a thousandth of the whole files, so they may be a
+/// little later.
+const WINDOW_PATIENCE_S: i64 = 3600;
 const GB: f64 = 1e9;
 
 /// Fields of a source that are taken or left out together, for all leads and members.
@@ -64,7 +67,7 @@ const fn whole(rank: u8, bytes: u64) -> Portion {
 
 /// Those of one provider are polled in this order. The bytes are those of the table in
 /// `nwp/NWP.md`, divided by the runs of a day. The share of a portion is that of its
-/// requests.
+/// requests. The last portion of GEFS is that of the run of 2027-01-01T00:00:00Z.
 pub static MODELS: [Model; 7] = [
     Model {
         source: "ifs025",
@@ -123,8 +126,8 @@ pub static MODELS: [Model; 7] = [
             },
             Portion {
                 rank: 2,
-                fields: &["TMP", "UGRD", "VGRD", "GUST"],
-                bytes: 2_624_000_000,
+                fields: &["TMP", "UGRD", "VGRD"],
+                bytes: 2_450_000_000,
             },
         ],
     },
@@ -163,6 +166,49 @@ pub static MODELS: [Model; 7] = [
         first_poll_min: 335,
         after: None,
         portions: &[whole(0, 1_000_000)],
+    },
+];
+
+/// The ensembles without the wind of their members. Of their second portions this is what
+/// the run of 2027-01-01T00:00:00Z had.
+pub static WINDLESS: [Model; 2] = [
+    Model {
+        source: "ifs_ens025",
+        provider: "ecmwf",
+        run_period_h: 12,
+        first_poll_min: 425,
+        after: Some("ifs025"),
+        portions: &[
+            Portion {
+                rank: 1,
+                fields: &["tp"],
+                bytes: 960_000_000,
+            },
+            Portion {
+                rank: 2,
+                fields: &["2t", "10fg"],
+                bytes: 1_540_000_000,
+            },
+        ],
+    },
+    Model {
+        source: "gefs025",
+        provider: "aws_noaa",
+        run_period_h: 12,
+        first_poll_min: 240,
+        after: None,
+        portions: &[
+            Portion {
+                rank: 1,
+                fields: &["APCP"],
+                bytes: 656_000_000,
+            },
+            Portion {
+                rank: 2,
+                fields: &["TMP"],
+                bytes: 770_000_000,
+            },
+        ],
     },
 ];
 
@@ -210,13 +256,17 @@ pub fn switched_on(sources: &ValleySources) -> Vec<&'static Model> {
         "aifs025" => sources.aifs025,
         _ => false,
     };
-    MODELS.iter().filter(is_on).collect()
+    let windless = |model: &'static Model| {
+        let other = WINDLESS.iter().find(|one| one.source == model.source);
+        other.filter(|_| !sources.ensemble_wind).unwrap_or(model)
+    };
+    MODELS.iter().filter(is_on).map(windless).collect()
 }
 
 /// Loaders of a source, one for every host that has its files.
 pub enum Source {
     Grib(Vec<Arc<Loader>>),
-    Icon(Arc<icon::Loader>),
+    Icon(Vec<Arc<icon::Loader>>),
     OpenMeteo(open_meteo::Loader),
 }
 
@@ -350,6 +400,7 @@ impl From<Report> for Outcome {
     fn from(report: Report) -> Self {
         let is_complete = report.is_complete();
         let is_early = !report.unpublished_from.is_empty();
+        let is_of_host = report.is_of_host();
         let mut problems = Vec::new();
         if let Some(first) = report.failures.first() {
             let count = report.failures.len();
@@ -361,13 +412,9 @@ impl From<Report> for Outcome {
         if report.rejected > 0 {
             problems.push(format!("{} fields are rejected", report.rejected));
         }
-        let mut outcome = Self {
-            is_of_host: report.is_broken,
-            ..Self::default()
-        };
+        let mut outcome = Self::default();
         if let Some(error) = report.stopped {
             outcome = error.into();
-            outcome.is_of_host |= report.is_broken;
             problems.extend(outcome.problem.take());
         }
         Self {
@@ -375,6 +422,7 @@ impl From<Report> for Outcome {
             is_complete,
             is_early,
             problem: (!problems.is_empty()).then(|| problems.join("; ")),
+            is_of_host,
             ..outcome
         }
     }
@@ -505,18 +553,13 @@ impl Watch {
         }
         match &self.source {
             Source::Grib(hosts) => {
-                let mut outcome = Outcome::default();
-                for loader in hosts {
-                    let new = outcome.new;
-                    outcome = self.load(run, left, shared, Files::Grib(loader)).await;
-                    outcome.new += new;
-                    if !outcome.is_of_host {
-                        break;
-                    }
-                }
-                outcome
+                self.first_good(run, left, shared, hosts.iter().map(Files::Grib))
+                    .await
             }
-            Source::Icon(loader) => self.load(run, left, shared, Files::Icon(loader)).await,
+            Source::Icon(hosts) => {
+                self.first_good(run, left, shared, hosts.iter().map(Files::Icon))
+                    .await
+            }
             Source::OpenMeteo(loader) => match loader.load(run).await {
                 Ok(report) => report.into(),
                 Err(open_meteo::LoadError::Unavailable) => {
@@ -536,6 +579,46 @@ impl Watch {
                 Err(error) => error.into(),
             },
         }
+    }
+
+    /// Every next host is asked only for what the others have not given.
+    async fn first_good(
+        &self,
+        run: UtcSecond,
+        left: Duration,
+        shared: &Shared,
+        hosts: impl Iterator<Item = Files<'_>>,
+    ) -> Outcome {
+        let mut outcome = Outcome::default();
+        for files in hosts {
+            let new = outcome.new;
+            let is_window = files.is_window();
+            outcome = self.load(run, left, shared, files).await;
+            outcome.new += new;
+            let is_enough = if is_window {
+                // It belongs to another provider, so its pauses are not those of the whole
+                // files either. They also wait a little for the service.
+                let is_awaited = outcome.is_early && !self.is_late(run, shared);
+                outcome.is_complete || outcome.problem.is_none() && is_awaited
+            } else {
+                !outcome.is_of_host
+            };
+            if is_enough {
+                break;
+            }
+            if is_window {
+                let reason = outcome.problem.as_deref().unwrap_or("it is late");
+                let text = format!("the whole files of {run} replace its windows: {reason}");
+                say(self.model.source, text);
+            }
+        }
+        outcome
+    }
+
+    /// Whether everything of a run should have been published long ago.
+    fn is_late(&self, run: UtcSecond, shared: &Shared) -> bool {
+        let end = run.unix() + self.model.delay_s() + WINDOW_PATIENCE_S;
+        (shared.now)().is_none_or(|now| now.second().unix() >= end)
     }
 
     async fn load(
@@ -584,7 +667,7 @@ impl Watch {
                 Ok(report) => report.into(),
                 Err(error) => error.into(),
             };
-            let spent = shared.spent_since(self.model.provider, started);
+            let spent = shared.spent_since(files.provider(), started);
             if let (true, Ok(spent)) = (outcome.new > 0, spent) {
                 let new = outcome.new;
                 let text = format!("{new} new fields of {run}, {:.3} GB have come", gb(spent));
@@ -693,6 +776,20 @@ enum Files<'a> {
 }
 
 impl Files<'_> {
+    fn is_window(&self) -> bool {
+        match self {
+            Self::Grib(loader) => loader.is_window(),
+            Self::Icon(_) => false,
+        }
+    }
+
+    fn provider(&self) -> &str {
+        match self {
+            Self::Grib(loader) => loader.provider(),
+            Self::Icon(loader) => loader.provider(),
+        }
+    }
+
     async fn plan(&self, run: UtcSecond) -> Result<Option<Plan>, FieldError> {
         match self {
             Self::Grib(loader) => loader.plan(run).await,
@@ -777,28 +874,23 @@ pub fn lanes(
                 base: Url::parse(base)?,
             })
         };
+        let sources = &config.node.sources;
         let store = || SnapshotStore::open(root, mode);
         let catalog = || Catalog::open(root, mode);
         let now = || Arc::clone(now);
         let source = match nwp::product(model.source) {
             Some(product) => {
-                let mut hosts = Vec::new();
-                for base in product.bases {
-                    let loader = Loader::new(
-                        route(base)?,
-                        product,
-                        LAST_LEAD_H,
-                        store()?,
-                        catalog()?,
-                        now(),
-                    )?;
-                    hosts.push(Arc::new(loader));
-                }
-                Source::Grib(hosts)
+                let ways = (downloader, &*provider);
+                let open = || Ok((store()?, catalog()?));
+                Source::Grib(nwp::loaders(sources, product, ways, open, &now())?)
             }
             None if model.source == icon::SOURCE => {
-                let loader = icon::loader(route(icon::HOST)?, store()?, catalog()?, now())?;
-                Source::Icon(Arc::new(loader))
+                let mut hosts = Vec::new();
+                for base in nwp::icon_bases(&sources.mirrors) {
+                    let loader = icon::loader(route(&base)?, store()?, catalog()?, now())?;
+                    hosts.push(Arc::new(loader));
+                }
+                Source::Icon(hosts)
             }
             None => {
                 let name = model.source.parse()?;
