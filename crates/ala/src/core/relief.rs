@@ -20,8 +20,9 @@ const MAX_DIRECTIONS: usize = 72;
 /// States of a direction: without an answer, settled and swaying a little.
 const ABSENT: u32 = 0;
 const SWAYS: u32 = 2;
-/// Marks of a cell. The other two are a flow against the wind and a changed ground.
+/// Marks of a cell. The last one is a changed ground.
 const UNKNOWN: u8 = 1;
+const FLOWS_BACK: u8 = 2;
 const ALL_MARKS: u8 = 7;
 /// Bytes of one direction alone and of one cell in it: three numbers and the marks.
 const DIRECTION_BYTES: usize = 8;
@@ -84,6 +85,8 @@ struct Parts {
     along: f32,
     left: f32,
     energy: f32,
+    /// Behind a ridge, where the calculation is the least sure.
+    flows_back: bool,
 }
 
 /// Wind of one model brought to the plain, between two directions of the calculation.
@@ -104,6 +107,8 @@ pub(super) struct CellWind {
     pub wind: [f64; 2],
     /// Gust in m/s that the whirls give by themselves.
     pub gust: f64,
+    /// In at least one of the directions that the wind is made of.
+    pub flows_back: bool,
 }
 
 impl Relief {
@@ -222,6 +227,7 @@ impl Relief {
         // Between two directions the flow turns together with the wind of the models, so
         // its parts are joined and not the vectors.
         let [mut along, mut left, mut energy] = [0.0; 3];
+        let mut flows_back = false;
         for (side, weight) in flow.sides {
             if weight == 0.0 {
                 continue;
@@ -231,6 +237,7 @@ impl Relief {
             along += weight * f64::from(parts.along);
             left += weight * f64::from(parts.left);
             energy += weight * f64::from(parts.energy);
+            flows_back |= parts.flows_back;
         }
         let [east, north] = flow.towards;
         let wind = [along * east - left * north, along * north + left * east];
@@ -239,6 +246,7 @@ impl Relief {
         Some(CellWind {
             wind: wind.map(|part| part * flow.speed),
             gust: (along.hypot(left) + GUST_DEVIATIONS * deviation) * flow.speed,
+            flows_back,
         })
     }
 }
@@ -274,6 +282,7 @@ fn parts(marks: u8, [along, left, energy]: [f32; 3]) -> Result<Option<Parts>, Re
         along,
         left,
         energy,
+        flows_back: marks & FLOWS_BACK != 0,
     }))
 }
 

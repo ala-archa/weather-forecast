@@ -334,12 +334,14 @@ impl Release<'_> {
         if wind.is_some() {
             let full = done.iter().filter(|one| one.over_relief > 0).count();
             let cells: usize = done.iter().map(|one| one.over_relief).sum();
+            let back: usize = done.iter().map(|one| one.flowing_back).sum();
             log(
                 "forecast",
                 format_args!(
                     "the wind is over the relief alone in {full} hours of {hours}, \
-                     in {} cells of such an hour on average",
-                    cells / full.max(1)
+                     in {} cells of such an hour on average, in {} of them the air goes back",
+                    cells / full.max(1),
+                    back / full.max(1)
                 ),
             );
         }
@@ -435,6 +437,7 @@ mod tests {
             lost: Lost::default(),
             used: Used::default(),
             over_relief: 0,
+            flowing_back: 0,
         };
         (0..).zip(known).map(done).collect()
     }

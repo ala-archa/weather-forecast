@@ -119,7 +119,7 @@ fn both(relief: &Relief, winds: &Winds, (cell, height): (Cell, f64)) -> [PointHo
     let inflow = air.inflow(relief, &inputs.spot(PLACE, 0.0));
     [
         usual,
-        air.over_relief(usual, (&spot, cell), inflow.as_ref()),
+        air.over_relief(usual, (&spot, cell), inflow.as_ref()).hour,
     ]
 }
 
@@ -204,7 +204,8 @@ fn directions_are_joined_around_the_north_too() {
 #[test]
 fn height_of_the_cell_is_not_counted_twice() {
     let wind = same(from(200.0, 20.0));
-    let at = |height| both(&even(PLAIN), &wind, (cell(), height));
+    // Stronger than without the relief at both heights, otherwise that gust would stay.
+    let at = |height| both(&even((2.0, 0.0, 0.0, 0)), &wind, (cell(), height));
     let (low, high) = (at(3100.0), at(4300.0));
     assert_ne!(low[0].wind.values, high[0].wind.values);
     assert_eq!(low[1].wind, high[1].wind);
@@ -240,11 +241,11 @@ fn every_family_is_brought_over_by_itself() {
 #[test]
 fn gust_keeps_what_the_models_add_and_what_the_whirls_need() {
     let wind = same(from(270.0, 10.0 * growth(1000.0)));
-    let hour = over(&even((0.5, 0.0, 0.0, 0)), &wind);
-    assert!((gust(&hour) - (5.0 + MODEL_GUST - NEAR[0])).abs() < 1e-5);
-    // Behind a ridge: 0.1 of the speed is left, a deviation is 0.3 of it.
-    let hour = over(&even((-0.1, 0.0, 0.135, 2)), &wind);
-    assert!((gust(&hour) - 10.0).abs() < 1e-5, "{}", gust(&hour));
+    let hour = over(&even((1.5, 0.0, 0.0, 0)), &wind);
+    assert!((gust(&hour) - (15.0 + MODEL_GUST - NEAR[0])).abs() < 1e-5);
+    // Behind a ridge: 0.1 of the speed is left, a deviation is 0.6 of it.
+    let hour = over(&even((-0.1, 0.0, 0.54, 2)), &wind);
+    assert!((gust(&hour) - 19.0).abs() < 1e-5, "{}", gust(&hour));
     assert_eq!(hour.gust.unwrap().kind, GustKind::Proxy);
     assert!(hour.gust_flags.contains(Flags::PROXY));
 }
@@ -314,7 +315,8 @@ fn unknown_places_keep_the_usual_wind_with_a_mark() {
 
 #[test]
 fn weak_wind_comes_over_without_a_jump() {
-    let relief = even((-0.2, 0.1, 0.3, 2));
+    let parts = (-0.2, 0.1, 1.5, 0);
+    let relief = even(parts);
     let hours = (400..=1100).map(|speed| {
         let speed = f64::from(speed) / 100.0;
         let [usual, found] = both(&relief, &same(from(270.0, speed)), (cell(), HEIGHT));
@@ -346,7 +348,7 @@ fn weak_wind_comes_over_without_a_jump() {
         full_ms: 1.0,
         ..ANCHOR
     };
-    let library = Library::even(grid(), &[(-0.2, 0.1, 0.3, 2); 8]);
+    let library = Library::even(grid(), &[parts; 8]);
     let whole = Relief::read(&library.bytes(), grid(), whole).unwrap();
     let whole = over(&whole, &same(from(270.0, 7.5)));
     let [one, other] = [usual, whole].map(|hour| hour.wind.values.unwrap());
@@ -354,6 +356,7 @@ fn weak_wind_comes_over_without_a_jump() {
         &half,
         [0, 1].map(|axis| f64::midpoint(one[axis], other[axis])),
     );
+    assert!(gust(&whole) > gust(&usual) + 1.0);
     let expected = f64::midpoint(gust(&usual), gust(&whole));
     assert!((gust(&half) - expected).abs() < 1e-9);
 }
@@ -399,6 +402,95 @@ fn calm_behind_a_ridge_has_gusts_at_every_share() {
         let [before, _] = usual.wind.values.unwrap();
         assert!(wind < before, "{speed}: {wind} {before}");
     }
+}
+
+/// Nobody has measured the calmness behind the ridges.
+#[test]
+fn shelter_makes_neither_the_gust_nor_the_chill_milder() {
+    let (mut usual_gusts, mut new_gusts) = (0, 0);
+    for parts in [
+        (0.0, 0.0, 0.0, 0),
+        (-0.1, 0.05, 0.01, 2),
+        (0.5, 0.1, 0.05, 0),
+        (-0.1, 0.0, 0.54, 2),
+        (1.8, 0.0, 0.02, 0),
+    ] {
+        let relief = even(parts);
+        for speed in [3.0, 5.5, 7.5, 9.9, 12.0, 30.0] {
+            let place = (cell(), HEIGHT);
+            let [usual, hour] = both(&relief, &same(from(225.0, speed)), place);
+            assert!(gust(&hour) >= gust(&usual), "{parts:?} {speed}");
+            let of_wind = |hour: &PointHour| {
+                let [u, v] = hour.wind.values.unwrap();
+                u.hypot(v)
+            };
+            let chilling = hour.chilling.unwrap().ms();
+            assert!((usual.chilling.unwrap().ms() - of_wind(&usual)).abs() < 1e-9);
+            assert!((chilling - of_wind(&usual).max(of_wind(&hour))).abs() < 1e-9);
+            if gust(&hour) > gust(&usual) {
+                new_gusts += 1;
+            } else {
+                // With its own kind and remarks.
+                assert_eq!(hour.gust, usual.gust);
+                assert_eq!(hour.gust_flags, usual.gust_flags);
+                assert_eq!(hour.gust_voices, usual.gust_voices);
+                usual_gusts += 1;
+            }
+        }
+    }
+    assert!(
+        usual_gusts > 10 && new_gusts > 8,
+        "{usual_gusts} {new_gusts}"
+    );
+}
+
+#[test]
+fn places_where_the_air_goes_back_are_marked() {
+    let back: Parts = (-0.5, 0.25, 0.0, 2);
+    // From the east, the south and the west the air goes on.
+    let relief = uneven(|number| match number {
+        1 | 7 => back,
+        // A changed ground is another thing.
+        4 => (1.0, 0.0, 0.0, 4),
+        _ => PLAIN,
+    });
+    let marked = |winds: &Winds| {
+        let hour = over(&relief, winds);
+        hour.wind.flags.contains(Flags::WITHOUT_RELIEF)
+    };
+    for (degrees, expected) in [
+        // Exactly from the north its neighbours have no weight.
+        (0.0, false),
+        (0.5, true),
+        (359.5, true),
+        (45.0, true),
+        (89.5, true),
+        (90.0, false),
+        (135.0, false),
+        (180.0, false),
+        (269.5, false),
+        (270.5, true),
+    ] {
+        assert_eq!(marked(&same(from(degrees, 20.0))), expected, "{degrees}");
+    }
+    // One family is enough, and the wind is still the new one.
+    let winds = Winds {
+        gfs: Some(from(180.0, 20.0)),
+        ifs: Some(from(45.0, 20.0)),
+    };
+    assert!(marked(&winds));
+    let turned = Winds {
+        gfs: winds.ifs,
+        ifs: winds.gfs,
+    };
+    assert!(marked(&turned));
+    let speed = 10.0;
+    let hour = over(&relief, &same(from(45.0, speed * growth(1000.0))));
+    let [along, left] = [from(45.0, speed), from(-45.0, speed)];
+    blows(
+        &hour,
+        [0, 1].map(|axis| -0.5 * along[axis] + 0.25 * left[axis]),
+    );
 }
 
 #[test]

@@ -430,6 +430,8 @@ pub struct PointHour {
     pub pressure: Blend<1>,
     /// In m/s at 10 m, towards the east and towards the north.
     pub wind: Blend<2>,
+    /// Mean wind that the chill is made of. Over the relief it may be stronger than `wind`.
+    pub chilling: Option<WindSpeed>,
     /// In percent.
     pub cloud: Blend<1>,
     /// Temperature in °C, vapour and pressure in hPa of the same nodes and families, only
@@ -490,6 +492,16 @@ pub struct Inflow<'a> {
     flows: [Result<(Voice<2>, Flow), Absent>; FAMILIES],
 }
 
+/// An hour of a cell after the relief of the area has been looked at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverRelief {
+    pub hour: PointHour,
+    /// Whether the shown wind is that of the relief alone.
+    pub is_whole: bool,
+    /// Whether the air goes back there in the calculation, as behind a ridge.
+    pub flows_back: bool,
+}
+
 impl Inflow<'_> {
     /// Whether nothing is left of the wind that does not know the relief.
     pub fn is_full(&self) -> bool {
@@ -547,6 +559,7 @@ impl HourAir<'_> {
             temperature,
             pressure: Blend::new(local.each_ref().map(|one| one.pressure)),
             wind,
+            chilling: speed_of(wind.values),
             cloud: Blend::new(local.each_ref().map(|one| one.cloud)),
             air,
             humidity: humidity(&air),
@@ -612,20 +625,30 @@ impl HourAir<'_> {
     /// it is not known, they stay and are marked. Weak inflows are between the two, then the
     /// voices are only those of the relief.
     ///
+    /// The calmness behind the ridges has not been measured. So the gust and the chill are
+    /// never milder than those of the wind without the relief, and the places where the air
+    /// goes back are marked.
+    ///
     /// The height of the cell is already in the calculation of the flow and is not used.
     pub fn over_relief(
         &self,
         mut hour: PointHour,
         (spot, cell): (&Spot, Cell),
         inflow: Option<&Inflow<'_>>,
-    ) -> PointHour {
+    ) -> OverRelief {
         let found = inflow.and_then(|inflow| Some((inflow.share, inflow.winds(cell)?)));
         let Some((share, winds)) = found else {
             hour.wind.flags |= Flags::WITHOUT_RELIEF;
-            return hour;
+            return OverRelief {
+                hour,
+                is_whole: false,
+                flows_back: false,
+            };
         };
         let (mut speeds, mut whirls, mut count) = (0.0, 0.0, 0.0);
+        let mut flows_back = false;
         for (_, local) in winds.iter().flatten() {
+            flows_back |= local.flows_back;
             let [u, v] = local.wind;
             speeds += u.hypot(v);
             whirls += local.gust;
@@ -640,7 +663,7 @@ impl HourAir<'_> {
         }));
 
         // A family without a wind of its own still knows what its gust adds to the wind.
-        let gust_voices = [0, 1, 2].map(|family: usize| {
+        let mut gust_voices = [0, 1, 2].map(|family: usize| {
             let own = winds[family].map_or(mean, |(_, local)| local.wind[0].hypot(local.wind[1]));
             self.gust(spot, family, speed(own))
         });
@@ -662,12 +685,25 @@ impl HourAir<'_> {
             gust = mixed_gust(speed_of(wind.values), hour.gust, gust, share);
             gust_flags |= hour.gust_flags;
         }
-        PointHour {
-            wind,
-            gust,
-            gust_flags,
-            gust_voices,
-            ..hour
+        if flows_back {
+            wind.flags |= Flags::WITHOUT_RELIEF;
+        }
+        let speed_of_gust = |gust: Option<Gust>| gust.map(|gust| gust.speed);
+        if speed_of_gust(hour.gust) >= speed_of_gust(gust) {
+            (gust, gust_flags, gust_voices) = (hour.gust, hour.gust_flags, hour.gust_voices);
+        }
+        let chilling = stronger(hour.chilling, speed_of(wind.values));
+        OverRelief {
+            hour: PointHour {
+                wind,
+                chilling,
+                gust,
+                gust_flags,
+                gust_voices,
+                ..hour
+            },
+            is_whole: share >= 1.0,
+            flows_back,
         }
     }
 
@@ -1008,6 +1044,11 @@ fn humidity(air: &Blend<3>) -> Option<f64> {
 fn speed_of(wind: Option<[f64; 2]>) -> Option<WindSpeed> {
     let [u, v] = wind?;
     Some(WindVector::new(u, v).ok()?.speed())
+}
+
+/// The only known one when the other is not.
+fn stronger(one: Option<WindSpeed>, other: Option<WindSpeed>) -> Option<WindSpeed> {
+    if one >= other { one } else { other }
 }
 
 /// Between two winds, or the only one that is known.

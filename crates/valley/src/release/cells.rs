@@ -13,7 +13,7 @@ use ala::core::{
     Absent, HourAir, HourScenarios, Inflow, PointHour, PointScenarios, Relief, Spot, Voice, chill,
     round_together,
 };
-use ala::domain::{Flags, Mode, Phase, SpeedUnit, TimeError, WindSpeed};
+use ala::domain::{Flags, Mode, Phase, TimeError};
 use ala::geo::{Cell, Grid, LonLat, ProjectionError, SIDE};
 use ala::ingest::Models;
 use ala::wire::{Hour, HourField, ObjectEntry, PackError, Packed, Static, StaticField, ValueError};
@@ -89,6 +89,8 @@ pub struct Done {
     pub used: Used,
     /// Cells whose wind is only that over the relief.
     pub over_relief: usize,
+    /// Those of them where the air goes back in the calculation.
+    pub flowing_back: usize,
 }
 
 /// Values that the format cannot hold, they are missing in the object.
@@ -182,6 +184,7 @@ struct Work<'a> {
     /// Nothing when the wind stays as the models give it.
     inflow: Option<Inflow<'a>>,
     over_relief: usize,
+    flowing_back: usize,
     planes: Hour,
     lost: Lost,
     used: Used,
@@ -203,6 +206,7 @@ fn calculate_block(
             scenarios: models.ensembles.hour(air)?,
             inflow: (area.relief.as_ref()).and_then(|(relief, centre)| air.inflow(relief, centre)),
             over_relief: 0,
+            flowing_back: 0,
             planes: Hour::missing(),
             lost: Lost::default(),
             used: Used::default(),
@@ -218,13 +222,13 @@ fn calculate_block(
             }
             let inflow = hour.inflow.as_ref();
             let changed = hour.air.over_relief(point, (spot, *cell), inflow);
-            if changed.wind.flags.contains(Flags::WITHOUT_RELIEF) {
-                // The models of the usual wind have given their part too.
-                hour.used.add_wind(&point);
-            } else {
+            // Even where it is not shown, the usual wind is what the other is compared with.
+            hour.used.add_wind(&point);
+            if changed.is_whole {
                 hour.over_relief += 1;
+                hour.flowing_back += usize::from(changed.flows_back);
             }
-            changed
+            changed.hour
         });
         let points = shown_together(points.collect(), spot);
         for (hour, point) in hours.iter_mut().zip(&points) {
@@ -249,6 +253,7 @@ fn calculate_block(
             lost: hour.lost,
             used: hour.used,
             over_relief: hour.over_relief,
+            flowing_back: hour.flowing_back,
         })
     });
     done.collect()
@@ -309,9 +314,10 @@ fn show(
     );
     // It is known only in every third hour and out of one ensemble, so it is not shown.
     set(HourField::PGust, None);
-    let chill = temperature.zip(point.wind.values);
-    let chill = chill.and_then(|(temperature, wind)| chill_of(temperature, wind));
-    set(HourField::Chill, chill);
+    // Of the mean wind, never of a gust.
+    let cold = temperature.zip(point.chilling);
+    let cold = cold.and_then(|(temperature, wind)| chill(temperature, wind));
+    set(HourField::Chill, cold);
     set(HourField::TP10, low);
     set(HourField::TP90, high);
     set(HourField::SnowState, Some(snowline.state().code().into()));
@@ -388,12 +394,6 @@ impl Used {
             self.runs.extend(models.inputs.lenders(run));
         }
     }
-}
-
-/// Wind chill of the mean wind, never of a gust.
-fn chill_of(temperature: f64, [u, v]: [f64; 2]) -> Option<f64> {
-    let wind = WindSpeed::new(u.hypot(v), SpeedUnit::MetersPerSecond).ok()?;
-    chill(temperature, wind)
 }
 
 fn split<const N: usize>(values: Option<[f64; N]>) -> [Option<f64>; N] {

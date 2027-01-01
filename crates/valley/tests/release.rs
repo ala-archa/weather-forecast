@@ -564,16 +564,21 @@ fn relief_changes_the_wind_of_the_release_and_nothing_else() {
     assert!(!text(before.body()).contains("\"wind\""));
 
     let grid = stand.grid();
-    // All winds of the stand come from 250 degrees. The cells go from calm to strong.
+    // The wind of GFS comes from 225 degrees. The cells go from calm to strong.
     let mut library = Library::even(grid, &[(0.0, 0.0, 0.0, 0); 8]);
     for (_, cells) in &mut library.directions {
         for (number, parts) in cells.iter_mut().enumerate() {
             let along = number as f32 / CELLS as f32;
-            *parts = (along, 0.0, 0.01, 0);
+            *parts = (3.0 * along, 0.0, 0.01, 0);
         }
     }
     let unknown = Cell::new(80, 90).unwrap();
     library.directions[5].1[unknown.index()] = library::UNKNOWN;
+    let back = Cell::new(200, 10).unwrap();
+    library.directions[5].1[back.index()].3 = 2;
+    // No wind comes from there.
+    let other = Cell::new(200, 11).unwrap();
+    library.directions[1].1[other.index()].3 = 2;
     let digest = stand.put_relief(&library);
     stand.name_relief(&digest);
     let (after, hours) = stand.released();
@@ -589,7 +594,7 @@ fn relief_changes_the_wind_of_the_release_and_nothing_else() {
         HourField::Chill,
         HourField::Flags,
     ];
-    let mut colder = 0;
+    let (mut colder, mut milder, mut kept) = (0, 0, 0);
     for (one, other) in usual.iter().zip(&hours) {
         for &field in HourField::ALL {
             if !changed.contains(&field) {
@@ -613,6 +618,10 @@ fn relief_changes_the_wind_of_the_release_and_nothing_else() {
         assert!((speed(other, strong) - 2.0 * speed(other, half)).abs() < 0.3);
         assert!(speed(other, strong) > 1.0);
         assert!(!flags(other, strong).contains(Flags::WITHOUT_RELIEF));
+        for cell in Grid::cells() {
+            let is_marked = flags(other, cell).contains(Flags::WITHOUT_RELIEF);
+            assert_eq!(is_marked, [unknown, back].contains(&cell), "{cell:?}");
+        }
         assert!(!flags(one, unknown).contains(Flags::WITHOUT_RELIEF));
         assert!(flags(other, unknown).contains(Flags::WITHOUT_RELIEF));
         for field in changed {
@@ -620,19 +629,37 @@ fn relief_changes_the_wind_of_the_release_and_nothing_else() {
                 assert_eq!(one.get(field, unknown), other.get(field, unknown));
             }
         }
-        // The chill is that of the shown wind and not of the one before.
-        for cell in Grid::cells().step_by(97) {
-            let (cold, wind) = (other.get(HourField::T2, cell).unwrap(), speed(other, cell));
-            let found = other.get(HourField::Chill, cell);
-            if wind * 3.6 < 4.5 {
-                assert_eq!(found, None);
-            } else if wind * 3.6 > 5.5 && cold < -0.1 {
-                assert!(found.unwrap() < cold);
-                colder += 1;
+        // Nobody has measured the calmness behind the ridges, so nothing becomes milder.
+        for cell in Grid::cells() {
+            let gusts = [one, other].map(|hour| hour.get(HourField::Gust, cell).unwrap());
+            assert!(gusts[1] >= gusts[0], "{cell:?}: {gusts:?}");
+            assert!(gusts[1] >= speed(other, cell) - 0.1, "{cell:?}: {gusts:?}");
+            match [one, other].map(|hour| hour.get(HourField::Chill, cell)) {
+                [Some(before), Some(after)] if after < before => {
+                    // Both are made of rounded parts.
+                    let gain = speed(other, cell) - speed(one, cell);
+                    assert!(gain > -0.15, "{cell:?}: {gain}");
+                    colder += 1;
+                }
+                [before, Some(after)] => {
+                    assert!(before.is_none_or(|before| after == before), "{cell:?}");
+                    kept += 1;
+                    milder += usize::from(speed(other, cell) + 1.0 < speed(one, cell));
+                }
+                [before, None] => assert_eq!(before, None, "{cell:?}"),
             }
         }
     }
-    assert!(colder > 100, "{colder}");
+    let counts = [colder, kept, milder];
+    assert!(counts.iter().all(|count| *count > 100), "{counts:?}");
+    let out = stand.forecast(&stand.cutoff.to_string());
+    let told = [text(&out.stdout), text(&out.stderr)].concat();
+    let line = format!(
+        "in {} cells of such an hour on average, in 1 of them the air goes back",
+        CELLS - 1
+    );
+    assert!(told.contains(&line), "{told}");
+    fs::remove_dir_all(stand.base.join("new")).unwrap();
 
     // Without the library everything is as it was, to the byte.
     let digest = format!("sha256: \"{digest}\"");
