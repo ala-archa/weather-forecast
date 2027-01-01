@@ -13,7 +13,7 @@ use ala::ingest::{EnsembleId, FitKey, FitSet, FitSetError, NoFit, RunChoice};
 
 mod archive;
 
-use archive::{Archive, Factors, has, table};
+use archive::{Archive, Factors, LIMITS, has, table};
 
 const CUT: f64 = 0.2;
 
@@ -64,7 +64,7 @@ fn j12_events_meet_inside_of_a_member() {
     outing.water.as_mut().unwrap()[0] = vec![0.25; 4];
     set(&mut outing.gust, (1, 3), 15.0);
     let counts = |outing: &Outing| {
-        let found = Chances::of(outing);
+        let found = Chances::of(outing, LIMITS);
         [
             found.any,
             found.two,
@@ -82,7 +82,7 @@ fn j12_events_meet_inside_of_a_member() {
     set(&mut apart.gust, (0, 0), 15.0);
     set(&mut apart.temperature, (1, 4), -10.0);
     assert_eq!(counts(&apart), [2, 0, 0, 0, 0]);
-    let found = Chances::of(&apart);
+    let found = Chances::of(&apart, LIMITS);
     assert_eq!((count(found.wind), count(found.cold)), (1, 1));
 }
 
@@ -115,11 +115,11 @@ fn j12_shares_stay_in_order_for_any_water() {
                 set(&mut outing.temperature, (member, 1), -10.0);
             }
         }
-        let chances = Chances::of(&outing);
+        let chances = Chances::of(&outing, LIMITS);
         let share = |votes: Option<Votes>| votes.unwrap().share();
         for bias in [-1000.0, -(4.0_f64.ln()), 0.0, 1000.0] {
             let fit = RainFit { bias, slope: 0.0 };
-            let found = RegionChances::of(&outing, &fit).unwrap();
+            let found = RegionChances::of(&outing, &fit, LIMITS).unwrap();
             assert_near(found.mark, 1.0 / (1.0 + (-bias).exp()));
             let [any, two, three] = [found.any, found.two, found.three].map(Option::unwrap);
             let [with_wind, with_cold] = [found.with_wind, found.with_cold].map(Option::unwrap);
@@ -164,7 +164,7 @@ fn limit_of_a_share_is_a_signal_and_rounding_does_not_decide() {
         for (probability, expected) in [(0.2, true), (0.2 - 1e-8, false), (0.2 + 1e-8, true)] {
             let mut outing = quiet();
             outing.water = Ok(vec![vec![water; 4]; usize::from(MEMBERS)]);
-            let found = RegionChances::of(&outing, &always(probability)).unwrap();
+            let found = RegionChances::of(&outing, &always(probability), LIMITS).unwrap();
             assert_near(found.any.unwrap(), probability);
             assert_eq!(is_signal(found.any.unwrap(), CUT), Some(expected));
         }
@@ -177,7 +177,7 @@ fn j15_mark_waits_for_the_water_only() {
     let mut outing = quiet();
     set(&mut outing.gust, (0, 0), 15.0);
     outing.temperature = Err(vec![Loss::Absent(3, time)]);
-    let found = RegionChances::of(&outing, &always(0.3)).unwrap();
+    let found = RegionChances::of(&outing, &always(0.3), LIMITS).unwrap();
     assert_near(found.mark, 0.3);
     assert_near(found.with_wind.unwrap(), 0.3 / 51.0);
     let others = [found.with_cold, found.any, found.two, found.three];
@@ -186,14 +186,14 @@ fn j15_mark_waits_for_the_water_only() {
     let mut dry = quiet();
     set(&mut dry.gust, (0, 0), 15.0);
     dry.water = Err(Vec::new());
-    assert_eq!(RegionChances::of(&dry, &always(0.3)), None);
+    assert_eq!(RegionChances::of(&dry, &always(0.3), LIMITS), None);
     // Wind and cold do not need any calibration.
-    assert_eq!(count(Chances::of(&dry).wind_or_cold), 1);
+    assert_eq!(count(Chances::of(&dry, LIMITS).wind_or_cold), 1);
     let broken = RainFit {
         bias: f64::NAN,
         slope: 1.0,
     };
-    assert_eq!(RegionChances::of(&quiet(), &broken), None);
+    assert_eq!(RegionChances::of(&quiet(), &broken, LIMITS), None);
 }
 
 /// Water of the members is added up first, then comes the mean and then the logarithm.
@@ -205,7 +205,7 @@ fn mark_follows_the_mean_of_whole_sums() {
         bias: -1.0,
         slope: 2.0,
     };
-    let found = RegionChances::of(&outing, &fit).unwrap();
+    let found = RegionChances::of(&outing, &fit, LIMITS).unwrap();
     let odds = -1.0 + 2.0 * 2.0_f64.ln();
     assert_near(found.mark, 1.0 / (1.0 + (-odds).exp()));
     assert_eq!(fit.probability(-0.1), None);
@@ -330,7 +330,7 @@ fn part_of_a_day_has_its_own_events() {
     );
     assert_eq!(bounds[0].end(), bounds[1].start());
     let counts = |outing: &Outing| {
-        let found = Chances::of(outing);
+        let found = Chances::of(outing, LIMITS);
         [found.wind, found.cold, found.wet].map(count)
     };
     assert_eq!(counts(&outing), [1, 1, 2]);
@@ -364,7 +364,7 @@ fn j10_archive_gives_the_same_shares_of_all_factors() {
     let agreed = expected.iter().filter(|row| {
         let key = (row["t"].clone(), row["d"].parse().unwrap());
         let day = &archive.days[&key.0];
-        let raw = Chances::of(&archive.outings[&key]);
+        let raw = Chances::of(&archive.outings[&key], LIMITS);
         let ours = &forecasts[&key];
         let told = |name: &str, answer: Option<bool>, is_full: bool| {
             let answer = answer.filter(|_| is_full);
@@ -376,7 +376,7 @@ fn j10_archive_gives_the_same_shares_of_all_factors() {
         let halves = [("ampW", "amyW"), ("pmpW", "pmyW")].iter().enumerate();
         let mut halves = halves.map(|(number, (forecast, truth))| {
             let half = archive.outings[&key].part(2 * number, 2).unwrap();
-            has(row, forecast, share(Chances::of(&half).wind))
+            has(row, forecast, share(Chances::of(&half, LIMITS).wind))
                 && told(truth, day.half(number)[0], day.is_local_full())
         });
         halves.all(|one| one)
@@ -516,7 +516,7 @@ fn calibration_leaves_the_local_answer_alone() {
     let drifts = archive.drifts();
     let same = archive.forecasts().into_iter().filter(|(key, ours)| {
         let raw = archive.outings[key].with_drift(0.0, &drifts[key], DriftWay::T21);
-        Chances::of(&raw.unwrap()) == ours.chances
+        Chances::of(&raw.unwrap(), LIMITS) == ours.chances
     });
     assert_eq!(same.count(), 390);
 }

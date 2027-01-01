@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
-use ala::core::{Chances, Loss, MEMBERS, NoPart, Outing, Votes, Window};
+use ala::core::{Chances, EventLimits, Loss, MEMBERS, NoPart, Outing, Votes, Window};
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Interval, Level, Mode, Origin,
     PhysicalKey, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour, UtcInstant,
@@ -20,6 +20,12 @@ use ala::store::{Admission, Available, Catalog, ForecastKey, ForecastLog, Snapsh
 
 mod common;
 
+/// Those of the specification and of its archive.
+const LIMITS: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -10.0,
+    min_water_mm: 1.0,
+};
 const RUN: &str = "2026-11-16T00:00:00Z";
 const CONTROL: &str = "ifs025";
 const NODE: u32 = 2;
@@ -412,7 +418,7 @@ fn wind_needs_the_native_maximum_of_the_whole_block() {
     let last_hour = with(&|end| vec![largest(end - 1, end)]);
     refused(&last_hour, Absence::OtherTiming(largest(35, 36)));
     // The wind stays unknown, the cold and the water are still counted.
-    let chances = Chances::of(&outing(&stand.read(&last_hour), 1, 12));
+    let chances = Chances::of(&outing(&stand.read(&last_hour), 1, 12), LIMITS);
     let known = [chances.cold, chances.wet, chances.cold_and_wet];
     assert_eq!(
         known.map(|one| one.map(Votes::count)),

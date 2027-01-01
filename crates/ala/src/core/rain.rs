@@ -5,7 +5,7 @@
 //! mark than a dry one. The weights are neither an amount of water nor its time, so they
 //! are not to be cut into the parts of a day.
 
-use super::chances::{cold_members, wet_members, wind_members};
+use super::chances::{EventLimits, cold_members, wet_members, wind_members};
 use super::limits::{are_shares, exact_sum, reaches};
 use super::window::{MEMBERS, Outing};
 
@@ -71,11 +71,12 @@ pub struct RegionChances {
 
 impl RegionChances {
     /// Nothing without the water or with a fit that gives no number. The chances without
-    /// a calibration stay valid then, but they are not those of the mark.
-    pub fn of(outing: &Outing, fit: &RainFit) -> Option<Self> {
+    /// a calibration stay valid then, but they are not those of the mark. The limits
+    /// are those of [`super::Chances::of`].
+    pub fn of(outing: &Outing, fit: &RainFit, limits: EventLimits) -> Option<Self> {
         let count = f64::from(MEMBERS);
         let mark = fit.probability(outing.mean_water()?)?;
-        let wet = wet_members(outing)?;
+        let wet = wet_members(outing, limits)?;
         let part = wet.iter().filter(|&&is_wet| is_wet).count() as f64 / count;
         let weights: Vec<f64> = wet
             .iter()
@@ -87,7 +88,7 @@ impl RegionChances {
             return None;
         }
 
-        let (wind, cold) = (wind_members(outing), cold_members(outing));
+        let (wind, cold) = (wind_members(outing, limits), cold_members(outing, limits));
         let with = |factor: &Option<Vec<bool>>| {
             let pairs = factor.as_ref()?.iter().zip(&weights);
             Some(mean(

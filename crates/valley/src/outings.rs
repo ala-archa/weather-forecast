@@ -1,6 +1,6 @@
-//! Forecasts for whole outings at Adygene: wind, cold and both of them in the members of
-//! one run, and what simple rules would choose among the next dates. An experiment in
-//! shadow, nothing that is published depends on it.
+//! Forecasts for whole outings: wind at Adygene, cold at the hut and both of them in the
+//! members of one run, and what simple rules would choose among the next dates. An
+//! experiment in shadow, nothing that is published depends on it.
 //!
 //! It runs on its own thread with its own directory: an error here, a full quota or a
 //! calculation that never ends must hold back nothing else.
@@ -9,7 +9,7 @@ mod evening;
 mod rain;
 mod report;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -17,19 +17,19 @@ use std::{fs, io, thread};
 
 use ala::config::{Loaded, ValleySettings, WindowEval};
 use ala::core::PastError;
-use ala::domain::{Geometry, Mode, Sha256Digest, Timing, UtcHour, UtcInstant, UtcSecond};
-use ala::ingest::isoc::ISOC;
+use ala::domain::{Geometry, Mode, Sha256Digest, StreamId, Timing, UtcHour, UtcInstant, UtcSecond};
 use ala::ingest::{
-    ControlPoint, DriftPlace, IFS_COLUMN, IFS_ENSEMBLE, Kept, LabelError, OutingError,
-    OutingInputs, OutingQuantity, control_points, label_window, past_errors, temperatures,
+    ControlPoint, IFS_COLUMN, IFS_ENSEMBLE, Kept, LabelError, OutingError, OutingInputs,
+    OutingQuantity, label_window, past_errors, temperatures,
 };
 use ala::node::{SharedClock, log};
 use ala::store::{
-    Admission, Available, Basis, Catalog, Evening, ForecastLog, OutingEntry, OutingLog,
-    SnapshotStore, Stations, StoreError,
+    Admission, Archive, Available, Basis, Catalog, Evening, Fixed, ForecastLog, OutingEntry,
+    OutingLog, SnapshotStore, StoreError,
 };
 
-use self::evening::{Plan, TRIAL};
+pub use self::evening::events_of;
+use self::evening::{COLD_PLACE, Plan, trial_of};
 pub use self::rain::{Step, rain_trial};
 pub use self::report::report;
 
@@ -70,8 +70,11 @@ struct Worker {
     mode: Mode,
     settings: WindowEval,
     settings_digest: Sha256Digest,
+    trial: String,
+    /// Of the measurements of the hut.
+    stream: StreamId,
     /// Where the temperature is measured.
-    point: Option<ControlPoint>,
+    hut: ControlPoint,
     quota_bytes: u64,
 }
 
@@ -95,14 +98,14 @@ impl Worker {
         (settings, settings_digest): (WindowEval, Sha256Digest),
     ) -> Self {
         let station = &config.project.station;
-        let hut = ControlPoint::hut(station.location(), station.elevation_m);
-        let id = DriftPlace::Adygene.id();
         Self {
             root: config.node.root.clone(),
             mode: config.node.mode,
+            trial: trial_of(settings.experiment.limits()),
             settings,
             settings_digest,
-            point: control_points(hut).into_iter().find(|one| one.id == id),
+            stream: config.node.state_stream.clone(),
+            hut: ControlPoint::hut(station.location(), station.elevation_m),
             quota_bytes: QUOTA_BYTES,
         }
     }
@@ -142,6 +145,11 @@ impl Worker {
         if last >= Some(cutoff) {
             return Ok(None);
         }
+        // Before its first evening the trial had not begun, whatever another one did.
+        let last = match last {
+            Some(last) if is_ours(&outings.read(last)?, &self.trial) => Some(last),
+            _ => None,
+        };
         let store = SnapshotStore::open(&self.root, self.mode)?;
         let snapshot = if cutoff == closed {
             Some(digest)
@@ -150,7 +158,7 @@ impl Worker {
         };
         let mut left_out = |cutoff, reason: &str| {
             let evening = Evening {
-                trial: TRIAL.to_owned(),
+                trial: self.trial.clone(),
                 cutoff,
                 basis: Err(reason.to_owned()),
             };
@@ -171,7 +179,6 @@ impl Worker {
             None
         };
         let (Some(snapshot), None) = (snapshot, reason) else {
-            // Before the first evening the experiment had not begun.
             let Some(reason) = reason.filter(|_| last.is_some() || snapshot.is_some()) else {
                 return Ok(None);
             };
@@ -236,7 +243,7 @@ impl Worker {
             run,
         };
         let evening = Evening {
-            trial: TRIAL.to_owned(),
+            trial: self.trial.clone(),
             cutoff,
             basis: Ok(basis),
         };
@@ -244,7 +251,7 @@ impl Worker {
         Ok(count)
     }
 
-    /// Errors of the former evenings at Adygene, as they are known at this one.
+    /// Errors of the former evenings at the hut, as they are known at this one.
     fn past(
         &self,
         inputs: &OutingInputs,
@@ -271,20 +278,25 @@ impl Worker {
                 hours.insert(UtcHour::try_from(time)?);
             }
         }
-        let stations = Stations::open(&self.root, self.mode)?;
-        let source = ISOC.parse()?;
+        let archive = Archive::open(&self.root, self.stream.clone())?;
+        let (hut, none) = (std::slice::from_ref(&self.hut), BTreeMap::new());
         let mut truths = Vec::new();
         for hour in hours.into_iter().filter(|hour| *hour < cutoff) {
-            let known = stations.known_at(cutoff, &source, label_window(hour)?)?;
-            match temperatures(hour, cutoff, self.point.as_slice(), &[], &known) {
+            let known = archive.known_at(cutoff, label_window(hour)?)?;
+            match temperatures(hour, cutoff, hut, &known, &none) {
                 Ok(found) => truths.extend(found),
                 Err(LabelError::WindowOpen(_)) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        let place = DriftPlace::Adygene;
-        Ok(past_errors(inputs, place, &past, &truths, &rejected))
+        Ok(past_errors(inputs, COLD_PLACE, &past, &truths, &rejected))
     }
+}
+
+/// Whether the evening was written down by this trial and not by another one.
+fn is_ours(entries: &[Fixed], trial: &str) -> bool {
+    let mut entries = entries.iter().map(|one| &one.entry);
+    entries.any(|one| matches!(one, OutingEntry::Evening(one) if one.trial == trial))
 }
 
 /// The stores create themselves, a mistake in the path must not leave empty ones.

@@ -4,6 +4,9 @@ use serde::Deserialize;
 
 use super::check::Check;
 use super::{EvalMode, Problem};
+use crate::core::EventLimits;
+
+const EXPERIMENT: &str = "window-w1-hut";
 
 /// Settings of the experiment with the weather of a whole outing. It does not depend on
 /// the evaluation of the temperature or on the mode of delivery.
@@ -17,8 +20,8 @@ pub struct WindowEval {
     pub experiment: WindowExperiment,
 }
 
-/// The geometry, the events and the history are fixed by the experiment. Only the three
-/// limits of a decision and the calibration can differ.
+/// The geometry, the run and the history are fixed by the experiment. The limits of the
+/// events make a series of their own each, those of a decision and the calibration do not.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowExperiment {
@@ -29,6 +32,7 @@ pub struct WindowExperiment {
     pub split_after_hours: u32,
     pub reserve_hours: u32,
     pub min_gust_ms: f64,
+    /// Of the air at the hut, in °C. The limit itself is cold.
     pub max_cold_c: f64,
     pub min_water_mm: f64,
     pub alert_cut: f64,
@@ -45,7 +49,17 @@ pub struct WindowExperiment {
 pub(super) fn check(file: &Path, raw: WindowEval) -> Result<WindowEval, Vec<Problem>> {
     let mut check = Check::new(file);
     check.equal("schema_version", raw.schema_version, 1);
-    check.equal("experiment_id", raw.experiment_id.as_str(), "window-w1");
+    // The former name meant the cold of another place. The limits can stay as they were
+    // there without being refused, so this is the only word about them.
+    check.ensure(
+        raw.experiment_id == EXPERIMENT,
+        "experiment_id",
+        format_args!(
+            "must be {EXPERIMENT}, got {}: the cold is that of the hut now, look at \
+             experiment.max_cold_c as well",
+            raw.experiment_id
+        ),
+    );
     check.range("native_retention_days", raw.native_retention_days, 25..=365);
     let one = &raw.experiment;
     for (field, value, expected) in [
@@ -60,12 +74,15 @@ pub(super) fn check(file: &Path, raw: WindowEval) -> Result<WindowEval, Vec<Prob
     ] {
         check.equal(&format!("experiment.{field}"), value, expected);
     }
-    for (field, value, expected) in [
-        ("min_gust_ms", one.min_gust_ms, 15.0),
-        ("max_cold_c", one.max_cold_c, -10.0),
-        ("min_water_mm", one.min_water_mm, 1.0),
+    // Outside of these the event would be always there or never: a gust below a fresh breeze
+    // and above a hurricane, a thaw and a cold that the hut does not have, less than a gauge
+    // tells and more than half a day brings.
+    for (field, value, allowed) in [
+        ("min_gust_ms", one.min_gust_ms, 5.0..=40.0),
+        ("max_cold_c", one.max_cold_c, -40.0..=0.0),
+        ("min_water_mm", one.min_water_mm, 0.1..=50.0),
     ] {
-        check.equal(&format!("experiment.{field}"), value, expected);
+        check.range(&format!("experiment.{field}"), value, allowed);
     }
     for (field, value) in [
         ("alert_cut", one.alert_cut),
@@ -80,6 +97,16 @@ pub(super) fn check(file: &Path, raw: WindowEval) -> Result<WindowEval, Vec<Prob
         "must be null or 1-64 letters, digits, '_', '.' and '-'",
     );
     check.finish(Some(raw))
+}
+
+impl WindowExperiment {
+    pub fn limits(&self) -> EventLimits {
+        EventLimits {
+            min_gust_ms: self.min_gust_ms,
+            max_cold_c: self.max_cold_c,
+            min_water_mm: self.min_water_mm,
+        }
+    }
 }
 
 /// Whether the settings can name a set of calibrations so.

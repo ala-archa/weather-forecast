@@ -45,8 +45,7 @@ mod withheld;
 
 pub use self::alarms::{AlarmDay, Alarms, Counts, Detection};
 pub use self::blend::{Absent, Blend, Voice};
-pub use self::chances::{Chances, Votes};
-pub(crate) use self::chances::{is_cold, is_wind};
+pub use self::chances::{Chances, EventLimits, Votes};
 pub use self::change::{
     Change, NoShare, PairKey, Planned, Target, Transition, Withdrawal, first_signal, transitions,
 };

@@ -2,7 +2,8 @@
 # and the stand. All the keys are required.
 schema_version: 1
 mode: "off"
-experiment_id: "window-w1"
+# The former one, window-w1, had the cold of Adygene.
+experiment_id: "window-w1-hut"
 native_retention_days: 45
 experiment:
   anchor_utc_hour: 12
@@ -11,8 +12,11 @@ experiment:
   duration_hours: 12
   split_after_hours: 6
   reserve_hours: 6
+  # What counts as an event, the limit itself does. Other limits begin another series, see
+  # config/README.md. The gust is that of Adygene in m/s, from 5 to 40. The cold is that of
+  # the hut in °C, from -40 to 0. The water is that of a whole outing in mm, from 0.1 to 50.
   min_gust_ms: 15
-  max_cold_c: -10
+  max_cold_c: -20
   min_water_mm: 1.0
   alert_cut: 0.20
   move_margin: 0.10

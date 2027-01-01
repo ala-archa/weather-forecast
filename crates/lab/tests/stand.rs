@@ -585,6 +585,11 @@ fn experiments_do_not_depend_on_each_other() {
         example("weather-forecast-temp-eval.yaml"),
         example("weather-forecast-window-eval.yaml"),
     );
+    // As it stays on a server after an update.
+    let former = shadow(&window)
+        .replace("\"window-w1-hut\"", "\"window-w1\"")
+        .replace("max_cold_c: -20", "max_cold_c: -10");
+    let refused = "is off: ";
     let (off, on) = ("is off\n", "is in shadow, ");
     let mut before = None;
     let states = [
@@ -592,12 +597,7 @@ fn experiments_do_not_depend_on_each_other() {
         (shadow(&temperature), on, window.clone(), off),
         (temperature.clone(), off, shadow(&window), on),
         (shadow(&temperature), on, shadow(&window), on),
-        (
-            publish(&temperature),
-            "is off: ",
-            publish(&window),
-            "is off: ",
-        ),
+        (publish(&temperature), refused, former, refused),
     ];
     let mut seq = 0;
     let mut is_evaluated = false;
@@ -613,7 +613,7 @@ fn experiments_do_not_depend_on_each_other() {
         )
         .unwrap();
         // A delivery takes most of the time, the first and the last state are enough.
-        if seq == 0 || state == "is off: " {
+        if seq == 0 || state == refused {
             seq += 1;
             stand.publish(seq);
         }
@@ -623,6 +623,16 @@ fn experiments_do_not_depend_on_each_other() {
         for (name, state) in [("temperature", its_state), ("window", state)] {
             let (_, report) = log.rsplit_once(&format!("{name} evaluation ")).unwrap();
             assert!(report.starts_with(state), "{seq}: {name} {report}");
+            let (line, _) = report.split_once('\n').unwrap();
+            if name == "window" && state == refused {
+                assert!(
+                    line.contains("must be window-w1-hut, got window-w1"),
+                    "{line}"
+                );
+                assert!(line.contains("max_cold_c"), "{line}");
+            } else if name == "window" && state == on {
+                assert!(line.contains("events w15-c20-hut-1, "), "{line}");
+            }
         }
         // Only the evaluation in shadow calculates anything.
         let candidates = || {

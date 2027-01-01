@@ -1322,6 +1322,7 @@ fn window_evaluation_is_off_by_default() {
     assert_eq!(settings.mode, EvalMode::Off);
     assert_eq!(settings.native_retention_days, 45);
     assert_eq!(settings.experiment.region_fit_id, None);
+    assert_eq!(settings.experiment.max_cold_c, -20.0);
     let changes = [
         ("mode: \"off\"", "mode: shadow"),
         ("days: 45", "days: 25"),
@@ -1338,11 +1339,43 @@ fn window_evaluation_is_off_by_default() {
 }
 
 #[test]
+fn limits_of_the_events_can_be_chosen() {
+    for limits in [[5.0, -40.0, 0.1], [12.5, -17.5, 2.0], [40.0, 0.0, 50.0]] {
+        let [gust, cold, water] = limits;
+        let changes = [
+            ("gust_ms: 15", &*format!("gust_ms: {gust}")),
+            ("cold_c: -20", &*format!("cold_c: {cold}")),
+            ("water_mm: 1.0", &*format!("water_mm: {water}")),
+        ];
+        let file = altered(&format!("window-limits-{gust}"), "window-eval", &changes);
+        let found = load_window_eval(&file).unwrap().0.experiment.limits();
+        let found = [found.min_gust_ms, found.max_cold_c, found.min_water_mm];
+        assert_eq!(found, limits);
+    }
+}
+
+/// What the operator sees after an update with the file of the former experiment.
+#[test]
+fn former_settings_of_the_outings_tell_what_to_change() {
+    let changes = [
+        ("window-w1-hut", "window-w1"),
+        ("cold_c: -20", "cold_c: -10"),
+    ];
+    let file = altered("window-former", "window-eval", &changes);
+    let error = load_window_eval(&file).unwrap_err().to_string();
+    let told = "experiment_id: must be window-w1-hut, got window-w1: the cold is that of the \
+                hut now, look at experiment.max_cold_c as well";
+    assert!(error.contains(told), "{error}");
+}
+
+#[test]
 fn method_of_the_window_evaluation_is_fixed() {
     let long = format!("fit_id: {}", "a".repeat(65));
     for (from, to, field) in [
         ("schema_version: 1", "schema_version: 2", "schema_version"),
-        ("window-w1", "window-w2", "experiment_id"),
+        ("window-w1-hut", "window-w2", "experiment_id"),
+        // The former experiment does not go on under its name.
+        ("window-w1-hut", "window-w1", "experiment_id"),
         ("days: 45", "days: 24", "native_retention_days"),
         ("days: 45", "days: 366", "native_retention_days"),
         (
@@ -1371,9 +1404,14 @@ fn method_of_the_window_evaluation_is_fixed() {
             "reserve_hours: 0",
             "experiment.reserve_hours",
         ),
-        ("gust_ms: 15", "gust_ms: 14.9", "experiment.min_gust_ms"),
-        ("cold_c: -10", "cold_c: 10", "experiment.max_cold_c"),
-        ("water_mm: 1.0", "water_mm: 0.2", "experiment.min_water_mm"),
+        ("gust_ms: 15", "gust_ms: 4.9", "experiment.min_gust_ms"),
+        ("gust_ms: 15", "gust_ms: 40.1", "experiment.min_gust_ms"),
+        ("cold_c: -20", "cold_c: -40.1", "experiment.max_cold_c"),
+        ("cold_c: -20", "cold_c: 0.1", "experiment.max_cold_c"),
+        // A lost sign.
+        ("cold_c: -20", "cold_c: 20", "experiment.max_cold_c"),
+        ("water_mm: 1.0", "water_mm: 0.09", "experiment.min_water_mm"),
+        ("water_mm: 1.0", "water_mm: 50.1", "experiment.min_water_mm"),
         ("cut: 0.20", "cut: 1.01", "experiment.alert_cut"),
         ("margin: 0.10", "margin: -0.1", "experiment.move_margin"),
         ("limit: 0.20", "limit: 20", "experiment.abstain_limit"),

@@ -11,7 +11,7 @@ use ala::core::{
 
 mod archive;
 
-use archive::{Archive, Factors, Forecast, Key, date_after, has, table};
+use archive::{Archive, Factors, Forecast, Key, LIMITS, date_after, has, table};
 
 const MARGIN: f64 = 0.1;
 
@@ -370,7 +370,12 @@ fn j16_rules_on_the_same_plans() {
         least(&|key| simple(key).gust.unwrap()),
         least(&|key| simple(key).cold.unwrap()),
         least(&|key| simple(key).water.unwrap()),
-        least(&|key| Chances::of(&archive.outings[key]).any.unwrap().share()),
+        least(&|key| {
+            Chances::of(&archive.outings[key], LIMITS)
+                .any
+                .unwrap()
+                .share()
+        }),
         least(&corrected),
         least(&|key| plans.share(key)),
         count(&|evening| choose_date(plans.shares(evening), MARGIN).unwrap()),

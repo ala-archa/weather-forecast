@@ -1,19 +1,20 @@
-//! What was measured at Adygene in the hours of the forecasts.
+//! What was measured in the hours of the forecasts: the wind at Adygene, the cold at the hut.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::Write as _;
 
 use ala::config::{Loaded, ValleySettings};
-use ala::core::at_least;
+use ala::core::{EventLimits, at_least};
 use ala::domain::{Interval, UtcHour, UtcInstant, UtcSecond};
 use ala::ingest::isoc::{ADYGENE, ISOC, STREAMS, WindHour, wind_hour, wind_window};
 use ala::ingest::{
-    ColdStep, ControlPoint, DriftPlace, Fact, LabelError, Truth, cold_fact, control_points,
-    label_window, temperatures, wind_fact,
+    ColdStep, ControlPoint, Fact, LabelError, Truth, cold_fact, label_window, temperatures,
+    wind_fact,
 };
-use ala::store::Stations;
+use ala::store::{Archive, Stations};
 
+use super::super::evening::{COLD_PLACE, WIND_PLACE};
 use super::{cell, outcome};
 
 /// Bishkek has had no other time since 2005.
@@ -39,17 +40,22 @@ pub struct Facts {
 }
 
 impl Facts {
-    fn of(hours: Interval, winds: &[WindHour], truths: &[Truth]) -> Option<Self> {
+    fn of(
+        hours: Interval,
+        winds: &[WindHour],
+        truths: &[Truth],
+        limits: EventLimits,
+    ) -> Option<Self> {
         let cold = |hours| {
-            let [first, second] = STEPS.map(|(step, _)| cold_fact(hours, step, truths));
+            let [first, second] = STEPS.map(|(step, _)| cold_fact(hours, step, truths, limits));
             Some([first?, second?])
         };
         let edge = |number: i64| hours.start().checked_add(number * BLOCK_H * HOUR_S).ok();
         let blocks = (0..hours.duration_s() / (BLOCK_H * HOUR_S)).map(|number| {
             let block = Interval::new(edge(number)?, edge(number + 1)?).ok()?;
-            Some((wind_fact(block, winds)?, cold(block)?))
+            Some((wind_fact(block, winds, limits)?, cold(block)?))
         });
-        let wind = wind_fact(hours, winds)?;
+        let wind = wind_fact(hours, winds, limits)?;
         let times = UtcInstant::from(hours.start())..=UtcInstant::from(hours.end());
         let used = truths.iter().filter(|one| times.contains(&one.until));
         let seen = used.filter_map(|one| one.value.ok().and(one.observed_at));
@@ -117,25 +123,24 @@ pub fn local_date(time: UtcSecond) -> String {
 /// As it was known at the time of the report. All the hours must be over.
 pub fn find(
     config: &Loaded<ValleySettings>,
-    stations: &Stations,
+    (stations, archive): (&Stations, &Archive),
+    limits: EventLimits,
     as_of: UtcHour,
     parts: &BTreeSet<(UtcSecond, UtcSecond)>,
 ) -> Result<BTreeMap<(UtcSecond, UtcSecond), Facts>, Box<dyn Error>> {
     let station = &config.project.station;
     let hut = ControlPoint::hut(station.location(), station.elevation_m);
-    let id = DriftPlace::Adygene.id();
-    let point = control_points(hut).into_iter().find(|one| one.id == id);
     let mut hours = BTreeSet::new();
     for (start, end) in parts {
         let start = UtcHour::try_from(*start)?;
         let count = UtcHour::try_from(*end)?.hours_since(start) + 1;
         hours.extend(start.range(u32::try_from(count)?)?);
     }
-    let source = ISOC.parse()?;
+    let (source, none) = (ISOC.parse()?, BTreeMap::new());
     let (mut winds, mut truths) = (Vec::new(), Vec::new());
     for hour in hours {
-        let known = stations.known_at(as_of, &source, label_window(hour)?)?;
-        match temperatures(hour, as_of, point.as_slice(), &[], &known) {
+        let known = archive.known_at(as_of, label_window(hour)?)?;
+        match temperatures(hour, as_of, std::slice::from_ref(&hut), &known, &none) {
             Ok(found) => truths.extend(found),
             // The last measurements of the day may still be on their way.
             Err(LabelError::WindowOpen(_)) => {}
@@ -146,7 +151,7 @@ pub fn find(
     }
     let of = |&(start, end): &(UtcSecond, UtcSecond)| {
         let hours = Interval::new(start, end)?;
-        let facts = Facts::of(hours, &winds, &truths);
+        let facts = Facts::of(hours, &winds, &truths, limits);
         Ok(((start, end), facts.ok_or("the hours are not whole")?))
     };
     parts.iter().map(of).collect()
@@ -158,12 +163,13 @@ pub fn table(facts: &BTreeMap<(UtcSecond, UtcSecond), Facts>) -> String {
         .to_owned();
     for ((start, end), one) in facts {
         let colds = STEPS.iter().zip(&one.cold);
-        let colds = colds.map(|((_, name), fact)| ("cold", *name, fact));
-        for (factor, definition, fact) in [("wind", "1h", &one.wind)].into_iter().chain(colds) {
+        let colds = colds.map(|((_, name), fact)| (COLD_PLACE, "cold", *name, fact));
+        let wind = [(WIND_PLACE, "wind", "1h", &one.wind)];
+        for (place, factor, definition, fact) in wind.into_iter().chain(colds) {
             let _ = writeln!(
                 text,
                 "{},{start},{end},{factor},{definition},{},{},{},{},{},{},{}",
-                DriftPlace::Adygene.id(),
+                place.id(),
                 outcome(fact.outcome()),
                 fact.confirmed,
                 fact.usable,

@@ -8,10 +8,17 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use ala::core::{
-    Chances, Drift, DriftWay, MEMBERS, Outing, PastError, RainFit, RegionChances, Window, at_least,
-    drifts,
+    Chances, Drift, DriftWay, EventLimits, MEMBERS, Outing, PastError, RainFit, RegionChances,
+    Window, at_least, drifts,
 };
 use ala::domain::{UtcHour, UtcSecond};
+
+/// Those of the specification and of its archive.
+pub const LIMITS: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -10.0,
+    min_water_mm: 1.0,
+};
 
 pub type Row = BTreeMap<String, String>;
 pub type Table = Vec<Row>;
@@ -205,8 +212,8 @@ impl Archive {
             .map(|(key, raw)| {
                 let outing = raw.with_drift(0.0, &drifts[key], DriftWay::T21).unwrap();
                 let forecast = Forecast {
-                    chances: Chances::of(&outing),
-                    region: RegionChances::of(&outing, &fits[&key.1]).unwrap(),
+                    chances: Chances::of(&outing, LIMITS),
+                    region: RegionChances::of(&outing, &fits[&key.1], LIMITS).unwrap(),
                     outing,
                 };
                 (key.clone(), forecast)

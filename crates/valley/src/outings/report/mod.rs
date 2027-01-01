@@ -29,12 +29,12 @@ use ala::core::{MAIN_CUT, SampleKind, Target};
 use ala::domain::{Interval, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
 use ala::ingest::LOCAL_FACTS_VERSION;
 use ala::store::{
-    Basis, Delivery, EventLog, Fixed, IN_TIME_S, NotEligible, OutingChoice, OutingEntry,
+    Archive, Basis, Delivery, EventLog, Fixed, IN_TIME_S, NotEligible, OutingChoice, OutingEntry,
     OutingForecast, OutingLog, Phase, Registered, Stations,
 };
 
 use self::facts::{Facts, STEPS};
-use super::evening::{Plan, REGION, TRIAL};
+use super::evening::{COLD_PLACE, Plan, REGION, WIND_PLACE, trial_of};
 use super::{DAY_H, DIRECTORY, check_state};
 
 /// Experiments that the specification names and nobody has made, and what this report cannot tell.
@@ -91,7 +91,7 @@ enum Absent {
     /// The evening is not complete yet, so it may still come.
     NotReady,
     LeftOut(String),
-    /// It was fixed with other settings of the experiment.
+    /// It was fixed with other settings of the experiment or by another experiment.
     OtherSettings,
     /// The evening is complete without it.
     NotKept,
@@ -225,7 +225,7 @@ impl Findings {
         self.facts.get(&(hours.start(), hours.end()))
     }
 
-    /// Those of Adygene, the region is never compared.
+    /// Those of Adygene and the hut, the region is never compared.
     fn local(&self) -> impl Iterator<Item = &Row> {
         let rows = self.rows.iter();
         rows.filter(|row| row.forecast.target.candidate != REGION)
@@ -277,7 +277,7 @@ fn find(
         return Err(format!("the report is only for the limit of {MAIN_CUT}").into());
     }
     let root = &config.node.root;
-    check_state(root, &["events", "stations", DIRECTORY])?;
+    check_state(root, &["events", "observations", "stations", DIRECTORY])?;
     let as_of = UtcInstant::from(period.as_of.start());
     let events = EventLog::open(root)?;
     let events = events.known_at(as_of, events.last_number()?)?;
@@ -292,11 +292,15 @@ fn find(
         facts: BTreeMap::new(),
         events,
     };
+    let limits = settings.experiment.limits();
+    let ours = trial_of(limits);
     let mut planned = Vec::new();
     for cutoff in period.evenings()? {
         let mut entries = log.read(cutoff)?;
         entries.retain(|one| one.frozen_at <= as_of);
-        let (state, fixed_at) = state(&entries, *digest);
+        let (state, fixed_at) = state(&entries, &ours, *digest);
+        // Those of another trial tell nothing about this one.
+        entries.retain(|one| trial(&one.entry) == ours);
         let streams = config.node.streams().into_iter();
         let delivery = streams
             .map(|stream| Delivery::of(cutoff, (stream, recipient), &found.events))
@@ -325,7 +329,8 @@ fn find(
         })
         .map(|part| (part.start(), part.end()))
         .collect();
-    found.facts = facts::find(config, &stations, period.as_of, &hours)?;
+    let archive = Archive::open(root, config.node.state_stream.clone())?;
+    found.facts = facts::find(config, (&stations, &archive), limits, period.as_of, &hours)?;
 
     for (number, (plan, entries)) in planned.into_iter().enumerate() {
         let state = found.evenings.get(number).map(|one| &one.state);
@@ -410,16 +415,29 @@ fn is_same(kept: &OutingEntry, planned: &OutingEntry) -> bool {
     }
 }
 
+fn trial(entry: &OutingEntry) -> &str {
+    match entry {
+        OutingEntry::Forecast(one) => &one.target.trial,
+        OutingEntry::Choice(one) => &one.trial,
+        OutingEntry::Evening(one) => &one.trial,
+    }
+}
+
 /// Of an evening out of its last entry, with the time of that one.
-fn state(entries: &[Fixed], settings: Sha256Digest) -> (Result<Basis, Absent>, Option<UtcInstant>) {
+fn state(
+    entries: &[Fixed],
+    trial: &str,
+    settings: Sha256Digest,
+) -> (Result<Basis, Absent>, Option<UtcInstant>) {
     let last = entries.iter().find_map(|one| match &one.entry {
-        OutingEntry::Evening(evening) => Some((&evening.basis, one.frozen_at)),
+        OutingEntry::Evening(evening) => Some((evening, one.frozen_at)),
         _ => None,
     });
-    let Some((basis, fixed_at)) = last else {
+    let Some((evening, fixed_at)) = last else {
         return (Err(Absent::NotReady), None);
     };
-    let state = match basis {
+    let state = match &evening.basis {
+        _ if evening.trial != trial => Err(Absent::OtherSettings),
         Ok(basis) if basis.settings != settings => Err(Absent::OtherSettings),
         Ok(basis) => Ok(basis.clone()),
         Err(reason) => Err(Absent::LeftOut(reason.clone())),
@@ -488,7 +506,7 @@ fn write(
         .collect();
     let mut manifest = json!({
         "format": "ala-outings-1",
-        "trial": TRIAL,
+        "trial": trial_of(settings.experiment.limits()),
         "availability_mode": "operational",
         "experiment_id": settings.experiment_id,
         "settings_sha256": digest,
@@ -500,6 +518,10 @@ fn write(
         "last_evening": period.to,
         "eval_as_of": period.as_of,
         "facts": LOCAL_FACTS_VERSION,
+        "places": { "wind": WIND_PLACE.id(), "cold": COLD_PLACE.id() },
+        "min_gust_ms": settings.experiment.min_gust_ms,
+        "max_cold_c": settings.experiment.max_cold_c,
+        "min_water_mm": settings.experiment.min_water_mm,
         "in_time_s": IN_TIME_S,
         "cut": MAIN_CUT,
         "main_sample": SampleKind::Service.name(),

@@ -304,7 +304,11 @@ impl<'a> Experiments<'a> {
             let state = load_window_eval(file).map(|(one, digest)| {
                 let state = (
                     one.mode,
-                    format!("{}, settings {digest}", one.experiment_id),
+                    format!(
+                        "{}, events {}, settings {digest}",
+                        one.experiment_id,
+                        outings::events_of(one.experiment.limits())
+                    ),
                 );
                 enabled = (one.mode == EvalMode::Shadow).then_some((one, digest));
                 state

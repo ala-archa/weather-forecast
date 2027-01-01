@@ -6,12 +6,18 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use ala::core::at_least;
+use ala::core::{EventLimits, at_least};
 use ala::domain::{Interval, Sha256Digest, UtcHour, UtcInstant};
 use ala::ingest::isoc::{ADYGENE, Quantity, STREAMS, Stream, WindHour};
 use ala::ingest::wis2::{BlockMark, Evidence};
 use ala::ingest::{ColdStep, Fact, Refusal, Truth, cold_fact, wind_fact};
 
+/// Those of the specification and of its archive.
+const LIMITS: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -10.0,
+    min_water_mm: 1.0,
+};
 /// 06 of the local time.
 const START: &str = "2026-11-17T00:00:00Z";
 /// Read here only for counting, the numbers themselves stay out of messages.
@@ -86,37 +92,40 @@ fn winds(gusts: [Option<f64>; 12]) -> Vec<WindHour> {
 }
 
 fn cold(window: Interval, truths: &[Truth]) -> Fact {
-    cold_fact(window, ColdStep::ThreeHours, truths).unwrap()
+    cold_fact(window, ColdStep::ThreeHours, truths, LIMITS).unwrap()
 }
 
 #[test]
 fn j13_one_strong_hour_is_enough_but_does_not_give_the_maximum() {
     let mut gusts = [Some(5.0); 12];
     gusts[2] = Some(15.0);
-    let whole = wind_fact(window(0, 12), &winds(gusts)).unwrap();
+    let whole = wind_fact(window(0, 12), &winds(gusts), LIMITS).unwrap();
     assert_eq!((whole.usable, whole.expected), (12, 12));
     assert_eq!((whole.outcome(), whole.extreme), (Some(true), Some(15.0)));
     assert_eq!(whole.ready_at, Some(ready_at(12)));
 
     gusts[8] = None;
     let hours = winds(gusts);
-    let known = wind_fact(window(0, 12), &hours).unwrap();
+    let known = wind_fact(window(0, 12), &hours, LIMITS).unwrap();
     assert_eq!((known.usable, known.is_complete), (11, false));
     assert_eq!((known.outcome(), known.extreme), (Some(true), None));
     // The half with the gap says nothing, the other one is known in full.
-    let morning = wind_fact(window(0, 6), &hours).unwrap();
+    let morning = wind_fact(window(0, 6), &hours, LIMITS).unwrap();
     assert_eq!(
         (morning.outcome(), morning.extreme),
         (Some(true), Some(15.0))
     );
-    assert_eq!(wind_fact(window(6, 12), &hours).unwrap().outcome(), None);
+    assert_eq!(
+        wind_fact(window(6, 12), &hours, LIMITS).unwrap().outcome(),
+        None
+    );
 
     // Without the strong hour the gap may hide one.
     gusts[2] = Some(15.0_f64.next_down());
-    let hidden = wind_fact(window(0, 12), &winds(gusts)).unwrap();
+    let hidden = wind_fact(window(0, 12), &winds(gusts), LIMITS).unwrap();
     assert_eq!((hidden.outcome(), hidden.confirmed), (None, 0));
     gusts[8] = Some(0.0);
-    let calm = wind_fact(window(0, 12), &winds(gusts)).unwrap();
+    let calm = wind_fact(window(0, 12), &winds(gusts), LIMITS).unwrap();
     assert_eq!(calm.outcome(), Some(false));
 }
 
@@ -125,26 +134,29 @@ fn j04_hour_that_is_not_full_can_only_confirm() {
     let mut hours = winds([Some(5.0); 12]);
     // Four messages: they do not make an hour, but the gust in them was there.
     hours[4].messages = 4;
-    let doubtful = wind_fact(window(0, 12), &hours).unwrap();
+    let doubtful = wind_fact(window(0, 12), &hours, LIMITS).unwrap();
     assert_eq!((doubtful.usable, doubtful.outcome()), (11, None));
     hours[4].gust = Some(16.0);
-    let strong = wind_fact(window(0, 12), &hours).unwrap();
+    let strong = wind_fact(window(0, 12), &hours, LIMITS).unwrap();
     assert_eq!((strong.outcome(), strong.extreme), (Some(true), None));
 
     // An hour that is absent, given twice or made by another instrument.
     let mut hours = winds([Some(5.0); 12]);
     hours.push(wind(7, Some(6.0)));
-    assert_eq!(wind_fact(window(0, 12), &hours).unwrap().outcome(), None);
+    assert_eq!(
+        wind_fact(window(0, 12), &hours, LIMITS).unwrap().outcome(),
+        None
+    );
     // The hours that are left follow each other when the first or the last one is lost.
     for lost in [1, 7, 12] {
         let mut hours = winds([Some(5.0); 12]);
         hours.retain(|one| one.end != hour(lost));
-        let absent = wind_fact(window(0, 12), &hours).unwrap();
+        let absent = wind_fact(window(0, 12), &hours, LIMITS).unwrap();
         assert_eq!((absent.usable, absent.outcome()), (11, None), "{lost}");
     }
     let mut hours = winds([Some(5.0); 12]);
     hours[6].stream.host = "other";
-    let mixed = wind_fact(window(0, 12), &hours).unwrap();
+    let mixed = wind_fact(window(0, 12), &hours, LIMITS).unwrap();
     assert_eq!((mixed.usable, mixed.outcome()), (12, None));
 }
 
@@ -153,7 +165,7 @@ fn gust_at_the_start_belongs_to_the_time_before() {
     let mut hours = winds([Some(5.0); 12]);
     hours.push(wind(0, Some(30.0)));
     hours.push(wind(13, Some(30.0)));
-    let fact = wind_fact(window(0, 12), &hours).unwrap();
+    let fact = wind_fact(window(0, 12), &hours, LIMITS).unwrap();
     assert_eq!((fact.outcome(), fact.expected), (Some(false), 12));
 }
 
@@ -180,26 +192,66 @@ fn j13_cold_at_noon_belongs_to_both_halves_and_once_to_the_day() {
 }
 
 #[test]
+fn limit_of_the_cold_is_that_of_the_caller() {
+    let day = window(0, 12);
+    let lowest = |value| temperatures([Some(-5.0), Some(-6.0), Some(value), Some(-7.0), None]);
+    let confirmed = |value, max_cold_c| {
+        let limits = EventLimits {
+            max_cold_c,
+            ..LIMITS
+        };
+        let fact = cold_fact(day, ColdStep::ThreeHours, &lowest(value), limits).unwrap();
+        (fact.confirmed, fact.outcome())
+    };
+    // The limit itself is cold, and next to it nothing is known because of the gap.
+    assert_eq!(confirmed(-20.0, -20.0), (1, Some(true)));
+    assert_eq!(confirmed((-20.0_f64).next_up(), -20.0), (0, None));
+    assert_eq!(confirmed(-19.9, -10.0), (1, Some(true)));
+}
+
+#[test]
+fn limit_of_the_wind_is_that_of_the_caller() {
+    let mut gusts = [Some(5.0); 12];
+    gusts[3] = Some(12.5);
+    let outcome = |min_gust_ms| {
+        let limits = EventLimits {
+            min_gust_ms,
+            ..LIMITS
+        };
+        wind_fact(window(0, 12), &winds(gusts), limits)
+            .unwrap()
+            .outcome()
+    };
+    assert_eq!(
+        [12.5, 12.6, 15.0].map(outcome),
+        [true, false, false].map(Some)
+    );
+}
+
+#[test]
 fn hourly_temperatures_are_another_fact() {
     let mut truths: Vec<_> = (0..=12)
         .map(|number| temperature(number, Some(-5.0)))
         .collect();
     truths[7] = temperature(7, Some(-11.0));
     let day = window(0, 12);
-    let hourly = cold_fact(day, ColdStep::Hour, &truths).unwrap();
+    let hourly = cold_fact(day, ColdStep::Hour, &truths, LIMITS).unwrap();
     assert_eq!((hourly.expected, hourly.outcome()), (13, Some(true)));
     // Nobody has looked at that hour.
     assert_eq!(cold(day, &truths).outcome(), Some(false));
     truths[7] = temperature(7, None);
-    let hourly = cold_fact(day, ColdStep::Hour, &truths).unwrap();
+    let hourly = cold_fact(day, ColdStep::Hour, &truths, LIMITS).unwrap();
     assert_eq!((hourly.usable, hourly.outcome()), (12, None));
     assert_eq!(cold(day, &truths).outcome(), Some(false));
 
-    assert_eq!(cold_fact(window(0, 4), ColdStep::ThreeHours, &truths), None);
+    assert_eq!(
+        cold_fact(window(0, 4), ColdStep::ThreeHours, &truths, LIMITS),
+        None
+    );
     let from = hour(0).start().checked_add(1).unwrap();
     let shifted = Interval::new(from, from.checked_add(12 * 3600).unwrap()).unwrap();
-    assert_eq!(cold_fact(shifted, ColdStep::Hour, &truths), None);
-    assert_eq!(wind_fact(shifted, &[]), None);
+    assert_eq!(cold_fact(shifted, ColdStep::Hour, &truths, LIMITS), None);
+    assert_eq!(wind_fact(shifted, &[], LIMITS), None);
 }
 
 #[test]
@@ -216,7 +268,7 @@ fn j13_wind_cold_and_rain_do_not_wait_for_each_other() {
     };
     let known = |wind: &[WindHour], cold_at: &[Truth], rain: Option<bool>| {
         let factors = [
-            wind_fact(day, wind).unwrap().outcome(),
+            wind_fact(day, wind, LIMITS).unwrap().outcome(),
             cold(day, cold_at).outcome(),
             rain,
         ];
@@ -238,7 +290,7 @@ fn j13_wind_cold_and_rain_do_not_wait_for_each_other() {
     // Neither the wind nor the cold is known, the rain is.
     let (local, all) = known(&[], &[], rain.outcome());
     assert_eq!((local, all), (None, [Some(true), None, None]));
-    let nothing = wind_fact(day, &[]).unwrap();
+    let nothing = wind_fact(day, &[], LIMITS).unwrap();
     assert_eq!(
         (nothing.usable, nothing.expected, nothing.ready_at),
         (0, 12, None)
@@ -270,8 +322,12 @@ fn archive_gives_the_same_facts() {
             };
             let truths = temperatures(read("c", 5).try_into().unwrap());
             let hours = winds(read("gust", 12).try_into().unwrap());
-            let facts = [window(0, 12), window(0, 6), window(6, 12)]
-                .map(|part| [wind_fact(part, &hours).unwrap(), cold(part, &truths)]);
+            let facts = [window(0, 12), window(0, 6), window(6, 12)].map(|part| {
+                [
+                    wind_fact(part, &hours, LIMITS).unwrap(),
+                    cold(part, &truths),
+                ]
+            });
             (row["t"].clone(), facts.concat().try_into().unwrap())
         })
         .collect();

@@ -18,7 +18,7 @@ use ala::store::Available;
 
 mod archive;
 
-use archive::{Archive, Table, has, is_near, table};
+use archive::{Archive, LIMITS, Table, has, is_near, table};
 
 const DAY_S: i64 = 24 * 3600;
 
@@ -131,7 +131,7 @@ fn members_are_shifted_before_their_coldest_hour_is_looked_for() {
         let last = if member < 10 { -9.0 } else { -7.0 };
         vec![-9.5, -5.0, -5.0, -5.0, last]
     });
-    assert_eq!(Chances::of(&raw).cold.map(Votes::count), Some(0));
+    assert_eq!(Chances::of(&raw, LIMITS).cold.map(Votes::count), Some(0));
     let moments = raw.window.moments();
     let medians = [3.0, 0.0, 0.0, 0.0, -2.0].map(Some);
     let drifts: Vec<_> = moments
@@ -146,7 +146,7 @@ fn members_are_shifted_before_their_coldest_hour_is_looked_for() {
     let cold = |way| {
         let outing = raw.with_drift(0.0, &drifts, way).unwrap();
         assert_eq!((&outing.gust, &outing.water), (&raw.gust, &raw.water));
-        Chances::of(&outing).cold.map(Votes::count)
+        Chances::of(&outing, LIMITS).cold.map(Votes::count)
     };
     // Exactly -10 is cold.
     assert_eq!(DriftWay::ALL.map(cold), [Some(0), Some(10), Some(10)]);
@@ -431,7 +431,7 @@ fn score(archive: &Archive, way: DriftWay, is_ours: impl Fn(&str) -> bool) -> ([
 
 fn share(outing: &Outing, drifts: &[Drift], way: DriftWay) -> f64 {
     let outing = outing.with_drift(0.0, drifts, way).unwrap();
-    Chances::of(&outing).wind_or_cold.unwrap().share()
+    Chances::of(&outing, LIMITS).wind_or_cold.unwrap().share()
 }
 
 fn is_alert(share: f64) -> bool {
@@ -463,7 +463,7 @@ fn j10_archive_gives_the_same_local_scores() {
         let near = |name: &str, value: f64| has(row, name, value);
         let cold = |way| {
             let outing = outing.with_drift(0.0, drifts, way).unwrap();
-            Chances::of(&outing).cold.unwrap().share()
+            Chances::of(&outing, LIMITS).cold.unwrap().share()
         };
         near("pWC", share(outing, drifts, DriftWay::Raw))
             && near("aWC", share(outing, drifts, DriftWay::T21))

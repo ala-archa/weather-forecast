@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ala::core::{
-    Chances, DriftWay, MEMBERS, Onset, PastError, RainFit, RegionChances, at_least, drifts,
-    either_independent, is_second_better,
+    Chances, DriftWay, EventLimits, MEMBERS, Onset, PastError, RainFit, RegionChances, at_least,
+    drifts, either_independent, is_second_better,
 };
 use ala::domain::UtcSecond;
 
@@ -17,6 +17,12 @@ mod common;
 
 use common::{Models, Result, Row, at, by_time, cell, dates, table};
 
+/// Those of the specification and of its archive.
+const LIMITS: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -10.0,
+    min_water_mm: 1.0,
+};
 const HOUR_S: i64 = 3600;
 const DAYS: (&str, &str) = ("2026-08-22T00:00:00Z", "2026-12-29T00:00:00Z");
 /// Fits for 18 h by the lead, from ALGORITHM §3 of the addendum. Not for the product.
@@ -130,7 +136,7 @@ impl Measured {
         Ok([
             ask((from + 1..=to).collect(), &wind)?,
             ask((from..=to).step_by(3).collect(), &|time| {
-                Some(self.temperature(time)? <= -10.0)
+                Some(self.temperature(time)? <= LIMITS.max_cold_c)
             })?,
             ask((from + 3..=to).step_by(3).collect(), &mark)?,
         ])
@@ -211,8 +217,12 @@ fn shares_of(
         let drifts = drifts(outing.window, lead, &past);
         let outing = outing.with_drift(0.0, &drifts, DriftWay::T21);
         let outing = outing.ok_or("no temperature")?;
-        let votes = Chances::of(&outing).wind_or_cold.ok_or("no votes")?;
-        let mark = RegionChances::of(&outing, fit).ok_or("no mark")?.mark;
+        let votes = Chances::of(&outing, LIMITS)
+            .wind_or_cold
+            .ok_or("no votes")?;
+        let mark = RegionChances::of(&outing, fit, LIMITS)
+            .ok_or("no mark")?
+            .mark;
         let local = votes.share();
         let region = either_independent(local, mark).ok_or("not a share")?;
         found.insert(start, Shares { local, region });

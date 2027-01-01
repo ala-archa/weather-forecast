@@ -5,7 +5,9 @@ use serde_json::Value;
 use ala::config::{load_valley, load_window_eval};
 use ala::domain::{Origin, Quality, StationSample, StationSeries};
 use ala::ingest::isoc::{ADYGENE, ISOC, Quantity, STREAMS};
+use ala::ingest::{HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_UNIT};
 use ala::store::{Chosen, Evening as LastEntry, Event, StationAnswer};
+use ala::wire::{Name, Page, Sample};
 
 use super::*;
 
@@ -40,6 +42,8 @@ struct Stand {
     log: OutingLog,
     events: EventLog,
     stations: Stations,
+    archive: Archive,
+    samples: u64,
 }
 
 impl Drop for Stand {
@@ -65,6 +69,8 @@ impl Stand {
             log: OutingLog::open(&root.join(DIRECTORY)).unwrap(),
             events: EventLog::open(&root).unwrap(),
             stations: Stations::open(&root, config.node.mode).unwrap(),
+            archive: Archive::open(&root, config.node.state_stream.clone()).unwrap(),
+            samples: 0,
             settings: load_window_eval(&dir.join("weather-forecast-window-eval.yaml")).unwrap(),
             config,
         }
@@ -88,7 +94,7 @@ impl Stand {
 
     fn leave(&mut self, number: i64, basis: Result<Basis, String>, time: UtcInstant) {
         let last = LastEntry {
-            trial: TRIAL.to_owned(),
+            trial: trial_of(self.settings.0.experiment.limits()),
             cutoff: evening(number),
             basis,
         };
@@ -146,8 +152,8 @@ impl Stand {
         self.events.register(&[(event, time)], time).unwrap();
     }
 
-    /// Eighteen hours of an outing: a strong gust in the hours with these numbers, cold
-    /// at these ones, and no messages of the wind in the lost hour.
+    /// Eighteen hours of an outing: a strong gust in the hours with these numbers, cold of
+    /// the hut at these ones, and no messages of the wind in the lost hour.
     fn measure(&mut self, number: i64, windy: &[i64], cold: &[i64], lost: Option<i64>) {
         let start = outing(number);
         let sample = |time: UtcInstant, value: f64| StationSample {
@@ -159,13 +165,15 @@ impl Stand {
             message: None,
             qc: Quality::Ok,
         };
-        let warm = (0..=18).map(|hour| {
-            let celsius = if cold.contains(&hour) { -11.5 } else { -2.0 };
-            // A value that never moves is taken for a stuck instrument, and a jump of ten
-            // degrees for an error.
-            let change = 0.01 * (hour % 2) as f64;
-            sample(after(start, hour * HOUR_S + 10), celsius + change)
-        });
+        // A value that never moves is taken for a stuck instrument, and a jump of ten degrees
+        // for an error. The warm hours would have been cold for the former experiment.
+        let change = |hour: i64| 0.01 * (hour % 2) as f64;
+        for hour in 0..=18 {
+            let celsius = if cold.contains(&hour) { -21.5 } else { -12.0 };
+            self.measure_hut(after(start, hour * HOUR_S + 10), celsius + change(hour));
+        }
+        // Adygene is always as warm as the hut never is, nobody asks it about the cold.
+        let warm = (0..=18).map(|hour| sample(after(start, hour * HOUR_S + 10), change(hour)));
         let wind = |gust: f64, calm: f64| {
             let hours = (0..18).filter(move |hour| Some(*hour) != lost);
             hours
@@ -215,11 +223,39 @@ impl Stand {
         }
     }
 
+    fn measure_hut(&mut self, time: UtcInstant, celsius: f64) {
+        self.samples += 1;
+        let name = |text: &str| -> Name { text.parse().unwrap() };
+        let page = Page {
+            epoch: name("a"),
+            oldest: 1,
+            next_after: self.samples,
+            samples: vec![Sample {
+                id: self.samples,
+                source: name(HUT),
+                key: name(HUT_TEMPERATURE),
+                unit: name(HUT_TEMPERATURE_UNIT),
+                observed_at: time,
+                received_at: time,
+                value: Some(celsius),
+                qc: Quality::Ok,
+            }],
+            frames: Vec::new(),
+        };
+        let ready = time.shifted(60).unwrap();
+        self.archive.accept(&page, ready, || Some(ready)).unwrap();
+    }
+
     fn report(&self, [from, to]: [i64; 2], as_of: UtcHour, name: &str) -> Report {
-        self.stations.close(as_of).unwrap();
+        self.close_hour(as_of);
         let dir = self.config.node.root.join(name);
         self.ask([evening(from), evening(to), as_of], &dir).unwrap();
         Report(dir)
+    }
+
+    fn close_hour(&self, hour: UtcHour) {
+        self.stations.close(hour).unwrap();
+        self.archive.close(hour).unwrap();
     }
 
     fn ask(&self, times: [UtcHour; 3], dir: &Path) -> Result<Vec<String>, Box<dyn Error>> {
@@ -829,7 +865,7 @@ fn j21_same_question_has_the_same_answer_and_changes_nothing() {
         });
         files
     };
-    stand.stations.close(all_over()).unwrap();
+    stand.close_hour(all_over());
     let before = states(&stand);
     assert!(before.len() >= 3);
     let first = stand.report([0, 8], all_over(), "report-1");
@@ -843,7 +879,7 @@ fn j21_same_question_has_the_same_answer_and_changes_nothing() {
     let later = stand.report([0, 1], all_over(), "report-4");
     let name = |report: &Report| report.manifest()["run_id"].as_str().unwrap().to_owned();
     assert_ne!(name(&earlier), name(&later));
-    let cells = [("candidate", RAW), ("event", "wind/w15-c10-1")];
+    let cells = [("candidate", RAW), ("event", "wind/w15-c20-hut-1")];
     let truths = |report: &Report| {
         let mut rows = report.rows("forecasts.csv", &cells, &["window_start", "truth_3h"]);
         rows.retain(|row| row[0] == outing(3).start().to_string());
@@ -890,7 +926,7 @@ fn j21_unclear_questions_leave_nothing_behind() {
     assert!(refused(&stand, [first, last, last]).contains("there is no such state"));
     assert!(!root.exists());
     // The server works, but this experiment was never on.
-    for name in ["events", "stations"] {
+    for name in ["events", "observations", "stations"] {
         fs::create_dir_all(root.join(name)).unwrap();
     }
     assert!(refused(&stand, [first, last, last]).contains("no outings yet"));
@@ -990,7 +1026,7 @@ fn j21_factors_parts_and_late_returns_are_counted_apart() {
     assert_eq!(found, "4 0.36430000 0.10750000");
 
     let truth = |event: &str, number| {
-        let event = format!("{event}/w15-c10-1");
+        let event = format!("{event}/w15-c20-hut-1");
         let start = outing(number).start().to_string();
         let cells = [
             ("candidate", RAW),
@@ -1009,4 +1045,158 @@ fn j21_factors_parts_and_late_returns_are_counted_apart() {
     assert_eq!(truth("wind_and_cold", 2), "yes yes");
     assert_eq!(truth("wind_and_cold_in_a_block", 2), "no no");
     assert_eq!(truth("cold", 5), "no yes");
+}
+
+/// The outcome of the cold is that of the thermometer of the hut, with the limit itself. It
+/// is not replaced by that of Adygene where the hut has told nothing.
+#[test]
+fn cold_is_that_of_the_hut_from_twenty_degrees_on() {
+    let mut stand = Stand::new("hut-facts");
+    for number in 0..4 {
+        stand.work(number, &told, &|_| {});
+    }
+    // The wind and the temperature of Adygene are always there, it is warm.
+    for number in 1..=4 {
+        stand.samples += 1;
+        stand.measure(number, &[], &[], None);
+    }
+    let as_of = evening(5);
+    let report = stand.report([0, 3], as_of, "usual");
+    let facts = |report: &Report, number: i64| {
+        let (start, end) = (outing(number), outing(number).checked_add(12).unwrap());
+        let (start, end) = (start.start().to_string(), end.start().to_string());
+        let cells = [("start", &*start), ("end", &*end)];
+        let columns = ["place", "factor", "definition", "outcome", "usable"];
+        let rows = report.rows("facts.csv", &cells, &columns).into_iter();
+        rows.map(|row| row.join(" ")).collect::<Vec<_>>()
+    };
+    let expected = |three: &str, one: &str| {
+        let wind = "isoc/Adygene wind 1h no 12".to_owned();
+        vec![
+            wind,
+            format!("hut cold 3h {three}"),
+            format!("hut cold 1h {one}"),
+        ]
+    };
+    assert_eq!(facts(&report, 1), expected("no 5", "no 13"));
+    let places = &report.manifest()["places"];
+    assert_eq!(*places, json!({ "wind": "isoc/Adygene", "cold": "hut" }));
+    assert_eq!(report.manifest()["max_cold_c"], -20.0);
+
+    let mut stand = Stand::new("hut-limit");
+    for number in 0..3 {
+        stand.work(number, &told, &|_| {});
+    }
+    for (number, celsius) in [(1, -20.0), (2, -19.9)] {
+        for hour in 0..=18 {
+            let value = if hour == 6 {
+                celsius
+            } else {
+                -15.0 - 0.01 * hour as f64
+            };
+            stand.measure_hut(after(outing(number), hour * HOUR_S + 10), value);
+        }
+    }
+    let report = stand.report([0, 2], as_of, "limit");
+    let of = |number, place: usize| facts(&report, number)[place].clone();
+    assert_eq!(of(1, 1), "hut cold 3h yes 5");
+    assert_eq!(of(2, 1), "hut cold 3h no 5");
+    assert_eq!(of(3, 1), "hut cold 3h unknown 0");
+}
+
+/// The evening of the former experiment is in the period, but not in the numbers.
+#[test]
+fn former_experiment_is_not_a_part_of_the_report() {
+    let mut stand = Stand::new("former");
+    stand.forecast(1, &told, &choose, 60);
+    stand.close(1, stand.settings.1, 60);
+    stand.release(0);
+    stand.release(1);
+    let usual = trial_of(stand.settings.0.experiment.limits());
+    let (old, event) = ("window-live-v1/operational/window-w1", "w15-c10-1");
+    let entries = stand.log.read(evening(1)).unwrap().into_iter().map(|one| {
+        let text = serde_json::to_string(&one.entry).unwrap();
+        let text = text.replace(&evening(1).to_string(), &evening(0).to_string());
+        let text = text.replace(&usual, old).replace("w15-c20-hut-1", event);
+        serde_json::from_str::<OutingEntry>(&text).unwrap()
+    });
+    let entries: Vec<_> = entries.collect();
+    stand.freeze(&entries, after(evening(0), 60));
+    stand.measure(1, &[], &[], None);
+    let report = stand.report([0, 1], evening(5), "report");
+    let states = report.rows("evenings.csv", &[], &["state"]);
+    assert_eq!(states, [["other_settings"], ["ok"]]);
+    for name in ["forecasts.csv", "choices.csv"] {
+        let text = report.text(name);
+        assert!(!text.contains(event) && !text.contains(old), "{name}");
+    }
+    let first = evening(0).to_string();
+    let cells = [("cutoff", first.as_str())];
+    let rows = report.rows("forecasts.csv", &cells, &["code", "share", "fixed_at"]);
+    assert_eq!(rows.len(), 207);
+    assert!(rows.iter().all(|row| row[..] == ["other_settings", "", ""]));
+    // Of the choices only the plan is left, not what the former one has chosen.
+    let rows = report.rows("choices.csv", &cells, &["code", "chosen", "fixed_at"]);
+    assert_eq!(rows.len(), 8);
+    assert!(
+        rows.iter()
+            .all(|row| row[..] == ["other_settings", "missing", ""])
+    );
+}
+
+/// Two evenings with the usual limits, then one with others in the same log.
+#[test]
+fn limits_reach_the_facts_and_part_the_series() {
+    let mut stand = Stand::new("limits");
+    for number in 0..2 {
+        stand.work(number, &told, &choose);
+    }
+    let usual = stand.settings.clone();
+    let experiment = &mut stand.settings.0.experiment;
+    // Every calm gust is 5, and the warm hours are at -12.
+    (experiment.min_gust_ms, experiment.max_cold_c) = (5.0, -11.5);
+    stand.settings.1 = Sha256Digest::of(b"other limits");
+    stand.work(2, &told, &choose);
+    for number in 1..=3 {
+        stand.measure(number, &[], &[], None);
+    }
+    let as_of = evening(7);
+    let changed = stand.report([0, 2], as_of, "changed");
+    stand.settings = usual;
+    let usual = stand.report([0, 2], as_of, "usual");
+
+    let states = |report: &Report| report.rows("evenings.csv", &[], &["state"]).concat();
+    let other = "other_settings";
+    assert_eq!(states(&changed), [other, other, "ok"]);
+    assert_eq!(states(&usual), ["ok", "ok", other]);
+    for (report, events, truth) in [
+        (&changed, "w5-c11.5-hut-1", "yes"),
+        (&usual, "w15-c20-hut-1", "no"),
+    ] {
+        let start = outing(3).start().to_string();
+        for factor in ["wind", "cold"] {
+            let cells = [("start", start.as_str()), ("factor", factor)];
+            let mut rows = report.rows("facts.csv", &cells, &["outcome"]).concat();
+            rows.dedup();
+            assert_eq!(rows, [truth], "{factor}");
+            let event = format!("{factor}/{events}");
+            let cells = [("candidate", RAW), ("event", event.as_str())];
+            assert!(!report.rows("forecasts.csv", &cells, &["share"]).is_empty());
+        }
+        // A share counts only where the evening is that of the same limits.
+        for row in report.rows(
+            "forecasts.csv",
+            &[("candidate", RAW)],
+            &["event", "code", "cutoff"],
+        ) {
+            assert!(row[0].ends_with(events), "{row:?}");
+            let is_late = row[2] == evening(2).to_string();
+            assert_eq!(row[1] == "ok", is_late == (truth == "yes"), "{row:?}");
+        }
+    }
+    let manifest = changed.manifest();
+    let told = ["min_gust_ms", "max_cold_c", "min_water_mm"].map(|name| manifest[name].as_f64());
+    assert_eq!(told, [5.0, -11.5, 1.0].map(Some));
+    let trial = manifest["trial"].as_str().unwrap();
+    assert!(trial.ends_with("/window-w1-hut/w5-c11.5-hut-1"), "{trial}");
 }

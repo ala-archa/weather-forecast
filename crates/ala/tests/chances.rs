@@ -3,9 +3,15 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ala::core::{Chances, MEMBERS, Outing, Sample, Samples, Votes, Window};
+use ala::core::{Chances, EventLimits, MEMBERS, Outing, Sample, Samples, Votes, Window};
 use ala::domain::{Interval, UtcHour, UtcSecond};
 
+/// Those of the specification and of its archive.
+const LIMITS: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -10.0,
+    min_water_mm: 1.0,
+};
 const COUNT: usize = MEMBERS as usize;
 
 /// One member during twelve hours: the edges and the blocks between them.
@@ -131,7 +137,7 @@ fn example() -> [Member; COUNT] {
 #[test]
 fn events_meet_inside_of_a_member() {
     let mut members = example();
-    let chances = Chances::of(&outing(&members));
+    let chances = Chances::of(&outing(&members), LIMITS);
     let expected = [2, 1, 1, 2, 1, 0, 1, 1, 2, 1, 1].map(Some);
     assert_eq!(counts(&chances), expected);
     assert_eq!(control(&members), expected);
@@ -139,7 +145,7 @@ fn events_meet_inside_of_a_member() {
 
     // An evening gust of the first member comes together with its cold.
     members[0].gust[3] = 15.0;
-    let chances = Chances::of(&outing(&members));
+    let chances = Chances::of(&outing(&members), LIMITS);
     assert_eq!(chances.wind_and_cold_in_a_block.map(Votes::count), Some(1));
     assert_eq!(chances.wind_and_cold.map(Votes::count), Some(1));
 
@@ -149,7 +155,7 @@ fn events_meet_inside_of_a_member() {
     members[1].temperature[4] = -10.0;
     members[1].gust = CALM.gust;
     members[0].water = CALM.water;
-    let chances = Chances::of(&outing(&members));
+    let chances = Chances::of(&outing(&members), LIMITS);
     let expected = [1, 1, 0, 2, 0, 0, 0, 0, 2, 0, 0].map(Some);
     assert_eq!(counts(&chances), expected);
 }
@@ -162,7 +168,7 @@ fn every_block_and_both_its_edges_count() {
             // The last member, so that nobody is left out.
             members[50].gust[block] = 15.0;
             members[50].temperature[edge] = -10.0;
-            let chances = Chances::of(&outing(&members));
+            let chances = Chances::of(&outing(&members), LIMITS);
             let is_together = edge == block || edge == block + 1;
             assert_eq!(
                 chances.wind_and_cold_in_a_block.map(Votes::count),
@@ -177,7 +183,7 @@ fn every_block_and_both_its_edges_count() {
     members[0].gust[1] = 15.0_f64.next_down();
     members[1].temperature[2] = (-10.0_f64).next_up();
     members[2].water = [0.25, 0.25, 0.25, 0.249_999];
-    let chances = Chances::of(&outing(&members));
+    let chances = Chances::of(&outing(&members), LIMITS);
     assert_eq!(counts(&chances), [Some(0); 11]);
 }
 
@@ -200,7 +206,7 @@ fn counts_agree_with_the_control_and_keep_their_order() {
                 water: [0; 4].map(|_| pick(&[0.0, 0.0, 0.25, 0.5, 0.1])),
             })
             .collect();
-        let chances = Chances::of(&outing(&members));
+        let chances = Chances::of(&outing(&members), LIMITS);
         assert_eq!(counts(&chances), control(&members));
         let [
             wind,
@@ -230,7 +236,7 @@ fn unknown_wind_is_not_calm() {
     // Not a number and an impossible one.
     for wrong in [f64::NAN, f64::INFINITY, -0.1] {
         members[30].gust[2] = wrong;
-        let chances = Chances::of(&outing(&members));
+        let chances = Chances::of(&outing(&members), LIMITS);
         let mut expected = [None; 11];
         // Cold, water and both of them.
         (expected[1], expected[2], expected[7]) = (Some(1), Some(1), Some(1));
@@ -240,7 +246,7 @@ fn unknown_wind_is_not_calm() {
     // A negative amount does not make up for the others.
     let mut members = example();
     members[0].water = [2.0, -0.1, 0.0, 0.0];
-    let chances = Chances::of(&outing(&members));
+    let chances = Chances::of(&outing(&members), LIMITS);
     let expected = [2, 1, 0, 2, 1, 0].map(Some);
     let mut expected = [expected.to_vec(), vec![None; 5]].concat();
     expected[2] = None;
@@ -248,13 +254,13 @@ fn unknown_wind_is_not_calm() {
 
     let mut members = example();
     members[7].temperature[0] = f64::NAN;
-    let chances = Chances::of(&outing(&members));
+    let chances = Chances::of(&outing(&members), LIMITS);
     let known = [chances.wind, chances.wet, chances.wind_and_wet];
     assert_eq!(known.map(|one| one.map(Votes::count)), [2, 1, 1].map(Some));
     assert_eq!((chances.cold, chances.any), (None, None));
 
     // Without one member there are no shares at all.
-    let chances = Chances::of(&outing(&example()[..50]));
+    let chances = Chances::of(&outing(&example()[..50]), LIMITS);
     assert_eq!(counts(&chances), [None; 11]);
 }
 
@@ -265,9 +271,61 @@ fn part_of_the_day_has_its_own_events() {
     let mut members = example();
     // Enough for the day, too little for each half of it.
     members[1].water = [0.0, 0.5, 0.5, 0.0];
-    let of = |window| counts(&Chances::of(&outing_in(window, &members)));
+    let of = |window| counts(&Chances::of(&outing_in(window, &members), LIMITS));
     assert_eq!(of(day())[..3], [2, 1, 2].map(Some));
     let (morning, evening) = (of(part(6)), of(part(12)));
     assert_eq!(morning[..6], [1, 0, 0, 1, 0, 0].map(Some));
     assert_eq!(evening[..6], [1, 1, 0, 2, 0, 0].map(Some));
+}
+
+/// The same members under other limits.
+#[test]
+fn limit_of_the_cold_is_that_of_the_caller() {
+    let mut members = [CALM; COUNT];
+    members[0].temperature[2] = -10.0;
+    members[1].temperature[2] = (-20.0_f64).next_up();
+    members[2].temperature[2] = -20.0;
+    for member in &mut members[..3] {
+        member.gust[1] = 15.0;
+    }
+    let outing = outing(&members);
+    for (max_cold_c, expected) in [(-10.0, 3), (-20.0, 1)] {
+        let limits = EventLimits {
+            max_cold_c,
+            ..LIMITS
+        };
+        let found = Chances::of(&outing, limits);
+        let cold = [
+            found.cold,
+            found.wind_and_cold,
+            found.wind_and_cold_in_a_block,
+        ];
+        assert_eq!(cold.map(|one| one.map(Votes::count)), [Some(expected); 3]);
+    }
+}
+
+#[test]
+fn limits_of_the_wind_and_the_water_are_those_of_the_caller() {
+    let mut members = [CALM; COUNT];
+    members[0].gust[2] = 12.5;
+    members[1].gust[2] = 12.5_f64.next_down();
+    members[2].gust[2] = 15.0;
+    members[3].water = [0.0, 0.25, 0.25, 0.0];
+    members[4].water = [0.25; 4];
+    let outing = outing(&members);
+    let counted = |limits| {
+        let found = Chances::of(&outing, limits);
+        [found.wind, found.wet, found.any].map(|one| one.map(Votes::count))
+    };
+    assert_eq!(counted(LIMITS), [1, 1, 2].map(Some));
+    let wind = EventLimits {
+        min_gust_ms: 12.5,
+        ..LIMITS
+    };
+    assert_eq!(counted(wind), [2, 1, 3].map(Some));
+    let water = EventLimits {
+        min_water_mm: 0.5,
+        ..LIMITS
+    };
+    assert_eq!(counted(water), [1, 2, 3].map(Some));
 }

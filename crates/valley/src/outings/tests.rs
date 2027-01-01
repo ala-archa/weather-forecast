@@ -2,19 +2,26 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use ala::config::{load_valley, load_window_eval};
-use ala::core::MEMBERS;
+use ala::core::{EventLimits, MEMBERS};
 use ala::domain::{
     Access, FieldKey, FieldRecord, HeightCorrection, Interval, Level, Origin, Quality, SourceUnit,
     Statistic, SurfaceNode,
 };
-use ala::ingest::isoc::{Quantity, STREAMS};
-use ala::ingest::{Excerpt, IFS_GRID};
-use ala::store::{Chosen, Fixed, Ledger, OutingChoice, OutingForecast, Phase, StationAnswer};
+use ala::ingest::isoc::{ISOC, Quantity, STREAMS};
+use ala::ingest::{Excerpt, HUT, HUT_TEMPERATURE, HUT_TEMPERATURE_UNIT, IFS_GRID};
+use ala::store::{Chosen, Ledger, OutingChoice, OutingForecast, Phase, StationAnswer, Stations};
+use ala::wire::{Name, Page, Sample};
 
 use super::*;
 
 mod rain;
 
+/// Those of the settings in the repository.
+const USUAL: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -20.0,
+    min_water_mm: 1.0,
+};
 const EVENING: &str = "2026-12-29T12:00:00Z";
 const HOUR_S: i64 = 3600;
 const DAY_S: i64 = 24 * HOUR_S;
@@ -42,6 +49,9 @@ struct Weather {
     water_mm: f64,
 }
 
+/// Ground of the model at the node. To the hut it is 1.612 degrees warmer.
+const GROUND_M: f64 = 3618.0;
+
 /// Tomorrow morning ten members have wind, and in the evening other eleven have cold. The
 /// day after three have wind, and nobody has anything on the third.
 const CHANGING: Weather = Weather {
@@ -52,9 +62,9 @@ const CHANGING: Weather = Weather {
     },
     celsius: |member, lead| {
         if lead == 36 && member >= 40 {
-            -10.0
+            -22.0
         } else {
-            -5.0
+            -15.0
         }
     },
     gust_h: 3,
@@ -66,6 +76,7 @@ struct Stand {
     catalog: Catalog,
     store: SnapshotStore,
     settings: WindowEval,
+    surface_m: Option<f64>,
 }
 
 impl Drop for Stand {
@@ -93,6 +104,7 @@ impl Stand {
             settings: load_window_eval(&dir.join("weather-forecast-window-eval.yaml"))
                 .unwrap()
                 .0,
+            surface_m: Some(GROUND_M),
             config,
         }
     }
@@ -120,7 +132,7 @@ impl Stand {
             index,
             lat: NODE[0],
             lon,
-            surface_m: Some(3618.0),
+            surface_m: self.surface_m,
         };
         let nodes = vec![node(7, NODE[1]), node(8, NODE[1] + 0.25)];
         let geometry = Geometry::new(nodes, HeightCorrection::None).unwrap();
@@ -187,11 +199,28 @@ impl Stand {
         let (root, mode) = (&self.config.node.root, self.config.node.mode);
         self.catalog.close(cutoff).unwrap();
         Stations::open(root, mode).unwrap().close(cutoff).unwrap();
+        self.archive().close(cutoff).unwrap();
         let mut ledger = Ledger::new(mode);
         ledger.advance(cutoff.start().into()).unwrap();
         self.store.put_object(&self.config.project_bytes).unwrap();
         let snapshot = ledger.snapshot(cutoff, self.config.snapshot_context());
         (cutoff, self.store.save(&snapshot.unwrap()).unwrap())
+    }
+
+    fn archive(&self) -> Archive {
+        let node = &self.config.node;
+        Archive::open(&node.root, node.state_stream.clone()).unwrap()
+    }
+
+    fn limit(&mut self, limits: EventLimits) {
+        let experiment = &mut self.settings.experiment;
+        experiment.min_gust_ms = limits.min_gust_ms;
+        experiment.max_cold_c = limits.max_cold_c;
+        experiment.min_water_mm = limits.min_water_mm;
+    }
+
+    fn events(&self) -> String {
+        events_of(self.settings.experiment.limits())
     }
 
     /// The same when the evening has to be calculated.
@@ -232,7 +261,7 @@ impl Stand {
     ) -> BTreeMap<(u32, i64, i64), Option<u8>> {
         let found = self.forecasts(cutoff).into_iter().filter(|one| {
             one.target.candidate == format!("ifs_ens025/{way}")
-                && one.target.event == format!("{event}/w15-c10-1")
+                && one.target.event == format!("{event}/{}", self.events())
                 && one.target.window.duration_s() == 12 * HOUR_S
         });
         let hour = |time: UtcSecond| (time.unix() - cutoff.start().unix()) / HOUR_S;
@@ -488,7 +517,7 @@ fn evening_without_its_run_is_planned_all_the_same() {
     let forecasts = stand.forecasts(cutoff);
     let local = forecasts
         .iter()
-        .filter(|one| one.target.area == "isoc/Adygene");
+        .filter(|one| one.target.candidate != REGION_NAME);
     assert!(
         local.clone().count() == 195 && local.clone().all(|one| one.share == Err(reason.into()))
     );
@@ -662,61 +691,348 @@ fn conflict_leaves_the_first_forecast_and_the_other_candidates() {
     assert!(stand.basis(cutoff).is_ok());
 }
 
-/// The history of Adygene shifts only its own candidates, and only out of evenings that
-/// were fixed in time.
+const MILD: Weather = Weather {
+    gust: |_, _| 5.0,
+    celsius: |_, _| -4.0,
+    gust_h: 3,
+    water_mm: 0.0,
+};
+
+impl Stand {
+    /// Nine former evenings and this one. Of the past only the temperature is needed.
+    fn put_history(&mut self, cutoff: UtcHour) -> UtcHour {
+        let first = days_after(cutoff, -9);
+        for days in 0..=9 {
+            let evening = days_after(first, days);
+            let is_wanted = |name: &str| evening == cutoff || name == "2t";
+            let ready = at(evening, -HOUR_S);
+            self.put_part(evening, &MILD, 0..MEMBERS, &is_wanted, ready);
+        }
+        first
+    }
+
+    fn history(&self, cutoff: UtcHour, way: &str, days: u32) -> Vec<(usize, Option<f64>)> {
+        let mut forecasts = self.forecasts(cutoff).into_iter();
+        let found = forecasts
+            .find(|one| one.target.candidate == format!("ifs_ens025/{way}") && one.days == days);
+        found.unwrap().history
+    }
+
+    /// Cold on the whole outing so many days after the evening.
+    fn cold(&self, cutoff: UtcHour, way: &str, days: u32) -> Option<u8> {
+        let start = 12 + (i64::from(days) - 1) * 24;
+        self.shares(cutoff, way, "cold")[&(days, start, start + 12)]
+    }
+}
+
+/// The history of the hut shifts only its own candidates, and only out of evenings that
+/// were fixed in time. Adygene has another one, which would change nothing here.
 #[test]
 fn three_weeks_of_errors_shift_the_temperature() {
     let mut stand = Stand::new("history");
     let cutoff = hour(EVENING);
-    let calm = Weather {
-        gust: |_, _| 5.0,
-        celsius: |_, _| -4.0,
-        gust_h: 3,
-        water_mm: 0.0,
-    };
-    let first = days_after(cutoff, -9);
+    let first = stand.put_history(cutoff);
+    stand.measure(first, 9 * 24, -22.0);
+    stand.measure_adygene(first, 9 * 24, -4.0);
     for days in 0..=9 {
-        let evening = days_after(first, days);
-        let is_past = evening < cutoff;
-        // Of the past only the temperature is needed.
-        let is_wanted = |name: &str| !is_past || name == "2t";
-        stand.put_part(evening, &calm, 0..MEMBERS, &is_wanted, at(evening, -HOUR_S));
-    }
-    stand.measure(first, 9 * 24, -12.0);
-    for days in 0..9 {
         stand.fix(days_after(first, days), 60);
     }
-    stand.fix(cutoff, 60);
-    let cold = |way, days| {
-        let start = 12 + (i64::from(days) - 1) * 24;
-        stand.shares(cutoff, way, "cold")[&(days, start, start + 12)]
-    };
     // Eight evenings for the first day, seven for the second.
+    let ways = ["raw", "t21", "half21"];
     assert_eq!(
-        [cold("raw", 1), cold("t21", 1), cold("half21", 1)].map(Option::unwrap),
-        [0, 51, 0]
+        ways.map(|way| stand.cold(cutoff, way, 1)),
+        [0, 51, 0].map(Some)
     );
-    assert_eq!(cold("t21", 2), Some(0));
-    let history = |days| {
-        let mut forecasts = stand.forecasts(cutoff).into_iter();
-        let found = forecasts
-            .find(|one| one.target.candidate == "ifs_ens025/t21" && one.days == days)
-            .unwrap();
-        found.history
-    };
-    let first_day = history(1);
+    assert_eq!(stand.cold(cutoff, "t21", 2), Some(0));
+    let first_day = stand.history(cutoff, "t21", 1);
     assert_eq!(first_day.len(), 5);
-    // Measured was 0.01 more at the odd hours.
-    for ((dates, median), expected) in first_day.into_iter().zip([-8.0, -7.99, -8.0, -7.99, -8.0]) {
+    // The node gives -2.388 for the hut. Measured was 0.01 more at the odd hours.
+    let medians = [-19.612, -19.602, -19.612, -19.602, -19.612];
+    for ((dates, median), expected) in first_day.into_iter().zip(medians) {
         assert_eq!(dates, 8);
         assert!((median.unwrap() - expected).abs() < 1e-4);
     }
-    assert_eq!(history(2), [(7, None); 5]);
+    assert_eq!(stand.history(cutoff, "t21", 2), [(7, None); 5]);
+    assert_eq!(stand.history(cutoff, "raw", 1), []);
+}
+
+/// A thermometer of the hut that has told nothing is a short history, whatever is known of
+/// Adygene.
+#[test]
+fn history_of_adygene_does_not_stand_for_that_of_the_hut() {
+    let mut stand = Stand::new("borrowed");
+    let cutoff = hour(EVENING);
+    let first = stand.put_history(cutoff);
+    stand.measure_adygene(first, 9 * 24, -30.0);
+    for days in 0..=9 {
+        stand.fix(days_after(first, days), 60);
+    }
+    for way in ["t21", "half21"] {
+        assert_eq!(stand.history(cutoff, way, 1), [(0, None); 5]);
+        assert_eq!(stand.cold(cutoff, way, 1), Some(0));
+    }
+}
+
+/// The limit is that of the temperature at the height of the hut, not of the model.
+#[test]
+fn cold_is_looked_for_at_the_height_of_the_hut() {
+    let cutoff = hour(EVENING);
+    let cold = |name: &str, surface_m, celsius| {
+        let mut stand = Stand::new(name);
+        stand.surface_m = Some(surface_m);
+        stand.put(cutoff, &Weather { celsius, ..MILD });
+        stand.fix(cutoff, 60);
+        ["raw", "t21"].map(|way| stand.cold(cutoff, way, 1).unwrap())
+    };
+    // Below the limit at the node, but -19.988 at the hut, and then -20.088.
+    assert_eq!(cold("above", GROUND_M, |_, _| -21.6), [0, 0]);
+    assert_eq!(cold("below", GROUND_M, |_, _| -21.7), [51, 51]);
+    // A node below the hut is the other way round.
+    assert_eq!(cold("valley", 3170.0, |_, _| -19.0), [51, 51]);
+    // Cold enough for the former experiment.
+    assert_eq!(cold("warm", 3370.0, |_, _| -19.5), [0, 0]);
+}
+
+/// Each event says where it is looked at. Without the height of the model nothing is known
+/// of the hut, and the wind stays.
+#[test]
+fn wind_does_not_need_the_height_of_the_hut() {
+    let mut stand = Stand::new("places");
+    let cutoff = hour(EVENING);
+    stand.surface_m = None;
+    stand.put(cutoff, &CHANGING);
+    stand.fix(cutoff, 60);
+    for way in ["raw", "t21", "half21"] {
+        assert_eq!(stand.shares(cutoff, way, "wind")[&(1, 12, 24)], Some(10));
+    }
+    for one in stand.forecasts(cutoff) {
+        let event = one.target.event.split('/').next().unwrap();
+        let (area, is_known) = match event {
+            _ if one.target.candidate == REGION_NAME => continue,
+            "wind" => ("isoc/Adygene", true),
+            "cold" => ("hut", false),
+            _ => ("isoc/Adygene+hut", false),
+        };
+        assert_eq!(one.target.area, area, "{event}");
+        assert_eq!(one.share.is_ok(), is_known, "{event}");
+        if let Err(reason) = one.share {
+            assert_eq!(reason, "the height of the model is not known");
+        }
+    }
+}
+
+/// The names stay in the log, so they must not change either.
+#[test]
+fn name_of_the_events_tells_their_limits_apart() {
+    let name = |min_gust_ms, max_cold_c, min_water_mm| {
+        events_of(EventLimits {
+            min_gust_ms,
+            max_cold_c,
+            min_water_mm,
+        })
+    };
+    assert_eq!(name(15.0, -20.0, 1.0), "w15-c20-hut-1");
+    assert_eq!(name(12.5, -7.25, 0.1), "w12.5-c7.25-hut-0.1");
+    let names = [
+        name(15.0, 20.0, 1.0),
+        name(15.0, -2.0, 0.1),
+        name(15.0, (-20.0_f64).next_up(), 1.0),
+        name(15.0_f64.next_up(), -20.0, 1.0),
+        name(15.0, -20.0, 10.0),
+    ];
+    assert_eq!(names[0], "w15-c+20-hut-1");
+    let different: BTreeSet<_> = names.iter().collect();
+    assert_eq!(different.len(), names.len());
+    assert!(!different.contains(&name(15.0, -20.0, 1.0)));
+    // There is only one zero.
+    assert_eq!(name(15.0, -0.0, 1.0), name(15.0, 0.0, 1.0));
+    assert!(names.iter().all(|one| !one.contains('/')));
+}
+
+const LOWER: EventLimits = EventLimits {
+    min_gust_ms: 12.5,
+    max_cold_c: -12.0,
+    min_water_mm: 1.0,
+};
+
+/// Gusts and temperatures between the two sets of limits, and no better day.
+const BETWEEN: Weather = Weather {
+    gust: |member, lead| {
+        if lead % 24 == 3 && member < 10 {
+            13.0
+        } else {
+            5.0
+        }
+    },
+    celsius: |member, lead| {
+        if lead % 24 == 12 && member >= 40 {
+            -15.0
+        } else {
+            -5.0
+        }
+    },
+    gust_h: 3,
+    water_mm: 0.0,
+};
+
+#[test]
+fn other_limits_give_other_shares_under_another_name() {
+    let cutoff = hour(EVENING);
+    let mut stand = Stand::new("limits");
+    stand.put(cutoff, &BETWEEN);
+    stand.limit(LOWER);
+    assert_eq!(stand.events(), "w12.5-c12-hut-1");
+    stand.fix(cutoff, 60);
+    let share = |stand: &Stand, event| stand.shares(cutoff, "raw", event)[&(1, 12, 24)];
+    let events = ["wind", "cold", "wind_or_cold"];
+    assert_eq!(
+        events.map(|event| share(&stand, event)),
+        [10, 11, 21].map(Some)
+    );
+    let mut usual = Stand::new("limits-usual");
+    usual.put(cutoff, &BETWEEN);
+    usual.fix(cutoff, 60);
+    assert_eq!(events.map(|event| share(&usual, event)), [0; 3].map(Some));
+}
+
+/// A change of the limits between two evenings, and in the middle of one.
+#[test]
+fn series_with_other_limits_share_the_log_and_nothing_else() {
+    let first = hour(EVENING);
+    let second = days_after(first, 1);
+    let mut stand = Stand::new("series");
+    for evening in [first, second] {
+        stand.put(evening, &CHANGING);
+    }
+    stand.fix(first, 60);
+    let kept = stand.entries(first);
+    let chosen = stand.chosen(first, "raw", "move_by_0.10");
+    assert_eq!(
+        chosen,
+        Chosen::Date(date(first, 3)),
+        "there is something to review"
+    );
+
+    // The first candidate of the second evening is fixed, then the server stops and starts
+    // again with other settings.
+    let closed = stand.close(second);
+    let asked = Cell::new(0);
+    let failing = || {
+        asked.set(asked.get() + 1);
+        (asked.get() <= 2).then(|| at(second, 60))
+    };
+    assert!(stand.worker().catch_up(closed, failing).is_err());
+    let begun = stand.entries(second);
+    assert!(!begun.is_empty());
+    stand.limit(LOWER);
+    let count = stand.fix(second, 120);
+    assert_eq!((count.new, count.without_share), (207, 12));
+
+    assert_eq!(stand.entries(first), kept);
+    let entries = stand.entries(second);
+    assert_eq!(entries[..begun.len()], begun);
+    let (ours, others) = (trial_of(LOWER), trial_of(USUAL));
+    assert_ne!(ours, others);
+    for one in &entries[begun.len()..] {
+        let (trial, event) = match &one.entry {
+            OutingEntry::Forecast(one) => (&one.target.trial, one.target.event.as_str()),
+            OutingEntry::Choice(one) => {
+                assert_eq!((one.phase, one.parent), (Phase::First, None));
+                (&one.trial, "/w12.5-c12-hut-1")
+            }
+            OutingEntry::Evening(one) => (&one.trial, "/w12.5-c12-hut-1"),
+        };
+        assert_eq!(*trial, ours);
+        assert!(event.ends_with("/w12.5-c12-hut-1"), "{event}");
+    }
+}
+
+/// An entry as the former experiment wrote it: cold from -10 °C on, at Adygene.
+fn former(entry: &OutingEntry) -> OutingEntry {
+    let text = serde_json::to_string(entry).unwrap();
+    let text = text
+        .replace(&trial_of(USUAL), "window-live-v1/operational/window-w1")
+        .replace("w15-c20-hut-1", "w15-c10-1")
+        .replace("isoc/Adygene+hut", "isoc/Adygene")
+        .replace("\"hut\"", "\"isoc/Adygene\"");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The evenings of the former experiment stay as they were, and nothing of the new one
+/// goes on from them.
+#[test]
+fn former_experiment_is_neither_changed_nor_continued() {
+    let first = hour(EVENING);
+    let mut source = Stand::new("former-source");
+    source.put(first, &CHANGING);
+    source.fix(first, 60);
+    let entries: Vec<_> = source
+        .entries(first)
+        .iter()
+        .map(|one| former(&one.entry))
+        .collect();
+
+    let mut stand = Stand::new("former");
+    stand.put(first, &CHANGING);
+    let mut log = OutingLog::open(&stand.config.node.root.join(DIRECTORY)).unwrap();
+    log.freeze(&entries, || Some(at(first, 60))).unwrap();
+    // The new settings begin with the next evening.
+    assert_eq!(stand.evening(first, 90), None);
+    // A day later the former experiment would have been looked at once more. The day that
+    // nobody has calculated is not a gap of the new one, it had not begun.
+    let third = days_after(first, 2);
+    for evening in [days_after(first, 1), third] {
+        stand.put(evening, &CHANGING);
+    }
+    stand.close(days_after(first, 1));
+    stand.fix(third, 60);
+    assert_eq!(stand.entries(days_after(first, 1)), []);
+
+    let mut next = Stand::new("former-next");
+    next.put(days_after(first, 1), &CHANGING);
+    let mut log = OutingLog::open(&next.config.node.root.join(DIRECTORY)).unwrap();
+    log.freeze(&entries, || Some(at(first, 60))).unwrap();
+    next.fix(days_after(first, 1), 60);
+    let review = next.choice(days_after(first, 1), "raw", "move_by_0.10", Phase::Review);
+    assert_eq!(review, None);
+
+    for stand in [&stand, &next] {
+        let kept = stand.entries(first);
+        assert!(kept.iter().map(|one| &one.entry).eq(&entries));
+        assert!(kept.iter().all(|one| one.frozen_at == at(first, 60)));
+    }
 }
 
 impl Stand {
-    /// The same temperature at Adygene every hour.
+    /// The same temperature at the hut every hour.
     fn measure(&self, from: UtcHour, hours: u32, celsius: f64) {
+        let name = |text: &str| -> Name { text.parse().unwrap() };
+        let mut archive = self.archive();
+        for (id, hour) in (1..).zip(from.range(hours).unwrap()) {
+            let sample = Sample {
+                id,
+                source: name(HUT),
+                key: name(HUT_TEMPERATURE),
+                unit: name(HUT_TEMPERATURE_UNIT),
+                observed_at: at(hour, 10),
+                received_at: at(hour, 10),
+                value: Some(celsius + odd_hour(hour)),
+                qc: Quality::Ok,
+            };
+            let page = Page {
+                epoch: name("a"),
+                oldest: 1,
+                next_after: id,
+                samples: vec![sample],
+                frames: Vec::new(),
+            };
+            let ready = at(hour, 700);
+            archive.accept(&page, ready, || Some(ready)).unwrap();
+        }
+    }
+
+    /// The same at Adygene.
+    fn measure_adygene(&self, from: UtcHour, hours: u32, celsius: f64) {
         let stream = STREAMS
             .iter()
             .find(|one| one.site.name == "Adygene" && one.quantity == Quantity::Temperature)
@@ -736,8 +1052,7 @@ impl Stand {
                 observed_at: at(hour, 10),
                 since: None,
                 is_rounded: false,
-                // A value that never moves is taken for a stuck instrument.
-                value: Some(celsius + 0.01 * (hour.start().unix() / HOUR_S % 2) as f64),
+                value: Some(celsius + odd_hour(hour)),
                 text: None,
                 message: None,
                 qc: Quality::Ok,
@@ -759,4 +1074,9 @@ impl Stand {
             assert_eq!(taken.unwrap().new, 1);
         }
     }
+}
+
+/// A value that never moves is taken for a stuck instrument.
+fn odd_hour(hour: UtcHour) -> f64 {
+    0.01 * (hour.start().unix() / HOUR_S % 2) as f64
 }

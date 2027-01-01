@@ -1,15 +1,16 @@
-//! Whether an outing has really met strong wind and cold at one place.
+//! Whether an outing has really met strong wind and cold, each of them at one place.
 //!
 //! Each of the two is told by itself: neither waits for the other or for the marks of
 //! precipitation. Together they are counted by `core::at_least`.
 
 use super::isoc::{WindHour, strongest_gust};
 use super::truth::Truth;
-use crate::core::{is_cold, is_wind};
+use crate::core::EventLimits;
 use crate::domain::{Interval, UtcHour, UtcInstant};
 
-/// Changes together with the thresholds and the rules of completeness.
-pub const LOCAL_FACTS_VERSION: &str = "local-facts-1";
+/// Changes together with the place of the cold and the rules of completeness. The limits
+/// are told beside it.
+pub const LOCAL_FACTS_VERSION: &str = "local-facts-2";
 
 const HOUR_S: i64 = 3600;
 
@@ -65,7 +66,12 @@ impl Fact {
 ///
 /// A temperature between two windows belongs to both of them, so the parts of a day are
 /// not to be added up: the day has a fact of its own.
-pub fn cold_fact(window: Interval, step: ColdStep, truths: &[Truth]) -> Option<Fact> {
+pub fn cold_fact(
+    window: Interval,
+    step: ColdStep,
+    truths: &[Truth],
+    limits: EventLimits,
+) -> Option<Fact> {
     let moments = hours_of(window, step.hours())?;
     let found: Vec<_> = moments
         .iter()
@@ -80,7 +86,10 @@ pub fn cold_fact(window: Interval, step: ColdStep, truths: &[Truth]) -> Option<F
     let lowest = values.iter().copied().reduce(f64::min);
     Some(Fact {
         window,
-        confirmed: values.iter().filter(|&&value| is_cold(value)).count(),
+        confirmed: values
+            .iter()
+            .filter(|&&value| limits.is_cold(value))
+            .count(),
         usable: values.len(),
         expected: moments.len(),
         is_complete,
@@ -94,7 +103,7 @@ pub fn cold_fact(window: Interval, step: ColdStep, truths: &[Truth]) -> Option<F
 ///
 /// A strong gust counts in an hour that is not full too: the messages that are lost could
 /// only have told of a stronger one.
-pub fn wind_fact(window: Interval, hours: &[WindHour]) -> Option<Fact> {
+pub fn wind_fact(window: Interval, hours: &[WindHour], limits: EventLimits) -> Option<Fact> {
     let ends = hours_of(window, 1)?;
     let ends = ends.get(1..)?;
     let found: Vec<WindHour> = ends
@@ -106,7 +115,7 @@ pub fn wind_fact(window: Interval, hours: &[WindHour]) -> Option<Fact> {
     let strongest = strongest_gust(&found).filter(|_| found.len() == ends.len());
     Some(Fact {
         window,
-        confirmed: gusts.filter(|&gust| is_wind(gust)).count(),
+        confirmed: gusts.filter(|&gust| limits.is_wind(gust)).count(),
         usable: found.iter().filter(|one| one.is_full()).count(),
         expected: ends.len(),
         is_complete: strongest.is_some(),

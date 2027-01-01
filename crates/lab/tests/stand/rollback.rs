@@ -71,6 +71,14 @@ const NEW_KEYS: [&str; 5] = [
     "  name: Хижина Рацека\n",
     "  basemap_dir: null\n",
 ];
+/// Limits of the outings that belong to one program each: of the old one and of this one.
+const WINDOW_KEYS: [(&str, &str); 2] = [
+    (
+        "experiment_id: \"window-w1\"",
+        "experiment_id: \"window-w1-hut\"",
+    ),
+    ("max_cold_c: -10\n", "max_cold_c: -20\n"),
+];
 const STANDS: usize = 5;
 const HOSTS: [&str; 5] = [
     "a.example",
@@ -298,6 +306,22 @@ impl Stand {
         }
     }
 
+    /// The old program refuses the limits of this one, and this one those of the old.
+    fn take_window_limits(&self, valley: &str) {
+        let file = self.dir.join("config/weather-forecast-window-eval.yaml");
+        let mut settings = fs::read_to_string(&file).unwrap();
+        for (old, new) in WINDOW_KEYS {
+            let (from, to) = if valley == "old" {
+                (new, old)
+            } else {
+                (old, new)
+            };
+            settings = settings.replace(from, to);
+            assert!(settings.contains(to), "{to}");
+        }
+        fs::write(file, settings).unwrap();
+    }
+
     /// Both nodes of the stopped stand come from this build from now on.
     fn install(&self, build: &str) {
         self.install_apart(build, build);
@@ -308,6 +332,7 @@ impl Stand {
         if [valley, edge].contains(&"old") {
             self.forget_new_keys();
         }
+        self.take_window_limits(valley);
         let bin = self.dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         // It looks for the nodes beside itself, a link would lead it away.

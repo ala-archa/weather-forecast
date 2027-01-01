@@ -12,7 +12,7 @@ use ala::domain::{Interval, Sha256Digest, UtcHour};
 
 mod archive;
 
-use archive::{Archive, Forecast, Key, date_after, midnight};
+use archive::{Archive, Forecast, Key, LIMITS, date_after, midnight};
 
 const CUT: f64 = 0.2;
 /// The older forecast and the newer one, by the days before the outing.
@@ -360,7 +360,7 @@ fn j18_signal_moves_into_the_afternoon() {
     let archive = Archive::read();
     let votes = |days: u32, part: (usize, usize)| {
         let outing = &archive.outings[&("2026-11-26".to_owned(), days)];
-        Chances::of(&outing.part(part.0, part.1).unwrap())
+        Chances::of(&outing.part(part.0, part.1).unwrap(), LIMITS)
             .wind
             .unwrap()
     };

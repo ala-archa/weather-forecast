@@ -14,6 +14,7 @@ use ala::domain::{Interval, StreamId, UtcHour, UtcInstant};
 use ala::store::{Event, Hut, OutageError, ReleaseError, ReleaseReader};
 use ala::wire::Freshness;
 
+use super::super::evening::area;
 use super::facts::STEP;
 use super::{Absent, DAY_H, Findings, MAIN, Period, Row, Slot, cell, event_name, number, outcome};
 use crate::outbox_of;
@@ -79,6 +80,7 @@ fn changes(found: &Findings) -> Vec<Told> {
             let version = key.target.event.strip_prefix(event).unwrap_or_default();
             let mut common = key.clone();
             common.target.event = format!("{EITHER}{version}");
+            common.target.area = area(EITHER);
             all.get(&common)?.change.hides(transition.change)
         });
         let facts = found.facts(key.target.part);

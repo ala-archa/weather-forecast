@@ -8,8 +8,8 @@ use std::path::Path;
 
 use ala::core::stations::interval;
 use ala::core::{
-    AlarmDay, Alarms, Chances, DriftWay, MEMBERS, Outing, PastError, RainFit, RegionChances, Votes,
-    at_least, drifts, either_independent,
+    AlarmDay, Alarms, Chances, DriftWay, EventLimits, MEMBERS, Outing, PastError, RainFit,
+    RegionChances, Votes, at_least, drifts, either_independent,
 };
 use ala::domain::{Sha256Digest, UtcHour, UtcSecond};
 use ala::ingest::{ColdStep, Fact, Truth, cold_fact};
@@ -27,6 +27,12 @@ const TRIED: (&str, &str) = ("2026-08-22T00:00:00Z", "2026-12-29T00:00:00Z");
 const CUTS: [f64; 3] = [0.1, 0.2, 0.3];
 /// The day of the specification that was not measured whole.
 const PARTLY: &str = "2026-12-05T00:00:00Z";
+/// Those of the specification and of its archive.
+const LIMITS: EventLimits = EventLimits {
+    min_gust_ms: 15.0,
+    max_cold_c: -10.0,
+    min_water_mm: 1.0,
+};
 const HOURS: i64 = 12;
 
 type ByTime = BTreeMap<UtcSecond, f64>;
@@ -318,10 +324,12 @@ fn forecasts(
         let mut of_day = Vec::new();
         for way in DriftWay::ALL {
             let outing = raw.with_drift(lift, &drifts, way).ok_or("no temperature")?;
-            let chances = Chances::of(&outing);
+            let chances = Chances::of(&outing, LIMITS);
             let share = |votes: Option<Votes>| votes.map(Votes::share).ok_or("no votes");
             let local = share(chances.wind_or_cold)?;
-            let mark = RegionChances::of(&outing, fit).ok_or("no mark")?.mark;
+            let mark = RegionChances::of(&outing, fit, LIMITS)
+                .ok_or("no mark")?
+                .mark;
             let lowest = members(&outing)?
                 .iter()
                 .map(|one| one.iter().copied().fold(f64::MAX, f64::min));
@@ -396,7 +404,7 @@ impl Measured {
             .into_iter()
             .filter_map(truth)
             .collect();
-        Ok(cold_fact(window, ColdStep::Hour, &truths).ok_or("no such window")?)
+        Ok(cold_fact(window, ColdStep::Hour, &truths, LIMITS).ok_or("no such window")?)
     }
 
     fn wind(&self, start: UtcSecond) -> Result<Vec<Option<bool>>> {
