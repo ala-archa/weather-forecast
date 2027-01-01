@@ -2239,6 +2239,9 @@ fn published_release_does_not_depend_on_the_outings() {
     // So that the values of the ensemble are read by the outings only.
     let ensembles = ("ensembles: [ifs_ens025, gefs025]", "ensembles: [gefs025]");
     original.configure("project", &[ensembles]);
+    // Whatever LAB_SHADOW says, only the copies begin with the outings.
+    let example = fs::read_to_string(format!("{REPOSITORY}/config/window-eval.yaml")).unwrap();
+    fs::write(original.dir.join("config/window-eval.yaml"), &example).unwrap();
     original.up();
     original.wait_for(FIRST_RUN);
     original.advance(11);
@@ -2247,7 +2250,6 @@ fn published_release_does_not_depend_on_the_outings() {
     original.down();
     let own = add_ensemble(&original, "2026-01-01T00:00:00Z", "2026-01-01T11:30:00Z");
 
-    let example = fs::read_to_string(format!("{REPOSITORY}/config/window-eval.yaml")).unwrap();
     let shadow = example.replace("mode: \"off\"", "mode: shadow");
     let copy = |name: &str, settings: &str| {
         let dir = original.dir.with_file_name(format!("outings-{name}"));

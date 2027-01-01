@@ -3,7 +3,10 @@
 
     python3 -B tools/perf.py prepare            once, builds the programs and the states
     python3 -B tools/perf.py hours              30 hours of the stand with and without the
-                                                shadow of the temperature (T17)
+                                                shadows of the temperature and of the
+                                                outings (T17, J22)
+    python3 -B tools/perf.py evenings           the same for the hour when the outings are
+                                                calculated, --repeats 6 is enough
     python3 -B tools/perf.py delivery PROFILE   30 deliveries over a slow link, see PROFILES
     python3 -B tools/perf.py map [RELEASE]      the map alone, also for the RPi. It needs only
                                                 target/release/edge, not `prepare`
@@ -282,6 +285,10 @@ def run(*command, **options):
     return done.stdout
 
 
+def seconds(time_text):
+    return calendar.timegm(time.strptime(time_text, "%Y-%m-%dT%H:%M:%SZ"))
+
+
 class Stand:
     def __init__(self, directory):
         self.dir = Path(directory)
@@ -316,6 +323,13 @@ class Stand:
         clock = json.loads(file.read_text())
         clock["offset_s"] -= int(seconds)
         file.write_text(json.dumps(clock))
+
+    def start_at(self, time_text):
+        """The clock of a stopped stand shows this time now."""
+        clock = json.loads((self.state / "clock.json").read_text())
+        clock["offset_s"] = seconds(time_text) - int(time.time())
+        clock["advanced_s"] = 0
+        (self.state / "clock.json").write_text(json.dumps(clock))
 
     def lab(self, command, *args):
         return run(PROGRAMS / "lab", command, self.config, *args)
@@ -383,6 +397,16 @@ def published(stand, seq):
     return found
 
 
+def size(directory):
+    total = 0
+    for path in directory.rglob("*"):
+        try:
+            total += path.stat().st_size if path.is_file() else 0
+        except FileNotFoundError:
+            pass  # a temporary one of the server
+    return total
+
+
 def one_hour(stand, seq, has_shadow):
     valley, edge, shown_map = (stand.pid(*one) for one in
                                (("valley", "run"), ("edge", "run"), ("edge", "map")))
@@ -390,6 +414,7 @@ def one_hour(stand, seq, has_shadow):
     for pid in pids.values():
         forget_peak(pid)
     before = {name: counters(pid) for name, pid in pids.items()}
+    kept = size(stand.state / "valley")
     others = set(range(os.cpu_count())) - cpus_of(valley) - cpus_of(edge)
     client = subprocess.Popen(
         stand.inside(("edge", "map"), "taskset", "--cpu-list", ",".join(map(str, others)),
@@ -400,9 +425,17 @@ def one_hour(stand, seq, has_shadow):
     begin = time.time()
     stand.lab("advance", 3600)
     line = stand.wait("valley", f"release {seq} from", 600)
+    ready = time.time()
+    stand.wait("valley", f"release {seq} is delivered", 600)
+    delivered_s = time.time() - ready
+    cutoff = re.search(r"from (\S+):", line)[1]
+    has_outings = has_shadow and "T12:" in cutoff
     if has_shadow:
-        cutoff = re.search(r"from (\S+):", line)[1]
         stand.wait("valley", f"candidates of the temperature for {cutoff}", 120)
+    if has_outings:
+        told = stand.wait("valley", f"outings after {cutoff}", 120)
+        if "left out" in told:
+            raise SystemExit(told)
     answers, _ = client.communicate(timeout=700)
     if client.returncode:
         raise SystemExit("the clients have failed")
@@ -415,13 +448,63 @@ def one_hour(stand, seq, has_shadow):
     return dict(kind="hour", seq=seq, shadow=has_shadow, read_s=read_s, calculated_s=calculated_s,
                 bytes=int(re.search(r"(\d+) bytes", line)[1]),
                 sources=int(re.search(r"(\d+) sources", line)[1]),
-                shown_s=answers.pop("seen") - begin, used=used,
+                shown_s=answers.pop("seen") - begin, used=used, delivered_s=delivered_s,
+                outings=has_outings, kept_bytes=size(stand.state / "valley") - kept,
                 peak_mib={name: status_kib(pid, "VmHWM") / 1024 for name, pid in pids.items()},
                 **answers)
 
 
+def prepared(name):
+    """A stand with all the fields, "off" or "shadow"."""
+    stand = Stand(OUT / "full").copy(OUT / name)
+    for experiment in ("temp-eval", "window-eval"):
+        text = (ROOT / f"config/{experiment}.yaml").read_text()
+        if name == "shadow":
+            text = text.replace('mode: "off"', "mode: shadow")
+        (stand.config / f"{experiment}.yaml").write_text(text)
+    return stand
+
+
+def compare(stands, seq):
+    both = [published(stand, seq) for stand in stands.values()]
+    if both[0] != both[1] or len(both[0]) < 100:
+        raise SystemExit(f"release {seq} depends on the shadow")
+
+
+def evenings(args):
+    """The outings are calculated once a day, so here every pair is the hour of the evening.
+    The stands begin anew each time, the hour before it warms them up."""
+    results = Results("evenings", args.more)
+    begin = results.count()
+    while results.count() < min(args.repeats, begin + args.part):
+        busy, found = [wait_for_quiet()], []
+        stands = {name: prepared(name) for name in ("off", "shadow")}
+        try:
+            for stand in stands.values():
+                stand.start_at("2026-01-01T10:02:00Z")
+                stand.lab("up")
+                stand.wait("valley", "release 1 is delivered", 60)
+                stand.lab("advance", 3600)
+                stand.wait("valley", "release 2 from 2026-01-01T11:", 60)
+                stand.wait("valley", "release 2 is delivered", 60)
+            order = ["off", "shadow"] if results.count() % 2 else ["shadow", "off"]
+            busy.append(wait_for_quiet())
+            for name in order:
+                found.append(one_hour(stands[name], 3, name == "shadow"))
+                busy.append(busy_share())
+            compare(stands, 3)
+        finally:
+            for stand in stands.values():
+                stand.lab("down")
+        results.add(kind="equal", seq=3)
+        if max(busy) < QUIET:
+            for one in found:
+                results.add(**one)
+            results.add(kind="pair", busy=max(busy))
+    results.end(args.repeats)
+
+
 def hours(args):
-    full = Stand(OUT / "full")
     stands = {}
     results = Results("hours", args.more)
     # The number of the last release that both stands have.
@@ -432,11 +515,7 @@ def hours(args):
             stands[name] = Stand(OUT / name)
             stands[name].skip(time.time() - stops[-1]["at"])
             continue
-        stands[name] = stand = full.copy(OUT / name)
-        text = (ROOT / "config/temp-eval.yaml").read_text()
-        if name == "shadow":
-            text = text.replace('mode: "off"', "mode: shadow")
-        (stand.config / "temp-eval.yaml").write_text(text)
+        stands[name] = prepared(name)
     is_new = not last
     begin = results.count()
     problem = None
@@ -458,9 +537,7 @@ def hours(args):
             for name in order:
                 found.append(one_hour(stands[name], seq, name == "shadow"))
                 busy.append(busy_share())
-            both = [published(stand, seq) for stand in stands.values()]
-            if both[0] != both[1] or len(both[0]) < 100:
-                raise SystemExit(f"release {seq} depends on the shadow")
+            compare(stands, seq)
             last = seq
             results.add(kind="equal", seq=seq)
             if is_warm and max(busy) < QUIET:
@@ -635,7 +712,7 @@ def map_alone(args):
         (config / f"{name}.yaml").write_text(text.replace("127.0.0.1:9080", f"127.0.0.1:{args.port}"))
     manifest = json.loads((source / "manifest.json").read_text())
     # The hour must not change during the series, so everything begins early in it.
-    anchor = calendar.timegm(time.strptime(manifest["anchor"], "%Y-%m-%dT%H:%M:%SZ"))
+    anchor = seconds(manifest["anchor"])
     manifest["generated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(anchor + 60))
     clock = {"offset_s": anchor + 120 - int(time.time()), "advanced_s": 0}
     (directory / "state/clock.json").write_text(json.dumps(clock))
@@ -730,6 +807,11 @@ def report(paths):
             row(f"{title}: fields read, s", [one["read_s"] for one in found])
             row(f"{title}: calculated, s", [one["calculated_s"] for one in found])
             row(f"{title}: from the hour to the map, s", [one["shown_s"] for one in found])
+            row(f"{title}: delivered after it is ready, s", [one["delivered_s"] for one in found])
+            row(f"{title}: state of the valley grows, MB", [one["kept_bytes"] / 1e6 for one in found], 2)
+            evenings = [one["used"]["valley"]["cpu_s"] for one in found if one["outings"]]
+            if evenings:
+                row(f"{title}: valley, processor in the hour of the outings, s", evenings, 2)
             row(f"{title}: release, MB", [one["bytes"] / 1e6 for one in found], 2)
             for name in ("valley", "edge", "map"):
                 used = [one["used"][name] for one in found]
@@ -791,6 +873,7 @@ def main():
 
     command("prepare", prepare)
     command("hours", hours, True, True)
+    command("evenings", evenings, True, True)
     one = command("delivery", delivery, True)
     one.add_argument("profile", choices=PROFILES)
     one.add_argument("--release", help="directory with a manifest.json")
