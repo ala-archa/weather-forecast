@@ -64,7 +64,8 @@ const CHANGING: [&str; 16] = [
     "streams",
 ];
 /// Lines of the configuration that came one after another. An old program may not know some.
-const NEW_KEYS: [&str; 10] = [
+const NEW_KEYS: [&str; 11] = [
+    "  aifs_temperature: false\n",
     "  ensemble_wind: true\n",
     "  gfs_window: false\n",
     "  open_meteo_storage: false\n",

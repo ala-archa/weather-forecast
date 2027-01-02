@@ -49,6 +49,8 @@ struct Stand {
     pending: RefCell<Vec<(Geometry, FieldRecord)>>,
     /// Error that the next fields have.
     packing: Cell<f64>,
+    /// Whether AIFS gives the temperature of IFS.
+    has_aifs: Cell<bool>,
 }
 
 impl Drop for Stand {
@@ -81,6 +83,7 @@ impl Stand {
             geometry,
             pending: RefCell::default(),
             packing: Cell::new(0.0),
+            has_aifs: Cell::new(false),
         }
     }
 
@@ -179,6 +182,7 @@ impl Stand {
                 wet: 0.1,
                 gust: 15.0,
             },
+            has_aifs_temperature: self.has_aifs.get(),
             max_age_h: 24,
             arrivals,
         };
@@ -860,4 +864,102 @@ fn single_source_has_the_rules_of_the_forecast() {
     aifs(&moved, 0, 12, 4.0);
     let read = moved.source(&AIFS, 8);
     assert_eq!((read.runs.len(), read.refused.len()), (0, 1));
+}
+
+/// A run of IFS with its column, every sixth hour of AIFS has the same names.
+fn column(stand: &Stand, source: &str, (run, valid): (i64, i64), shift: f64, ready: &str) {
+    let timing = Timing::Instant(hour(valid));
+    let put = |field| stand.put(source, run, timing, field, ready);
+    put(("2t", AT_2_M, SourceUnit::Kelvin, 268.15 + shift));
+    put(("2d", AT_2_M, SourceUnit::Kelvin, 263.15 + shift));
+    put(("sp", Level::Surface, SourceUnit::Pascal, 67_000.0));
+    put(("10u", AT_10_M, SourceUnit::MetrePerSecond, 3.0 + shift));
+    put(("10v", AT_10_M, SourceUnit::MetrePerSecond, 4.0 + shift));
+    for (hpa, height, kelvin) in [(600, 4372.0, 262.15), (500, 5500.0, 254.15)] {
+        let level = Level::PressureHpa(hpa);
+        put(("gh", level, SourceUnit::Metre, height));
+        put(("t", level, SourceUnit::Kelvin, kelvin - shift));
+        put(("q", level, SourceUnit::KilogramPerKilogram, 0.001));
+        put(("u", level, SourceUnit::MetrePerSecond, 10.0 + shift));
+        put(("v", level, SourceUnit::MetrePerSecond, shift));
+    }
+}
+
+/// GFS and IFS, and AIFS with a ground of its own if it is there.
+fn with_aifs(name: &str, own: Option<(i64, Option<f64>)>) -> Stand {
+    let mut stand = Stand::new(name);
+    stand.gfs(0, -6.0, "05:00:00");
+    for valid in [6, 9, 12, 15, 18] {
+        column(&stand, "ifs025", (0, valid), 0.0, "05:00:00");
+    }
+    let Some((run, ground)) = own else {
+        return stand;
+    };
+    let node = SurfaceNode {
+        index: 7,
+        lat: HUT.lat,
+        lon: HUT.lon,
+        surface_m: ground,
+    };
+    stand.geometry = Geometry::new(vec![node], HeightCorrection::None).unwrap();
+    for valid in [6, 12, 18] {
+        column(&stand, "aifs025", (run, valid), 5.0, "05:30:00");
+    }
+    stand
+}
+
+#[test]
+fn aifs_takes_over_only_the_temperature_of_ifs() {
+    let own = Some((0, Some(GROUND - 500.0)));
+    let (without, with) = (with_aifs("voice-no", None), with_aifs("voice-yes", own));
+    // Its last support is five hours before the cutoff, the steps of the others are shorter.
+    for number in [6, 11] {
+        let usual = without.read(number);
+        // Loaded, but switched off.
+        with.has_aifs.set(false);
+        let off = with.read(number);
+        assert_eq!(off.origins.len(), usual.origins.len());
+        with.has_aifs.set(true);
+        let on = with.read(number);
+        assert_eq!(on.origins.len(), usual.origins.len() + 1);
+        for hour in 0..6 {
+            let before = point(&usual, hour);
+            assert_eq!(point(&off, hour), before);
+            let after = point(&on, hour);
+            let voice = after.temperature.voices[2].unwrap();
+            assert_eq!(voice.run, usual.origins.len());
+            assert_eq!(&on.origins[voice.run].series.source.to_string(), "aifs025");
+            assert_ne!(after.temperature.values, before.temperature.values);
+            let temperature = before.temperature;
+            assert_eq!(
+                PointHour {
+                    temperature,
+                    ..after
+                },
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn ifs_stays_where_aifs_is_of_no_use() {
+    let usual = point(&with_aifs("voice-usual", None).read(6), 1);
+    for (name, own) in [
+        // 25 hours before the cutoff.
+        ("voice-old", (-19, Some(GROUND))),
+        ("voice-ground", (0, None)),
+    ] {
+        let stand = with_aifs(name, Some(own));
+        stand.has_aifs.set(true);
+        assert_eq!(point(&stand.read(6), 1), usual, "{name}");
+    }
+    // It has come after the cutoff.
+    let stand = with_aifs("voice-late", None);
+    stand.has_aifs.set(true);
+    for valid in [6, 12] {
+        column(&stand, "aifs025", (0, valid), 5.0, "06:00:00.001");
+    }
+    assert_eq!(point(&stand.read(6), 1), usual);
+    assert_ne!(point(&stand.read(7), 0).temperature, usual.temperature);
 }

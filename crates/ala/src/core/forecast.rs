@@ -65,6 +65,8 @@ pub struct Node {
 pub struct ModelRun {
     pub family: Family,
     pub start: UtcSecond,
+    /// It gives the family nothing but its temperature, there it goes before all other runs.
+    pub is_thermometer: bool,
     /// Whether the model gives levels of pressure at all.
     pub has_levels: bool,
     /// Whether its pressure is one of the model. One that the provider has derived from the
@@ -84,8 +86,10 @@ pub struct Inputs {
     first: UtcHour,
     meshes: Vec<Mesh>,
     runs: Vec<ModelRun>,
-    /// Runs of every family from the best to the last resort.
+    /// Runs of every family from the best to the last resort, without its thermometers.
     families: [Vec<usize>; FAMILIES],
+    /// Runs of every family that give only the temperature, in the same order.
+    thermometers: [Vec<usize>; FAMILIES],
     /// Where the loaded nodes of every run lie among the nodes of the others.
     spots: Vec<Vec<Option<Spot>>>,
     water: [Served; FAMILIES],
@@ -157,10 +161,14 @@ impl Inputs {
         meshes: Vec<Mesh>,
         runs: Vec<ModelRun>,
     ) -> Result<Self, TimeError> {
-        let families = Family::ALL.map(|family| {
-            let own = runs.iter().enumerate();
-            let own = own.filter(|(_, run)| run.family == family);
-            own.map(|(number, _)| number).collect::<Vec<_>>()
+        let [families, thermometers] = [false, true].map(|is_thermometer| {
+            Family::ALL.map(|family| {
+                let own = runs.iter().enumerate();
+                let own = own.filter(|(_, run)| {
+                    run.family == family && run.is_thermometer == is_thermometer
+                });
+                own.map(|(number, _)| number).collect::<Vec<_>>()
+            })
         });
         let spots = runs.iter().map(|run| {
             let places = meshes.get(run.mesh).map(Mesh::nodes).unwrap_or_default();
@@ -192,6 +200,7 @@ impl Inputs {
             meshes,
             runs,
             families,
+            thermometers,
             spots,
             water,
             gusts,
@@ -538,7 +547,10 @@ impl HourAir<'_> {
     pub fn at(&self, spot: &Spot) -> PointHour {
         let local = Family::ALL.map(|family| self.local(spot, family, &self.at_start));
         let later = Family::ALL.map(|family| self.local(spot, family, &self.at_end).air);
-        let temperature = Blend::new(local.each_ref().map(|one| one.temperature));
+        let temperature = Blend::new(Family::ALL.map(|family| {
+            let usual = local[family as usize].temperature;
+            self.thermometer(spot, family).unwrap_or(usual)
+        }));
         let wind = Blend::new(local.each_ref().map(|one| one.wind));
         let air = Blend::new(local.each_ref().map(|one| one.air));
         let later = Blend::new(later);
@@ -705,6 +717,14 @@ impl HourAir<'_> {
             is_whole: share >= 1.0,
             flows_back,
         }
+    }
+
+    /// Temperature at the start of the hour from the latest thermometer of the family that
+    /// knows it. Without one the family has to speak for itself.
+    fn thermometer(&self, spot: &Spot, family: Family) -> Option<Base<1>> {
+        let runs = self.inputs.thermometers[family as usize].iter();
+        let mut voices = runs.map(|&run| self.local_of(spot, run, &self.at_start).temperature);
+        voices.find(Result::is_ok)
     }
 
     /// Every value is taken from the best run that has it.
@@ -878,6 +898,7 @@ impl HourAir<'_> {
     }
 
     /// Air of the family out of a run with levels, all ensembles have the grid of such one.
+    /// Where a thermometer gives the temperature of the forecast, it is the base as well.
     pub(super) fn base(&self, spot: &Spot, family: Family) -> (Base<1>, Base<2>) {
         let mut found = (Err(Absent::NoRun), Err(Absent::NoRun));
         let runs = self.inputs.families[family as usize].iter();
@@ -888,6 +909,9 @@ impl HourAir<'_> {
             if found.0.is_ok() && found.1.is_ok() {
                 break;
             }
+        }
+        if let Some(temperature) = self.thermometer(spot, family) {
+            found.0 = temperature;
         }
         found
     }

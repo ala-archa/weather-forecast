@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::ensembles::ENSEMBLE_FIELDS;
 use super::profile::{ColumnFields, GFS_COLUMN, IFS_COLUMN};
-use super::thermometer::Thermometer;
+use super::thermometer::{AIFS, Thermometer};
 use super::{DecodeError, Excerpt};
 use crate::core::{
     Ensembles, Humidity, Inputs, LevelSeries, ModelRun, Node, Series, Spot, Thresholds, Total,
@@ -377,6 +377,9 @@ pub struct Choice<'a> {
     pub families: &'a [Family],
     pub ensembles: &'a [Ensemble],
     pub thresholds: Thresholds,
+    /// The family of IFS takes its temperature from AIFS, where that one knows it, and
+    /// nothing else.
+    pub has_aifs_temperature: bool,
     /// At the cutoff.
     pub max_age_h: u32,
     pub arrivals: Arrivals<'a>,
@@ -453,6 +456,20 @@ pub fn read_models(
         let count = meshes.meshes[mesh].nodes().len();
         runs.push(reader.run((model, family), &origin, (mesh, count), &needed)?);
         origins.push(origin);
+    }
+    // They come last and need no nodes of the others, so nothing changes for these.
+    if choice.has_aifs_temperature && choice.families.contains(&Family::Ifs) {
+        let found = AIFS.voices(
+            (catalog, store),
+            (oldest, cutoff, choice.arrivals),
+            Family::Ifs,
+            places,
+            (&mut meshes, &mut refused),
+        )?;
+        for (run, origin) in found {
+            runs.push(run);
+            origins.push(origin);
+        }
     }
     let end = cutoff.checked_add(hours.into())?.start();
     let whole = Interval::new(cutoff.start(), end)?;
@@ -787,6 +804,7 @@ impl Reader {
         Ok(ModelRun {
             family,
             start: origin.start,
+            is_thermometer: false,
             has_levels: model.levels.is_some(),
             has_own_pressure: model.has_own_pressure,
             mesh,

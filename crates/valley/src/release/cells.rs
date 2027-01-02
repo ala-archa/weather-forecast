@@ -455,6 +455,7 @@ mod tests {
         let run = ModelRun {
             family: Family::Icon,
             start: time(-6),
+            is_thermometer: false,
             has_levels: false,
             has_own_pressure: true,
             mesh: 0,

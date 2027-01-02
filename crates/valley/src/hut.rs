@@ -1,11 +1,14 @@
 //! The forecast for the hut before any correction. It is kept only here for the later
 //! comparison with the measurements, nothing that is published depends on it.
+//!
+//! `baseline-1` always has the temperature of IFS itself, whatever the map shows: the
+//! corrections and the experiments go on from it. What AIFS makes of it is kept beside it.
 
 use std::error::Error;
 
 use serde::Serialize;
 
-use ala::config::{Algorithm, Loaded, Station, ValleySettings};
+use ala::config::{Algorithm, Loaded, Station, ValleySettings, ValleySources};
 use ala::core::{
     Absent, Blend, GustKind, Line, PointHour, PointScenarios, Scenarios, Spot, Thresholds, Voice,
 };
@@ -13,6 +16,40 @@ use ala::domain::{Family, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::Fit;
 use ala::ingest::{Arrivals, Choice, ControlPoint, Models, RunOrigin, read_models};
 use ala::store::{Admission, Catalog, ForecastKey, ForecastLog, FrozenHour, SnapshotStore};
+
+/// Which models have a voice in a forecast of the hut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Composition {
+    /// Of the specification.
+    Usual,
+    /// The same with AIFS as the voice of IFS in the temperature.
+    WithAifs,
+}
+
+impl Composition {
+    const ALL: [Self; 2] = [Self::Usual, Self::WithAifs];
+
+    /// Those that are kept with these settings, the usual one first. What the map shows
+    /// makes no difference.
+    pub fn kept(sources: &ValleySources) -> impl Iterator<Item = Self> {
+        let has_aifs = sources.aifs025;
+        let all = Self::ALL.into_iter();
+        all.filter(move |one| *one == Self::Usual || has_aifs)
+    }
+
+    /// Name in the journal.
+    pub fn variant(self) -> String {
+        let common = Algorithm::Baseline1.id();
+        match self {
+            Self::Usual => common.to_owned(),
+            Self::WithAifs => format!("{common}/aifs"),
+        }
+    }
+
+    pub fn of_variant(variant: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|one| one.variant() == variant)
+    }
+}
 
 /// Inputs of a forecast. The hours name the runs by their positions in it.
 #[derive(Serialize)]
@@ -160,18 +197,24 @@ pub struct Calculated {
 /// Returns the number of its hours with a temperature.
 pub fn freeze(
     config: &Loaded<ValleySettings>,
+    composition: Composition,
     (store, catalog): (&SnapshotStore, &Catalog),
     (cutoff, snapshot): (UtcHour, Sha256Digest),
     now: impl FnOnce() -> Option<UtcInstant>,
 ) -> Result<Option<usize>, Box<dyn Error>> {
     let mut log = ForecastLog::open(&config.node.root)?;
     let station = &config.project.station;
-    let key = key(station, cutoff, Algorithm::Baseline1.id().to_owned());
+    let key = key(station, cutoff, composition.variant());
     if log.has(&key)? {
         return Ok(None);
     }
-    let Calculated { details, hours } =
-        calculate(config, (store, catalog), cutoff, Arrivals::Kept)?;
+    let Calculated { details, hours } = calculate(
+        config,
+        composition,
+        (store, catalog),
+        cutoff,
+        Arrivals::Kept,
+    )?;
     let known = hours.iter().filter(|hour| hour.temperature.is_ok()).count();
     match log.freeze(&key, snapshot, (&details, &hours), now)? {
         Admission::New(_) => Ok(Some(known)),
@@ -183,6 +226,7 @@ pub fn freeze(
 /// The same inputs always give the same contents, nothing is kept.
 pub fn calculate(
     config: &Loaded<ValleySettings>,
+    composition: Composition,
     (store, catalog): (&SnapshotStore, &Catalog),
     cutoff: UtcHour,
     arrivals: Arrivals<'_>,
@@ -200,6 +244,7 @@ pub fn calculate(
                 wet: forecast.threshold_wet_mm,
                 gust: forecast.threshold_gust_ms,
             },
+            has_aifs_temperature: composition == Composition::WithAifs,
             max_age_h: forecast.max_init_age_h,
             arrivals,
         },
@@ -632,7 +677,14 @@ pub(crate) mod tests {
         catalog.close(cutoff).unwrap();
         let snapshot = Sha256Digest::of(b"snapshot");
         let now = || Some("2026-12-29T06:00:07Z".parse().unwrap());
-        freeze(&config, (&store, &catalog), (cutoff, snapshot), now).unwrap();
+        freeze(
+            &config,
+            Composition::Usual,
+            (&store, &catalog),
+            (cutoff, snapshot),
+            now,
+        )
+        .unwrap();
         let kept = read(&config, cutoff);
         let hour: Value = serde_json::from_str(&kept.hours[1].details).unwrap();
         let scenarios = &hour["scenarios"];
@@ -669,7 +721,13 @@ pub(crate) mod tests {
         let snapshot = Sha256Digest::of(b"snapshot");
         let at = |text: &str| -> Option<UtcInstant> { Some(text.parse().unwrap()) };
         let first = at("2026-12-29T06:00:07.25Z");
-        let frozen = freeze(&config, (&store, &catalog), (cutoff, snapshot), || first);
+        let frozen = freeze(
+            &config,
+            Composition::Usual,
+            (&store, &catalog),
+            (cutoff, snapshot),
+            || first,
+        );
         assert_eq!(frozen.unwrap(), Some(4));
         let kept = read(&config, cutoff);
         assert_eq!((kept.frozen_at, kept.snapshot), (first.unwrap(), snapshot));
@@ -724,7 +782,13 @@ pub(crate) mod tests {
         }
         // Another attempt changes nothing.
         let late = at("2026-12-29T08:00:00Z");
-        let again = freeze(&config, (&store, &catalog), (cutoff, snapshot), || late);
+        let again = freeze(
+            &config,
+            Composition::Usual,
+            (&store, &catalog),
+            (cutoff, snapshot),
+            || late,
+        );
         assert_eq!(again.unwrap(), None);
         assert_eq!(read(&config, cutoff), kept);
     }

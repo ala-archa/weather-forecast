@@ -87,6 +87,7 @@ fn run(family: Family, age: i64, node: Node) -> ModelRun {
     ModelRun {
         family,
         start: time(-age),
+        is_thermometer: false,
         has_levels: !node.levels.is_empty(),
         has_own_pressure: true,
         mesh: 0,
@@ -583,4 +584,109 @@ fn lender_of_a_gradient_is_named() {
     assert_eq!(inputs.lenders(2), [1, 4]);
     assert_eq!(inputs.lenders(3), [4]);
     assert_eq!(inputs.lenders(9), Vec::<usize>::new());
+}
+
+/// A run that only gives the temperature, 610 m below the place. Everything else of it is
+/// there too and differs from the others, so that a leak would be seen.
+fn thermometer(age: i64, temperature: Series) -> ModelRun {
+    let node = Node {
+        height: Some(GROUND - 610.0),
+        temperature,
+        pressure: steady(LONG, Some(500.0)),
+        vapour: steady(LONG, Some(9.0)),
+        wind: [steady(LONG, Some(-20.0)), steady(LONG, Some(-20.0))],
+        cloud: steady(LONG, Some(1.0)),
+        levels: vec![level(700.0, 2000.0, 30.0), level(600.0, 4500.0, -60.0)],
+        water: watery(Family::Ifs, &[(1, 2, 9.0)]).nodes[0]
+            .clone()
+            .unwrap()
+            .water,
+        gust: steady(HOURLY, Some(60.0)),
+        ..empty(LONG)
+    };
+    ModelRun {
+        is_thermometer: true,
+        water_periods: vec![period(1, 2)],
+        ..run(Family::Ifs, age, node)
+    }
+}
+
+#[test]
+fn thermometer_gives_the_temperature_of_its_family_and_nothing_else() {
+    // IFS has no levels here, so it borrows the gradient and would take a foreign one.
+    let mut runs = vec![
+        run(
+            Family::Gfs,
+            6,
+            Node {
+                levels: vec![level(700.0, 3010.0, -5.0), level(600.0, 4300.0, -14.0)],
+                ..airy(HOURLY, -6.0)
+            },
+        ),
+        run(Family::Icon, 6, airy(HOURLY, -3.0)),
+        run(Family::Ifs, 6, airy(HOURLY, 0.0)),
+        watery(Family::Ifs, &[(0, 1, 1.0), (1, 2, 1.0)]),
+    ];
+    let usual = runs.clone();
+    runs.push(thermometer(0, steady(LONG, Some(4.0))));
+    for ground in [GROUND, GROUND + 400.0] {
+        for number in 0..12 {
+            let before = at_height(&usual, number, ground);
+            let after = at_height(&runs, number, ground);
+            let voice = after.temperature.voices[2].unwrap();
+            assert_eq!(voice.run, 4);
+            assert_ne!(after.temperature.values, before.temperature.values);
+            assert_eq!(
+                after.temperature.voices[..2],
+                before.temperature.voices[..2]
+            );
+            let temperature = before.temperature;
+            assert_eq!(
+                PointHour {
+                    temperature,
+                    ..after
+                },
+                before
+            );
+        }
+    }
+    let [one, other] = [&usual, &runs].map(|runs| {
+        let inputs = inputs(vec![mesh(&[(42.5, 74.5)])], runs.clone());
+        (0..4).map(|run| inputs.lenders(run)).collect::<Vec<_>>()
+    });
+    assert_eq!(one, other);
+}
+
+#[test]
+fn family_speaks_for_itself_where_the_thermometer_does_not_know() {
+    let voice = |thermometers: Vec<ModelRun>, number| {
+        let mut runs = four_models();
+        runs.extend(thermometers);
+        let found = at(&runs, number).temperature.voices[2].unwrap();
+        (found.run, found.values[0])
+    };
+    let bare = |mut one: ModelRun| {
+        let node = one.nodes[0].as_mut().unwrap();
+        node.levels.clear();
+        one
+    };
+    let steady = || steady(LONG, Some(4.0));
+    // Carried up from its own ground, not from that of IFS.
+    let (run, celsius) = voice(vec![bare(thermometer(6, steady()))], 1);
+    assert_eq!(run, 4);
+    assert!((celsius - (4.0 - 0.0065 * 610.0)).abs() < 1e-9, "{celsius}");
+    // The later run first, the earlier one where that has a gap.
+    let gap = || varying(LONG, |hour| (hour != 6).then_some(4.0));
+    let both = || vec![thermometer(0, gap()), thermometer(6, steady())];
+    assert_eq!(
+        [1, 5, 7, 9].map(|number| voice(both(), number).0),
+        [4, 5, 5, 4]
+    );
+    // Neither knows the hour: the finer grid of IFS.
+    assert_eq!(voice(vec![thermometer(0, gap())], 4), (2, 0.0));
+    assert_eq!(voice(Vec::new(), 4), (2, 0.0));
+    // Without the height of its ground it has no voice.
+    let mut lost = thermometer(0, steady());
+    lost.nodes[0].as_mut().unwrap().height = None;
+    assert_eq!(voice(vec![lost], 1), (2, 0.0));
 }

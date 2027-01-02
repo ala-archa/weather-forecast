@@ -7,8 +7,9 @@ use super::super::grib::ECMWF;
 use super::ifs::{TOP, geopotential_of_ground};
 use super::*;
 
-/// The model of ECMWF that has learned from data. It is only compared with the others
-/// and has no voice. It gives neither gusts nor CAPE.
+/// The model of ECMWF that has learned from data. The forecast may take its
+/// temperature and nothing else, otherwise it is only compared with the others. It gives
+/// neither gusts nor CAPE.
 pub static AIFS025: LazyLock<Product> = LazyLock::new(|| Product {
     source: AIFS_COLUMN.source,
     grid: IFS025.grid,

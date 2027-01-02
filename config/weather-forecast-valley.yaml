@@ -22,6 +22,7 @@ sources:
   gefs025: false
   ifs_ens025: false
   aifs025: false
+  aifs_temperature: false
   isoc: false
   isoc_poll_minutes: 30
   wis2: false

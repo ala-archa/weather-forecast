@@ -47,6 +47,7 @@ use ala::wire::Expected;
 
 use crate::demo_inputs::DemoInputs;
 use crate::diary::Diary;
+use crate::hut::Composition;
 use crate::release::hourly;
 use crate::room::Room;
 
@@ -527,18 +528,22 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
                 releases = None;
             }
             let models = (&store, &catalog);
-            match hut::freeze(config, models, (cutoff, snapshot), || clock.now().ok()) {
-                Ok(Some(hours)) => log(
-                    "valley",
-                    format_args!("forecast of the hut for {cutoff}: {hours} hours"),
-                ),
-                Ok(None) => {}
-                // Only the reports suffer.
-                Err(error) => log(
-                    "valley",
-                    format_args!("no forecast of the hut for {cutoff}: {error}"),
-                ),
-            }
+            let mut keep = |composition| {
+                let what = match composition {
+                    Composition::Usual => "forecast of the hut",
+                    Composition::WithAifs => "forecast of the hut with AIFS",
+                };
+                let closed = (cutoff, snapshot);
+                match hut::freeze(config, composition, models, closed, || clock.now().ok()) {
+                    Ok(Some(hours)) => {
+                        log("valley", format_args!("{what} for {cutoff}: {hours} hours"));
+                    }
+                    Ok(None) => {}
+                    // Only the reports suffer.
+                    Err(error) => log("valley", format_args!("no {what} for {cutoff}: {error}")),
+                }
+            };
+            keep(Composition::Usual);
             // After the forecast, so that they never delay it.
             if let Some(queue) = &candidates
                 && queue.send((cutoff, snapshot)).is_err()
@@ -551,6 +556,10 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
             {
                 log("valley", "the calculation of the outings has stopped");
                 outings = None;
+            }
+            // The experiments need only the usual one and do not wait for the other.
+            if config.node.sources.aifs025 {
+                keep(Composition::WithAifs);
             }
         }
         Ok(())

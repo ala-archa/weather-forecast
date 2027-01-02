@@ -19,8 +19,8 @@ use ala::domain::{
 };
 use ala::geo::{CELLS, Cell, Grid, LonLat, Zone};
 use ala::ingest::{
-    Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, IFS_ENSEMBLE, IFS_GRID, MODELS, Quantity, Wanted,
-    read_models,
+    AIFS, Arrivals, Choice, ENSEMBLE_FIELDS, Excerpt, IFS_ENSEMBLE, IFS_GRID, MODELS, Quantity,
+    Wanted, read_models,
 };
 use ala::store::{Catalog, ReleaseReader, ReleaseStore, SnapshotStore};
 use ala::wire::{Expected, Hour, HourField, Manifest, Object, ObjectId, PlaneField, StaticField};
@@ -433,6 +433,7 @@ fn compare(
             wet: 0.1,
             gust: 15.0,
         },
+        has_aifs_temperature: false,
         max_age_h: 24,
         arrivals: Arrivals::Kept,
     };
@@ -588,6 +589,90 @@ fn release_is_the_same_without_the_wind_of_the_members() {
     assert_eq!(one.sources, other.sources);
     // The digest of an object is that of its bytes.
     assert_eq!(usual.objects(), windless.objects());
+}
+
+impl Stand {
+    /// The names of AIFS are those of IFS, its ground and its weather are not.
+    fn aifs(&self, start: i64, last_h: u32) {
+        let run = Run {
+            source: "aifs025",
+            start,
+            member: None,
+        };
+        self.put(&run, &AIFS.fields(), last_h);
+    }
+}
+
+#[test]
+fn aifs_changes_the_temperature_of_the_release_and_nothing_else() {
+    let filled = |name: &str| {
+        let stand = Stand::new(name, 8);
+        for source in ["gfs025", "icon13", "ifs025", "ifs_o1280"] {
+            stand.model(source, -6, 84);
+        }
+        stand.ensemble(Ensemble::Gefs025, -6, 84);
+        stand.ensemble(Ensemble::IfsEns025, -6, 84);
+        stand
+    };
+    let (usual, _) = filled("aifs-none").released();
+    let stand = filled("aifs-voice");
+    stand.aifs(-6, 84);
+    let (off, before) = stand.released();
+    assert_eq!(off.release().sources, usual.release().sources);
+    // The digest of an object is that of its bytes.
+    assert_eq!(off.objects(), usual.objects());
+
+    stand.change(
+        "  aifs025: false\n  aifs_temperature: false\n",
+        "  aifs025: true\n  aifs_temperature: true\n",
+    );
+    let (on, after) = stand.released();
+    assert_eq!(on.hours(), off.hours());
+    assert_eq!(on.objects()[0], off.objects()[0]);
+    let sources = on.release().sources.iter();
+    let sources: Vec<_> = sources.map(|one| one.id.to_string()).collect();
+    assert_eq!(sources[0], "aifs025");
+    assert!(sources.contains(&"ifs025".to_owned()), "{sources:?}");
+    let changed = [
+        HourField::T2,
+        HourField::Chill,
+        HourField::TP10,
+        HourField::TP90,
+        HourField::Flags,
+    ];
+    let mut warmer = 0;
+    for (one, other) in before.iter().zip(&after) {
+        for &field in HourField::ALL {
+            let is_same = Grid::cells().all(|cell| one.get(field, cell) == other.get(field, cell));
+            assert!(is_same || changed.contains(&field), "{field:?}");
+        }
+        for cell in Grid::cells() {
+            let all = [HourField::TP10, HourField::T2, HourField::TP90];
+            let [low, shown, high] = all.map(|field| other.get(field, cell).unwrap());
+            assert!(low <= shown && shown <= high, "{low} {shown} {high}");
+            warmer += usize::from(one.get(HourField::T2, cell).unwrap() != shown);
+        }
+    }
+    assert!(warmer > CELLS, "{warmer}");
+}
+
+/// A fresh run of AIFS does not make a map of old fields a new one.
+#[test]
+fn aifs_alone_is_not_news() {
+    let mut stand = Stand::new("aifs-news", 1);
+    stand.change(
+        "  aifs025: false\n  aifs_temperature: false\n",
+        "  aifs025: true\n  aifs_temperature: true\n",
+    );
+    stand.ready_h = -13;
+    stand.model("gfs025", -18, 96);
+    stand.model("icon13", -18, 96);
+    stand.ready_h = -1;
+    stand.aifs(-6, 84);
+    let out = stand.forecast(&stand.cutoff.to_string());
+    let error = text(&out.stderr);
+    assert!(!out.status.success());
+    assert!(error.contains("no new run of the models"), "{error}");
 }
 
 #[test]

@@ -95,6 +95,7 @@ fn run(family: Family, high: Option<[f64; 2]>) -> ModelRun {
     ModelRun {
         family,
         start: time,
+        is_thermometer: false,
         has_levels: !node.levels.is_empty(),
         has_own_pressure: true,
         mesh: 0,

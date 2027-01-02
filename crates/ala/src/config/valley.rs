@@ -110,6 +110,9 @@ pub struct ValleySources {
     /// Takes its control and its surface from `ifs025`.
     pub ifs_ens025: bool,
     pub aifs025: bool,
+    /// The temperature on the map takes AIFS as the voice of IFS, nothing else does.
+    #[serde(default)]
+    pub aifs_temperature: bool,
     pub isoc: bool,
     pub isoc_poll_minutes: u32,
     pub wis2: bool,
@@ -164,6 +167,7 @@ impl ValleySources {
             &mut self.gefs025,
             &mut self.ifs_ens025,
             &mut self.aifs025,
+            &mut self.aifs_temperature,
             &mut self.isoc,
             &mut self.wis2,
             &mut self.sentinel2,
@@ -317,6 +321,11 @@ fn check_sources(check: &mut Check<'_>, sources: &ValleySources) {
         sources.ifs025 || !sources.ifs_ens025,
         "sources.ifs_ens025",
         "needs ifs025",
+    );
+    check.ensure(
+        sources.aifs025 || !sources.aifs_temperature,
+        "sources.aifs_temperature",
+        "needs aifs025",
     );
     // More often than the starting values of the specification is more than the owners of
     // the networks have been asked for.

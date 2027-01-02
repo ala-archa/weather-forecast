@@ -100,7 +100,9 @@ impl Valley {
     fn freeze(&self, number: i64, frozen_at: UtcInstant) {
         let models = (&self.store, &self.catalog);
         let cutoff = (hour(number), self.snapshot(number));
-        let frozen = hut::freeze(&self.config, models, cutoff, || Some(frozen_at));
+        let frozen = hut::freeze(&self.config, Composition::Usual, models, cutoff, || {
+            Some(frozen_at)
+        });
         assert!(frozen.unwrap().is_some());
     }
 
@@ -258,7 +260,14 @@ fn later_inputs_do_not_change_an_earlier_report() {
     // The corrected run is used from now on, and the forecast tells which revision it was.
     let models = (&valley.store, &valley.catalog);
     let provenance = |number| {
-        let one = hut::calculate(&valley.config, models, hour(number), Arrivals::Kept).unwrap();
+        let one = hut::calculate(
+            &valley.config,
+            Composition::Usual,
+            models,
+            hour(number),
+            Arrivals::Kept,
+        )
+        .unwrap();
         let details: Value = serde_json::from_str(&one.details).unwrap();
         let runs = details["runs"].as_array().unwrap().clone();
         let first = runs.iter().find(|run| run["run"] == hour(0).to_string());
@@ -284,7 +293,16 @@ fn changed_journal_or_inputs_are_noticed() {
         )
     };
     let models = (&valley.store, &valley.catalog);
-    let of = |number| hut::calculate(&valley.config, models, hour(number), Arrivals::Kept).unwrap();
+    let of = |number| {
+        hut::calculate(
+            &valley.config,
+            Composition::Usual,
+            models,
+            hour(number),
+            Arrivals::Kept,
+        )
+        .unwrap()
+    };
     let mut wrong = of(8);
     wrong.hours[1].temperature = Ok(0.0);
     let other = of(9)
@@ -488,7 +506,14 @@ fn forecast_belongs_to_the_snapshot_of_its_cutoff() {
             hour(number),
             "baseline-1".to_owned(),
         );
-        let one = hut::calculate(&valley.config, models, hour(number), Arrivals::Kept).unwrap();
+        let one = hut::calculate(
+            &valley.config,
+            Composition::Usual,
+            models,
+            hour(number),
+            Arrivals::Kept,
+        )
+        .unwrap();
         let contents = (one.details.as_str(), one.hours.as_slice());
         let time = Some(minute(number, 1));
         let other = Sha256Digest::of(b"other");
@@ -818,6 +843,13 @@ const FAR_M: f64 = 3618.0;
 /// The first 15 hours of a run of GFS at -5 °C. The levels are there every third hour: with
 /// an inversion until 9, usual at 12 and a single one at 15.
 fn put_gfs(valley: &mut Valley, ready: UtcInstant) {
+    put_levels(valley, "gfs025", ["TMP", "PRES", "HGT", "TMP"], ready);
+}
+
+/// The same in the names of the source: the temperature, the pressure at the ground, the
+/// height and the temperature of the levels.
+fn put_levels(valley: &mut Valley, source: &str, names: [&str; 4], ready: UtcInstant) {
+    let [near, ground, height_of, temperature_of] = names;
     let places = [(42.5, 74.5), (42.5, 74.75), (42.75, 74.5), (42.75, 74.75)];
     let node = |(index, (lat, lon)): (u32, (f64, f64))| SurfaceNode {
         index,
@@ -835,7 +867,7 @@ fn put_gfs(valley: &mut Valley, ready: UtcInstant) {
             let contents = excerpt.encode().unwrap();
             records.push(FieldRecord {
                 key: FieldKey {
-                    source: "gfs025".parse().unwrap(),
+                    source: source.parse().unwrap(),
                     access: Access::NativeGrib,
                     grid: "test".to_owned(),
                     place: geometry.place(),
@@ -859,8 +891,8 @@ fn put_gfs(valley: &mut Valley, ready: UtcInstant) {
                 rejection: None,
             });
         };
-        put("TMP", Level::AboveGroundM(2), SourceUnit::Kelvin, 268.15);
-        put("PRES", Level::Surface, SourceUnit::Pascal, 67_000.0);
+        put(near, Level::AboveGroundM(2), SourceUnit::Kelvin, 268.15);
+        put(ground, Level::Surface, SourceUnit::Pascal, 67_000.0);
         // 1.8 °C per 600 m up or down.
         let above = if number < 12 { 270.95 } else { 267.35 };
         for (hpa, height, kelvin) in [(650, 3700.0, 269.15), (600, 4300.0, above)] {
@@ -868,8 +900,8 @@ fn put_gfs(valley: &mut Valley, ready: UtcInstant) {
                 continue;
             }
             let level = Level::PressureHpa(hpa);
-            put("HGT", level, SourceUnit::Metre, height);
-            put("TMP", level, SourceUnit::Kelvin, kelvin);
+            put(height_of, level, SourceUnit::Metre, height);
+            put(temperature_of, level, SourceUnit::Kelvin, kelvin);
         }
     }
     valley
@@ -1650,4 +1682,51 @@ fn t15_places_without_a_sensor_are_tried_in_turn() {
     // The last three hours are not over yet, and a station without measurements has none.
     assert_eq!(half[0][2], "0");
     assert_eq!(half[2][2], "132");
+}
+
+/// The forecast with AIFS is reported beside the usual one, both are calculated again.
+#[test]
+fn forecast_with_aifs_is_replayed_by_its_own_composition() {
+    let mut valley = Valley::new("with-aifs");
+    valley.icon(0, -8.0, minute(5, 0));
+    put_levels(
+        &mut valley,
+        "aifs025",
+        ["2t", "sp", "gh", "t"],
+        minute(5, 0),
+    );
+    valley.close(6);
+    valley.freeze(6, minute(6, 3));
+    let freeze = |composition, number| {
+        let models = (&valley.store, &valley.catalog);
+        let closed = (hour(number), valley.snapshot(number));
+        let time = Some(minute(number, 4));
+        hut::freeze(&valley.config, composition, models, closed, || time).unwrap()
+    };
+    assert!(freeze(Composition::WithAifs, 6).is_some());
+    valley.close(10);
+    let columns = ["variant", "cutoff", "reproduced"];
+    let report = valley.replay("operational", [6, 6, 10], "kept");
+    let cutoff = hour(6).to_string();
+    let kept = report.rows("forecasts.csv", &[], &columns);
+    let expected = ["baseline-1", "baseline-1/aifs"].map(|one| [one, &*cutoff, "same"]);
+    assert_eq!(kept, expected);
+    let forecast = |report: &Report, method: &str| {
+        let target = hour(7).to_string();
+        let cells = [("method", method), ("target", &*target)];
+        report.rows("pairs.csv", &cells, &["forecast_c"]).concat()
+    };
+    let usual = forecast(&report, "baseline-1");
+    assert_ne!(forecast(&report, "baseline-1/aifs"), usual);
+
+    // The archive has it only where AIFS is loaded.
+    valley.replay("simulated", [7, 7, 10], "without");
+    valley.config.node.sources.aifs025 = true;
+    valley.replay("simulated", [7, 7, 10], "with");
+    for (name, count) in [("without", 1), ("with", 2)] {
+        let report = Report(valley.root.0.join(name).join("as-assumed"));
+        assert_eq!(report.rows("forecasts.csv", &[], &["cutoff"]).len(), count);
+        let delays = &report.manifest()["assumed_delays_s"];
+        assert_eq!(delays["aifs025"] == 21_300, count == 2, "{delays}");
+    }
 }

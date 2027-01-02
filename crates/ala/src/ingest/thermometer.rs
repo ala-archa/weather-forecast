@@ -1,4 +1,5 @@
-//! Temperature of single sources out of the catalog, those without a voice too.
+//! Temperature of single sources out of the catalog: to compare them, and for a family that
+//! takes only its temperature from another model.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -7,9 +8,13 @@ use super::models::{
     AT_2_M, GROUND, Meshes, Needed, QUARTER, Reader, by_run, is_deterministic, origin, schedule,
 };
 use super::profile::{AIFS_COLUMN, ColumnFields};
-use super::{Leads, MODELS, ModelFields, Quantity, ReadModelsError, RunOrigin, Wanted};
-use crate::core::{Footprint, Grid, Series, SourceColumn, SourceNode, SourceRun};
-use crate::domain::{Geometry, Level, Pressure, PressureUnit, SurfaceNode, UtcHour, UtcSecond};
+use super::{Arrivals, Leads, MODELS, ModelFields, Quantity, ReadModelsError, RunOrigin, Wanted};
+use crate::core::{
+    Footprint, Grid, LevelSeries, ModelRun, Node, Series, SourceColumn, SourceNode, SourceRun,
+};
+use crate::domain::{
+    Family, Geometry, Level, Pressure, PressureUnit, SurfaceNode, UtcHour, UtcSecond,
+};
 use crate::geo::{Fit, Layout, LonLat, Mesh};
 use crate::store::{Catalog, SnapshotStore};
 
@@ -32,7 +37,8 @@ pub struct Thermometer {
     pub(super) column: Option<(&'static ColumnFields, Leads)>,
 }
 
-/// AIFS Single. It is not among [`super::MODELS`]: the forecast must not depend on it.
+/// AIFS Single. It is not among [`super::MODELS`]: the forecast may take its temperature in
+/// place of that of IFS, and never anything else.
 pub static AIFS: Thermometer = Thermometer {
     source: AIFS_COLUMN.source,
     layout: QUARTER,
@@ -83,6 +89,132 @@ impl Thermometer {
         }
         all
     }
+
+    fn needed(&self) -> Needed {
+        Needed {
+            moments: self.fields(),
+            water: None,
+            maximum: None,
+        }
+    }
+
+    /// Runs that speak for the temperature of a family, the latest first. They have the
+    /// temperature with what carries it to another height and nothing else. Only the nodes
+    /// around the places are kept.
+    pub(super) fn voices(
+        &self,
+        (catalog, store): (&Catalog, &SnapshotStore),
+        (oldest, cutoff, arrivals): (UtcSecond, UtcHour, Arrivals<'_>),
+        family: Family,
+        places: &[LonLat],
+        (meshes, refused): (&mut Meshes, &mut Vec<String>),
+    ) -> Result<Vec<(ModelRun, RunOrigin)>, ReadModelsError> {
+        let mut voices = Vec::new();
+        let Ok(id) = self.source.parse() else {
+            return Ok(voices);
+        };
+        let from = cutoff.checked_add(-i64::from(LONGEST_STEP_H))?.start();
+        let needed = self.needed();
+        let known = arrivals.fields(catalog, cutoff, &id, oldest)?;
+        for fields in by_run(known, is_deterministic) {
+            let Some(first) = fields.first() else {
+                continue;
+            };
+            let (start, geometry) = (first.record.key.run, first.record.geometry);
+            let mesh = match meshes.position(catalog, self.layout, geometry)? {
+                Ok(mesh) => mesh,
+                Err(reason) => {
+                    refused.push(format!("{id} of {start}: {reason}"));
+                    continue;
+                }
+            };
+            let geometry = &meshes.geometries[mesh];
+            let mut origin = origin(&fields, geometry)?;
+            let mut reader = Reader::default();
+            for one in &fields {
+                reader.read(&needed, one, from, store);
+            }
+            origin.unreadable = reader.unreadable;
+            let stencils = places
+                .iter()
+                .filter_map(|&place| meshes.meshes[mesh].stencil(place));
+            let around: BTreeSet<usize> = stencils
+                .flat_map(|one| one.nodes().map(|(node, _)| node).collect::<Vec<_>>())
+                .collect();
+            let near_ground = schedule(start, self.leads)?;
+            let column = match self.column {
+                Some((column, leads)) => Some((column, schedule(start, leads)?)),
+                None => None,
+            };
+            let node = |(position, place): (usize, &SurfaceNode)| {
+                let is_near = around.contains(&position);
+                is_near.then(|| {
+                    // Only its own ground, that of another model would move the temperature.
+                    self.node(
+                        &reader,
+                        (position, place.surface_m),
+                        &near_ground,
+                        column.as_ref(),
+                    )
+                })
+            };
+            let run = ModelRun {
+                family,
+                start,
+                is_thermometer: true,
+                has_levels: self.has_levels(),
+                has_own_pressure: false,
+                mesh,
+                nodes: geometry.nodes().iter().enumerate().map(node).collect(),
+                water_periods: Vec::new(),
+            };
+            voices.push((run, origin));
+        }
+        Ok(voices)
+    }
+
+    fn node(
+        &self,
+        reader: &Reader,
+        (position, height): (usize, Option<f64>),
+        near_ground: &Arc<[UtcSecond]>,
+        column: Option<&(&ColumnFields, Arc<[UtcSecond]>)>,
+    ) -> Node {
+        let series = |schedule: &Arc<[UtcSecond]>, variable, level| {
+            Series::new(schedule, |time| {
+                reader.moment((variable, level, time), position)
+            })
+        };
+        let absent = || Series::new(near_ground, |_| None);
+        let level = |(column, leads): &(&ColumnFields, Arc<[UtcSecond]>), hpa: u16| {
+            let of = |variable| series(leads, variable, Level::PressureHpa(hpa));
+            Some(LevelSeries {
+                pressure: Pressure::new(hpa.into(), PressureUnit::HPa).ok()?,
+                height: of(column.height),
+                temperature: of(column.temperature),
+                vapour: absent(),
+                wind: [absent(), absent()],
+            })
+        };
+        let levels = column.iter().flat_map(|one| {
+            let levels = one.0.levels_hpa.iter();
+            levels.filter_map(|&hpa| level(one, hpa))
+        });
+        Node {
+            height,
+            pressure: column.map_or_else(absent, |(column, _)| {
+                series(near_ground, column.surface_pressure, GROUND)
+            }),
+            temperature: series(near_ground, self.temperature, AT_2_M),
+            vapour: absent(),
+            wind: [absent(), absent()],
+            cloud: absent(),
+            levels: levels.collect(),
+            water: Vec::new(),
+            maxima: Vec::new(),
+            gust: absent(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -111,11 +243,7 @@ pub fn read_source(
     };
     let oldest = cutoff.checked_add(-i64::from(max_age_h))?.start();
     let from = cutoff.checked_add(-i64::from(LONGEST_STEP_H))?.start();
-    let needed = Needed {
-        moments: source.fields(),
-        water: None,
-        maximum: None,
-    };
+    let needed = source.needed();
     let mut meshes = Meshes::default();
     let known = catalog.known_at(cutoff, &id, (oldest, cutoff.start()))?;
     for fields in by_run(known, is_deterministic) {

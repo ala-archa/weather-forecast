@@ -33,6 +33,7 @@ const DAY_S: i64 = 24 * 3600;
 /// little later.
 const WINDOW_PATIENCE_S: i64 = 3600;
 const GB: f64 = 1e9;
+const AIFS_BYTES: u64 = 192_500_000;
 
 /// Fields of a source that are taken or left out together, for all leads and members.
 pub struct Portion {
@@ -90,20 +91,13 @@ pub static MODELS: [Model; 7] = [
                 bytes: 960_000_000,
             },
             Portion {
-                rank: 2,
+                rank: 3,
                 fields: &["2t", "10u", "10v", "10fg"],
                 bytes: 3_840_000_000,
             },
         ],
     },
-    Model {
-        source: "aifs025",
-        provider: "ecmwf",
-        run_period_h: 6,
-        first_poll_min: 295,
-        after: None,
-        portions: &[whole(4, 192_500_000)],
-    },
+    aifs(&[whole(5, AIFS_BYTES)]),
     Model {
         source: "gfs025",
         provider: "aws_noaa",
@@ -125,7 +119,7 @@ pub static MODELS: [Model; 7] = [
                 bytes: 656_000_000,
             },
             Portion {
-                rank: 2,
+                rank: 3,
                 fields: &["TMP", "UGRD", "VGRD"],
                 bytes: 2_450_000_000,
             },
@@ -153,7 +147,7 @@ pub static MODELS: [Model; 7] = [
             },
             // The only one that the specification calls additional.
             Portion {
-                rank: 3,
+                rank: 4,
                 fields: &["VMAX_10M"],
                 bytes: 354_000_000,
             },
@@ -168,6 +162,22 @@ pub static MODELS: [Model; 7] = [
         portions: &[whole(0, 1_000_000)],
     },
 ];
+
+/// AIFS with a voice on the map. Then it goes after everything that holds fields the map does
+/// not need, and before the precipitation of the ensembles: that one has no replacement, and
+/// the temperature still has IFS.
+pub static AIFS_WITH_VOICE: Model = aifs(&[whole(2, AIFS_BYTES)]);
+
+const fn aifs(portions: &'static [Portion]) -> Model {
+    Model {
+        source: "aifs025",
+        provider: "ecmwf",
+        run_period_h: 6,
+        first_poll_min: 295,
+        after: None,
+        portions,
+    }
+}
 
 /// The ensembles without the wind of their members. Of their second portions this is what
 /// the run of 2027-01-01T00:00:00Z had.
@@ -185,7 +195,7 @@ pub static WINDLESS: [Model; 2] = [
                 bytes: 960_000_000,
             },
             Portion {
-                rank: 2,
+                rank: 3,
                 fields: &["2t", "10fg"],
                 bytes: 1_540_000_000,
             },
@@ -204,7 +214,7 @@ pub static WINDLESS: [Model; 2] = [
                 bytes: 656_000_000,
             },
             Portion {
-                rank: 2,
+                rank: 3,
                 fields: &["TMP"],
                 bytes: 770_000_000,
             },
@@ -256,11 +266,14 @@ pub fn switched_on(sources: &ValleySources) -> Vec<&'static Model> {
         "aifs025" => sources.aifs025,
         _ => false,
     };
-    let windless = |model: &'static Model| {
+    let adjusted = |model: &'static Model| {
+        if model.source == AIFS_WITH_VOICE.source && sources.aifs_temperature {
+            return &AIFS_WITH_VOICE;
+        }
         let other = WINDLESS.iter().find(|one| one.source == model.source);
         other.filter(|_| !sources.ensemble_wind).unwrap_or(model)
     };
-    MODELS.iter().filter(is_on).map(windless).collect()
+    MODELS.iter().filter(is_on).map(adjusted).collect()
 }
 
 /// Loaders of a source, one for every host that has its files.

@@ -10,6 +10,7 @@ use ala::store::{Archive, Frozen};
 use serde_json::Value;
 
 use super::*;
+use crate::hut::Composition;
 
 const READY: &str = "05:00:00";
 
@@ -230,7 +231,10 @@ impl Stand {
         self.close();
         let models = (&self.store, &self.catalog);
         let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
-        hut::freeze(&self.config, models, closed, || Some(at(time))).unwrap();
+        hut::freeze(&self.config, Composition::Usual, models, closed, || {
+            Some(at(time))
+        })
+        .unwrap();
         self.read("baseline-1")
     }
 
@@ -438,4 +442,39 @@ fn another_area_has_only_its_own_station() {
     let count = variants().len();
     assert_eq!(stand.freeze("06:01:00").new, count);
     assert_eq!(stand.freeze("06:02:00"), Count::default());
+}
+
+/// What the map would show is kept beside the usual forecast and changes nothing in it.
+#[test]
+fn forecast_with_aifs_is_kept_beside_the_usual_one() {
+    let usual = stand_without("beside-usual", "").baseline("06:00:10");
+    let mut stand = stand_without("beside", "");
+    // Whatever the map shows.
+    stand.config.node.sources.aifs025 = true;
+    stand.config.node.sources.aifs_temperature = true;
+    let kept: Vec<_> = Composition::kept(&stand.config.node.sources).collect();
+    assert_eq!(kept, [Composition::Usual, Composition::WithAifs]);
+    assert_eq!(stand.baseline("06:00:10"), usual);
+    let freeze = |time| {
+        let closed = (cutoff(6), Sha256Digest::of(b"snapshot"));
+        let models = (&stand.store, &stand.catalog);
+        hut::freeze(&stand.config, Composition::WithAifs, models, closed, || {
+            Some(at(time))
+        })
+        .unwrap()
+    };
+    assert_eq!(freeze("06:00:20"), Some(7));
+    assert_eq!(freeze("06:00:30"), None);
+    close(&stand.first("baseline-1/aifs"), -2.0);
+    assert_eq!(stand.read("baseline-1"), usual);
+    let details: Value = serde_json::from_str(&stand.read("baseline-1/aifs").details).unwrap();
+    assert!(details["runs"].to_string().contains("aifs025"));
+    assert!(!usual.details.contains("aifs025"));
+    // The experiments keep what they have been told to.
+    let count = stand.freeze("06:01:00");
+    assert_eq!((count.new, count.late), (planned(), 0));
+
+    stand.config.node.sources.aifs025 = false;
+    let kept: Vec<_> = Composition::kept(&stand.config.node.sources).collect();
+    assert_eq!(kept, [Composition::Usual]);
 }

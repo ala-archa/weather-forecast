@@ -225,10 +225,14 @@ fn build(
 }
 
 /// The latest run of at least one source must have appeared not long ago. Older runs that
-/// come late are not news.
+/// come late are not news. Neither is a run that only the temperature is taken from: all the
+/// rest of the map would be old.
 fn require_news(models: &Models, cutoff: UtcHour) -> Result<(), Box<dyn Error>> {
     let mut latest = HashMap::new();
-    for one in models.origins.iter().chain(&models.ensemble_origins) {
+    let runs = models.inputs.runs().iter().zip(&models.origins);
+    let runs = runs.filter(|(run, _)| !run.is_thermometer);
+    let runs = runs.map(|(_, origin)| origin);
+    for one in runs.chain(&models.ensemble_origins) {
         let run = latest
             .entry(&one.series.source)
             .or_insert((one.start, one.appeared_at));
@@ -268,6 +272,7 @@ fn models(
             wet: forecast.threshold_wet_mm,
             gust: forecast.threshold_gust_ms,
         },
+        has_aifs_temperature: config.node.sources.aifs_temperature,
         max_age_h: forecast.max_init_age_h,
         arrivals: Arrivals::Kept,
     };

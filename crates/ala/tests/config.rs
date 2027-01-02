@@ -574,6 +574,13 @@ fn values_out_of_range() {
         ),
         (
             "valley",
+            "aifs_temperature: false",
+            "aifs_temperature: true",
+            "sources.aifs_temperature",
+            "needs aifs025",
+        ),
+        (
+            "valley",
             "min_valid_pct: 80",
             "min_valid_pct: 0",
             "terrain.min_valid_pct",
@@ -1243,7 +1250,7 @@ fn sources_are_off_until_they_are_switched_on() {
     let plain = format!("{:?}", plain.node.sources);
     // The wind of the ensembles is loaded with them, the other ways of loading are off.
     assert!(plain.contains("ensemble_wind: true") && plain.contains("gfs_window: false"));
-    assert_eq!((count(&plain), plain.matches(": false").count()), (1, 12));
+    assert_eq!((count(&plain), plain.matches(": false").count()), (1, 13));
 
     let lines = SOURCES.map(|name| [format!("  {name}: false"), format!("  {name}: true")]);
     let changes: Vec<(&str, &str)> = lines.iter().map(|[from, to]| (&**from, &**to)).collect();
@@ -1252,6 +1259,27 @@ fn sources_are_off_until_they_are_switched_on() {
     assert_eq!(count(&format!("{:?}", on.node.sources)), 11);
     let stand = load_valley_in_lab(&project, &file, &lab).unwrap();
     assert_eq!(count(&format!("{:?}", stand.node.sources)), 1);
+}
+
+#[test]
+fn temperature_of_aifs_is_off_until_it_is_asked_for() {
+    let (project, lab) = (original("project"), original("lab"));
+    let both = "  aifs025: false\n  aifs_temperature: false\n";
+    let load = |name: &str, text: &str| altered(name, "valley", &[(both, text)]);
+    // A file of an earlier version does not know the key.
+    let file = load("aifs-old", "  aifs025: true\n");
+    let sources = load_valley(&project, &file).unwrap().node.sources;
+    assert!(sources.aifs025 && !sources.aifs_temperature);
+    let file = load("aifs-on", "  aifs025: true\n  aifs_temperature: true\n");
+    assert!(
+        load_valley(&project, &file)
+            .unwrap()
+            .node
+            .sources
+            .aifs_temperature
+    );
+    let sources = load_valley_in_lab(&project, &file, &lab).unwrap();
+    assert!(!sources.node.sources.aifs_temperature);
 }
 
 /// A file of an earlier version has none of these keys and works as before.

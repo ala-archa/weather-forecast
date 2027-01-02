@@ -189,7 +189,7 @@ fn timetable_is_that_of_the_specification() {
         fields.extend(product(model.source).unwrap().winds);
         let usual: BTreeSet<_> = usual.portions[1].fields.iter().collect();
         assert!(fields.iter().collect::<BTreeSet<_>>() == usual && fields.len() == usual.len());
-        assert_eq!(last.rank, 2);
+        assert_eq!(last.rank, 3);
     }
     // Every field belongs to one portion, or a load would forget it.
     for model in &MODELS {
@@ -686,31 +686,58 @@ fn budget_is_given_up_from_the_least_important_side() {
     let all = [
         (0, (32, 0)),
         (1, (8, 0)),
-        (2, (8, 0)),
         (3, (8, 0)),
         (4, (8, 0)),
+        (5, (8, 0)),
     ];
     let models: Vec<&'static Model> = MODELS.iter().collect();
     let simulate = |nwp| simulate(nwp, &models);
     assert_eq!(simulate(42_000_000_000), all.into());
     // Without the learned model, 0.77 GB a day, and then without the gusts of ICON.
-    for (nwp, whole) in [(38_500_000_000, 3), (37_000_000_000, 2)] {
+    for (nwp, whole) in [(38_500_000_000, 4), (37_000_000_000, 3)] {
         let counts = simulate(nwp);
         let is_whole = |rank: u8| counts[&rank].1 == 0;
-        for rank in 0..=4 {
+        for rank in [0, 1, 3, 4, 5] {
             assert_eq!(is_whole(rank), rank <= whole, "{nwp}: {counts:?}");
         }
     }
     // Half of the ensembles, their precipitation stays.
     let counts = simulate(30_500_000_000);
     assert_eq!((counts[&0].1, counts[&1].1), (0, 0), "{counts:?}");
-    assert!(counts[&2].1 > 0, "{counts:?}");
-    assert_eq!((counts[&3].0, counts[&4].0), (0, 0), "{counts:?}");
+    assert!(counts[&3].1 > 0, "{counts:?}");
+    assert_eq!((counts[&4].0, counts[&5].0), (0, 0), "{counts:?}");
 }
 
-/// Without the wind of the members everything else has its place in a much smaller budget.
+/// The learned model outlives everything that the map can do without.
 #[test]
-fn ensembles_without_wind_need_less() {
+fn aifs_with_a_voice_is_given_up_late() {
+    let mut sources = all_models();
+    sources.aifs_temperature = true;
+    let models = models::switched_on(&sources);
+    assert_eq!(models.len(), MODELS.len());
+    // After the precipitation of the ensembles and before all other fields of theirs.
+    let rank = models::AIFS_WITH_VOICE.portions[0].rank;
+    for ensemble in ["gefs025", "ifs_ens025"] {
+        let [water, rest] = model(ensemble).portions else {
+            panic!("{ensemble}");
+        };
+        assert!(water.rank < rank && rank < rest.rank, "{ensemble}");
+    }
+    let simulate = |nwp| simulate(nwp, &models);
+    assert!(simulate(42_000_000_000).values().all(|one| one.1 == 0));
+    // With the key off it is not loaded at all with either of these.
+    for nwp in [37_000_000_000, 30_000_000_000] {
+        let counts = simulate(nwp);
+        assert_eq!(counts[&2], (8, 0), "{counts:?}");
+        assert_eq!((counts[&0].1, counts[&1].1), (0, 0), "{counts:?}");
+        assert!(counts[&3].1 > 0 && counts[&4].0 == 0, "{counts:?}");
+    }
+    let counts = simulate(37_000_000_000);
+    assert!(!counts.contains_key(&5));
+}
+
+/// The settings with all models switched on.
+fn all_models() -> ala::config::ValleySources {
     let mut sources = settings().node.sources;
     for one in [
         &mut sources.gfs025,
@@ -723,6 +750,13 @@ fn ensembles_without_wind_need_less() {
     ] {
         *one = true;
     }
+    sources
+}
+
+/// Without the wind of the members everything else has its place in a much smaller budget.
+#[test]
+fn ensembles_without_wind_need_less() {
+    let mut sources = all_models();
     let needed = |sources: &ala::config::ValleySources| {
         let models = models::switched_on(sources);
         assert_eq!(models.len(), MODELS.len());

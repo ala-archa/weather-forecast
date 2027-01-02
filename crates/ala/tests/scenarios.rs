@@ -62,6 +62,7 @@ fn base(family: Family, has_levels: bool, temperature: f64) -> ModelRun {
     ModelRun {
         family,
         start: time(-6),
+        is_thermometer: false,
         has_levels,
         has_own_pressure: true,
         mesh: 0,
@@ -364,4 +365,29 @@ fn members_are_joined_between_the_nodes_one_by_one() {
     }
     let few = found(0.51).temperature;
     assert_eq!((few.value, few.voices[0]), (None, Err(Absent::FewNodes)));
+}
+
+/// The range has to be around the temperature that is shown.
+#[test]
+fn base_of_the_temperature_is_the_voice_of_the_forecast() {
+    let usual = bases();
+    let mut with = usual.clone();
+    with.push(ModelRun {
+        is_thermometer: true,
+        ..base(Family::Ifs, true, -2.0)
+    });
+    // Only its first hours are known.
+    let node = with[3].nodes[0].as_mut().unwrap();
+    node.temperature = series(HOURS, |hour| (hour < 3).then_some(-2.0));
+    node.wind = [0, 1].map(|_| series(HOURS, |_| Some(50.0)));
+    let all = || vec![gefs(), ifs(calm)];
+    let before = at(&usual, all(), 1);
+    let after = at(&with, all(), 1);
+    assert_eq!(after.temperature.voices[1].unwrap().base, Some(3));
+    assert_eq!(after.temperature.voices[0], before.temperature.voices[0]);
+    let [low, _, high] = at(&with, vec![ifs(calm)], 1).temperature.value.unwrap();
+    assert_eq!((low, high), (-2.0, -2.0));
+    assert_eq!((after.wet, after.gust), (before.wet, before.gust));
+    // Where the forecast goes back to IFS, the range does too.
+    assert_eq!(at(&with, all(), 4), at(&usual, all(), 4));
 }

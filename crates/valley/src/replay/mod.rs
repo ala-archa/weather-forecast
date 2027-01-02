@@ -23,19 +23,19 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-use ala::config::{Algorithm, ConfigError, Loaded, ValleySettings};
+use ala::config::{Algorithm, ConfigError, Loaded, ValleySettings, ValleySources};
 use ala::domain::{
     Seq, Sha256Digest, SourceId, StreamId, UtcHour, UtcInstant, UtcOffset, UtcSecond,
 };
 use ala::ingest::{
-    Arrivals, ControlPoint, LabelError, Truth, is_strict, label_window, temperatures,
+    AIFS, Arrivals, ControlPoint, LabelError, Truth, is_strict, label_window, temperatures,
 };
 use ala::store::{
     Archive, Catalog, Event, EventLog, ForecastLog, Frozen, FrozenHour, KnownSeries, SnapshotStore,
     is_in_time,
 };
 
-use crate::hut::{self, Calculated};
+use crate::hut::{self, Calculated, Composition};
 
 pub use self::stations::hut as hut_series;
 
@@ -49,6 +49,9 @@ const ASSUMED_DELAYS_MIN: [(&str, i64); 6] = [
     ("gefs025", 240 + 60),
     ("ifs_ens025", 425 + 60),
 ];
+
+/// Of AIFS, only when it is loaded: otherwise it takes no part in any forecast.
+const ASSUMED_DELAY_OF_AIFS_MIN: (&str, i64) = (AIFS.source, 295 + 60);
 
 /// All assumed arrivals once more so much later: a result that depends on such a delay
 /// is not to be relied upon.
@@ -257,7 +260,7 @@ fn run(
     let mut lines = Vec::new();
     for (name, later_s) in [("as-assumed", 0), ("2h-later", LATER_S)] {
         let availability = Availability::Simulated {
-            delays_s: assumed_delays(later_s)?,
+            delays_s: assumed_delays(&config.node.sources, later_s)?,
             later_s,
         };
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -266,9 +269,14 @@ fn run(
     Ok(lines)
 }
 
-fn assumed_delays(later_s: i64) -> Result<BTreeMap<SourceId, i64>, Box<dyn Error>> {
+fn assumed_delays(
+    sources: &ValleySources,
+    later_s: i64,
+) -> Result<BTreeMap<SourceId, i64>, Box<dyn Error>> {
     let delays = ASSUMED_DELAYS_MIN.iter();
+    let of_aifs = sources.aifs025.then_some(&ASSUMED_DELAY_OF_AIFS_MIN);
     delays
+        .chain(of_aifs)
         .map(|(source, minutes)| Ok((source.parse()?, minutes * 60 + later_s)))
         .collect()
 }
@@ -365,7 +373,8 @@ fn kept(
                 continue;
             };
             let refusal = refusal(models.0, cutoff, &frozen);
-            let reproduced = (variant == control).then(|| repeat(config, models, cutoff, &frozen));
+            let reproduced = Composition::of_variant(&variant)
+                .map(|one| repeat(config, one, models, cutoff, &frozen));
             let Frozen {
                 snapshot,
                 frozen_at,
@@ -436,11 +445,12 @@ fn journal(config: &Loaded<ValleySettings>, span: Span) -> Result<Journal, Box<d
 /// Calculates again from what the catalog knew at the cutoff.
 fn repeat(
     config: &Loaded<ValleySettings>,
+    composition: Composition,
     models: (&SnapshotStore, &Catalog),
     cutoff: UtcHour,
     frozen: &Frozen,
 ) -> Reproduced {
-    let Ok(again) = hut::calculate(config, models, cutoff, Arrivals::Kept) else {
+    let Ok(again) = hut::calculate(config, composition, models, cutoff, Arrivals::Kept) else {
         return Reproduced::Failed;
     };
     if again.details != frozen.details {
@@ -462,12 +472,16 @@ fn assumed(
         delays_s,
         as_of: span.as_of,
     };
-    let of_cutoff = |cutoff: UtcHour| {
-        let calculated = hut::calculate(config, models, cutoff, arrivals)?;
-        let frozen_at = cutoff.start().into();
-        forecast(Algorithm::Baseline1.id(), cutoff, frozen_at, calculated)
-    };
-    span.cutoffs()?.into_iter().map(of_cutoff).collect()
+    let mut found = Vec::new();
+    for composition in Composition::kept(&config.node.sources) {
+        let variant = composition.variant();
+        for cutoff in span.cutoffs()? {
+            let calculated = hut::calculate(config, composition, models, cutoff, arrivals)?;
+            let frozen_at = cutoff.start().into();
+            found.push(forecast(&variant, cutoff, frozen_at, calculated)?);
+        }
+    }
+    Ok(found)
 }
 
 fn forecast(
