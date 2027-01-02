@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -106,13 +106,22 @@ fn node_does_not_start_without_what_it_needs() {
     assert!(error.contains("own.pem"), "{error}");
 }
 
+/// The node has to be told its port beforehand. One that the kernel has given and got back
+/// may go to another test at once, so this is below those that it gives by itself.
+fn free_address() -> String {
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+    let first = process::id() as usize * 8;
+    let mut ports = (0..1000).map(|_| {
+        let number = first + TAKEN.fetch_add(1, Ordering::SeqCst);
+        format!("127.0.0.1:{}", 20_000 + number % 10_000)
+    });
+    ports.find(|one| TcpListener::bind(one).is_ok()).unwrap()
+}
+
 /// Gives the node a free port and a certificate and waits until it has started.
 fn started(map: &Map) -> Server {
     let dir = &map.edge.dir;
-    // The kernel gives a free port, nobody else asks for it so soon.
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
+    let address = free_address();
     map.edit("edge", "127.0.0.1:9443", &address);
     let made = Command::new("openssl")
         .args(["req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"])
