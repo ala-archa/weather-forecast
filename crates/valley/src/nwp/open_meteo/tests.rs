@@ -37,7 +37,16 @@ const NODES: [(f64, f64, f64); 9] = [
     (42.636204, 74.469025, 2399.0),
     (42.636204, 74.60177, 2434.0),
 ];
-const CENTRAL: usize = 4;
+/// A station with the same nodes around it.
+pub(super) const NEIGHBOUR: LonLat = LonLat {
+    lon: 74.53,
+    lat: 42.54,
+};
+/// The hut, as the settings have it.
+pub(super) const STATION: LonLat = LonLat {
+    lon: 74.528937,
+    lat: 42.53494,
+};
 
 fn run() -> UtcSecond {
     RUN.parse().unwrap()
@@ -65,7 +74,11 @@ fn answer(number: usize) -> Value {
 }
 
 fn read_value(answer: &Value) -> Result<(Node, UtcSecond), AnswerError> {
-    read(answer.to_string().as_bytes(), points()[CENTRAL], run())
+    read(
+        answer.to_string().as_bytes(),
+        points(STATION)[CENTRAL],
+        run(),
+    )
 }
 
 pub(super) struct Site {
@@ -78,6 +91,7 @@ pub(super) struct Stand {
     dir: PathBuf,
     site: Arc<Mutex<Site>>,
     pub(super) url: Url,
+    pub(super) station: LonLat,
 }
 
 impl Drop for Stand {
@@ -114,9 +128,12 @@ impl Stand {
                 };
                 let mut site = lock(&shared);
                 site.asked.push(target.to_owned());
-                let point = points().iter().position(|(lat, lon)| {
-                    target.contains(&format!("latitude={lat}&longitude={lon}&"))
-                });
+                let number = |station| {
+                    points(station).iter().position(|(lat, lon)| {
+                        target.contains(&format!("latitude={lat}&longitude={lon}&"))
+                    })
+                };
+                let point = number(STATION).or_else(|| number(NEIGHBOUR));
                 let (status, body) = &site.answers[point.unwrap()];
                 let length = body.len();
                 let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {length}\r\n\r\n");
@@ -124,7 +141,12 @@ impl Stand {
             }
         });
         let url = Url::parse(&format!("http://127.0.0.1:{port}/v1/forecast")).unwrap();
-        Self { dir, site, url }
+        Self {
+            dir,
+            site,
+            url,
+            station: STATION,
+        }
     }
 
     pub(super) fn site(&self) -> MutexGuard<'_, Site> {
@@ -176,6 +198,7 @@ impl Stand {
         Loader::new(
             route,
             SOURCE.parse().unwrap(),
+            self.station,
             self.store(),
             self.catalog(),
             Arc::new(now),
@@ -236,22 +259,25 @@ fn request_is_the_one_of_the_specification() {
     let expected = fs::read_to_string(format!("{FIXTURES}ifs9.url")).unwrap();
     let url = Url::parse(URL).unwrap();
     assert_eq!(
-        request(&url, points()[CENTRAL], run()).as_str(),
+        request(&url, points(STATION)[CENTRAL], run()).as_str(),
         expected.trim()
     );
     let evening = "2026-12-29T18:00:00Z".parse().unwrap();
-    let request = request(&url, points()[0], evening);
+    let request = request(&url, points(STATION)[0], evening);
     assert!(request.as_str().ends_with("&run=2026-12-29T18:00"));
     let (south, middle, north) = (42.40994, 42.53494, 42.65994);
     let (west, centre, east) = (74.403937, 74.528937, 74.653937);
     let row = |lat| [(lat, west), (lat, centre), (lat, east)];
-    assert_eq!(points().to_vec(), [south, middle, north].map(row).concat());
+    assert_eq!(
+        points(STATION).to_vec(),
+        [south, middle, north].map(row).concat()
+    );
 }
 
 #[test]
 fn hours_after_90_are_not_used() {
     let body = fs::read(format!("{FIXTURES}ifs9.json")).unwrap();
-    let (node, last_time) = read(&body, points()[CENTRAL], run()).unwrap();
+    let (node, last_time) = read(&body, points(STATION)[CENTRAL], run()).unwrap();
     let temperature = &node.values[0];
     assert_eq!(fixture()["hourly"]["temperature_2m"][119], json!(-15.1));
     assert_eq!((node.leads, temperature.len()), (91, 91));
@@ -366,7 +392,10 @@ fn fields_tell_where_they_come_from() {
     stand.load();
     let record = stand.find("cape", at(3)).unwrap().record;
     let (url, digest) = record.uri.split_once("#requests=").unwrap();
-    assert_eq!(url, request(&stand.url, points()[CENTRAL], run()).as_str());
+    assert_eq!(
+        url,
+        request(&stand.url, points(STATION)[CENTRAL], run()).as_str()
+    );
     let description = stand.store().object(digest.parse().unwrap()).unwrap();
     let description: Value = serde_json::from_slice(&description).unwrap();
     assert_eq!(description["run"], json!(RUN));
@@ -476,7 +505,7 @@ fn run_is_kept_only_with_all_nodes() {
 fn hours_count_from_the_run_and_not_from_the_first_time() {
     let evening: UtcSecond = "2026-12-29T18:00:00Z".parse().unwrap();
     let body = fixture().to_string();
-    let (node, _) = read(body.as_bytes(), points()[CENTRAL], evening).unwrap();
+    let (node, _) = read(body.as_bytes(), points(STATION)[CENTRAL], evening).unwrap();
     let temperature = &fixture()["hourly"]["temperature_2m"];
     for lead_h in [0, 1, 90] {
         let value = node.values[0][lead_h].map(|value| json!(value.to_string()));
@@ -486,7 +515,7 @@ fn hours_count_from_the_run_and_not_from_the_first_time() {
     assert_eq!(node.leads, 91);
     // It begins later, so it is another run.
     let night = "2026-12-28T18:00:00Z".parse().unwrap();
-    let error = read(body.as_bytes(), points()[CENTRAL], night).unwrap_err();
+    let error = read(body.as_bytes(), points(STATION)[CENTRAL], night).unwrap_err();
     assert!(matches!(error, AnswerError::Run), "{error}");
 }
 
@@ -725,4 +754,50 @@ fn forecast_reads_what_is_loaded() {
         assert!(field.quantity.convert(1.0, own.unit).is_some(), "{field:?}");
         assert!(field.leads.all().eq(0..=LAST_LEAD_H));
     }
+}
+
+/// The nodes of a place do not serve another one, and a small correction changes nothing.
+#[test]
+fn nodes_belong_to_their_station() {
+    let nodes = NODES.map(|(lat, lon, height)| SurfaceNode {
+        index: 0,
+        lat,
+        lon,
+        surface_m: Some(height),
+    });
+    let at = |lon, lat| points(LonLat { lon, lat });
+    assert!(is_around(&points(STATION), &nodes));
+    assert!(is_around(&points(NEIGHBOUR), &nodes));
+    assert!(!is_around(&points(STATION), &nodes[..6]));
+    assert!(!is_around(&at(74.9, 42.53494), &nodes));
+    assert!(!is_around(&at(74.528937, 42.8), &nodes));
+    assert!(!is_around(&at(7.66, 45.98), &nodes));
+
+    // The same run is loaded anew for another station.
+    let mut stand = Stand::new("station");
+    stand.load();
+    stand.station.lon = 7.66;
+    let known = block_on(stand.loader().known(run())).unwrap();
+    assert!(known.is_empty());
+    stand.station = STATION;
+    let known = block_on(stand.loader().known(run())).unwrap();
+    assert_eq!(known.len(), FIELDS);
+}
+
+#[test]
+fn request_follows_the_station() {
+    let settings = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../config/weather-forecast-"
+    );
+    let file = |name: &str| format!("{settings}{name}.yaml");
+    let config = ala::config::load_valley(file("project").as_ref(), file("valley").as_ref());
+    let station = config.unwrap().project.station.location();
+    assert_eq!(station, STATION);
+    let other = points(LonLat {
+        lon: -118.292_345_678,
+        lat: 36.578_5,
+    });
+    assert_eq!(other[CENTRAL], (36.5785, -118.292_346));
+    assert_eq!(other[0], (36.4535, -118.417_346));
 }

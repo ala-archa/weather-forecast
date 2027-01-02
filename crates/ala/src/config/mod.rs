@@ -26,7 +26,8 @@ pub use self::project::{
 };
 pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
 pub use self::valley::{
-    Mirrors, ReliefWind, ValleyLink, ValleyNetwork, ValleySettings, ValleySources,
+    Mirrors, Originals, ReliefWind, ValleyLink, ValleyNetwork, ValleySettings, ValleySources,
+    ValleyTerrain,
 };
 pub use self::window_eval::{WindowEval, WindowExperiment, is_fit_set_name};
 

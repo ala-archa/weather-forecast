@@ -278,7 +278,11 @@ impl Stand {
 
 #[test]
 fn request_covers_the_whole_grid() {
-    let edges: Vec<f64> = AREA.split(',').map(|one| one.parse().unwrap()).collect();
+    let bounds = grid().bounds().unwrap();
+    let edges: Vec<f64> = bbox(bounds)
+        .split(',')
+        .map(|one| one.parse().unwrap())
+        .collect();
     let side = f64::from(SIDE * PIXEL_M);
     for (right, down) in [(0.0, 0.0), (side, 0.0), (0.0, side), (side, side)] {
         let east = f64::from(grid().west()) + right;
@@ -293,7 +297,7 @@ fn request_covers_the_whole_grid() {
         assert!(edges[0] <= lon && lon <= edges[2], "{lon}");
         assert!(edges[1] <= lat && lat <= edges[3], "{lat}");
     }
-    let url = request(&Url::parse(SEARCH).unwrap(), since());
+    let url = request(&Url::parse(SEARCH).unwrap(), bounds, since());
     let pairs: Vec<_> = url.query_pairs().collect();
     for (key, value) in [
         ("collections", "sentinel-2-l2a"),
@@ -302,6 +306,17 @@ fn request_covers_the_whole_grid() {
     ] {
         assert!(pairs.contains(&(key.into(), value.into())), "{key}");
     }
+}
+
+#[test]
+fn request_of_another_grid_is_rounded_outwards() {
+    let bounds = Bounds {
+        west: -118.34567,
+        south: 36.5,
+        east: -118.26541,
+        north: 36.56781,
+    };
+    assert_eq!(bbox(bounds), "-118.3457,36.5000,-118.2654,36.5679");
 }
 
 #[test]

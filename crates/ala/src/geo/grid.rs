@@ -1,4 +1,4 @@
-use super::{Utm, Zone};
+use super::{LonLat, ProjectionError, Utm, Zone};
 
 /// Rows and columns of the grid in format v1.
 pub const SIDE: u32 = 235;
@@ -37,6 +37,15 @@ impl Cell {
     pub fn col(self) -> u32 {
         self.col
     }
+}
+
+/// Piece of the Earth between two meridians and two parallels, in degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
 }
 
 /// Place of the grid. Its size is fixed by format v1.
@@ -91,6 +100,26 @@ impl Grid {
     pub fn corners(self) -> [Utm; 4] {
         [(0.0, 0.0), (SIDE_M, 0.0), (0.0, SIDE_M), (SIDE_M, SIDE_M)]
             .map(|(east, south)| self.point(east, south))
+    }
+
+    /// Meridians and parallels through the outermost corners. A side of the grid is not a
+    /// parallel, but between its corners they are less than ten metres apart.
+    pub fn bounds(self) -> Result<Bounds, ProjectionError> {
+        let none = Bounds {
+            west: f64::INFINITY,
+            south: f64::INFINITY,
+            east: f64::NEG_INFINITY,
+            north: f64::NEG_INFINITY,
+        };
+        self.corners().into_iter().try_fold(none, |all, corner| {
+            let LonLat { lon, lat } = corner.try_into()?;
+            Ok(Bounds {
+                west: all.west.min(lon),
+                south: all.south.min(lat),
+                east: all.east.max(lon),
+                north: all.north.max(lat),
+            })
+        })
     }
 
     /// The cell that holds the point. The eastern and the southern edge are outside,

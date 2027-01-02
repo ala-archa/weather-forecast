@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ala::domain::{Mode, Origin, Sha256Digest, UtcInstant};
+use ala::geo::Bounds;
 use ala::ingest::{
-    Area, GranuleName, IodcError, IodcProduct, LATITUDE, LONGITUDE, Place, Product, Satellite,
+    GranuleName, IodcError, IodcProduct, LATITUDE, LONGITUDE, Place, Product, Satellite,
     ViirsError, Window, iodc_entry,
 };
 use ala::store::{Granule, Picture, SceneError, Scenes};
@@ -25,9 +26,9 @@ fn json(name: &str) -> Value {
 }
 
 /// The square of the research, it is not the area of the map.
-fn square() -> Area {
+fn square() -> Bounds {
     let (lat, lon) = (2.5 / 111.1, 2.5 / 82.15);
-    Area {
+    Bounds {
         west: 74.528_937 - lon,
         south: 42.534_94 - lat,
         east: 74.528_937 + lon,
@@ -133,7 +134,7 @@ fn heights_of_the_research_are_read_with_their_quality() {
             .all(|top| (3000.0..6000.0).contains(top))
     );
 
-    let wide = Area {
+    let wide = Bounds {
         west: 74.0,
         south: 42.0,
         east: 75.0,

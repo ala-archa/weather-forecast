@@ -12,7 +12,7 @@ use ala::ingest::Excerpt;
 use ala::store::Available;
 
 use super::super::load;
-use super::super::tests::{FIELDS, RUN as OTHER_RUN, Stand, block_on};
+use super::super::tests::{FIELDS, NEIGHBOUR, RUN as OTHER_RUN, Stand, block_on};
 use super::*;
 use crate::nwp::om::tests::{Remote, sample, times};
 
@@ -634,4 +634,29 @@ fn common_troubles_are_not_those_of_the_storage() {
     for error in [LoadError::Clock, LoadError::Run, LoadError::Unavailable] {
         assert!(!error.is_of_way(), "{error}");
     }
+}
+
+/// The built-in nodes are those of one station only.
+#[test]
+fn nodes_of_another_station_come_from_the_api() {
+    let mut both = Both::new("station");
+    both.api.station = NEIGHBOUR;
+    let error = both.try_load().unwrap_err();
+    assert!(
+        matches!(error, LoadError::NoNodes) && error.is_of_way(),
+        "{error}"
+    );
+    assert!(both.asked().is_empty());
+    both.move_api();
+    both.assert_from_api("not known before the API");
+    // From now on the files are enough, here for the run that the API has not given.
+    let loader = both.files();
+    assert_eq!(loader.surfaces().unwrap().len(), NODES.len());
+    let received = block_on(loader.receive_files(time(RUN))).unwrap();
+    assert_eq!(received.nodes.len(), NODES.len());
+    drop(loader);
+    // What the API has given there says nothing about a third place.
+    both.api.station.lon = 7.66;
+    let refused = both.files().surfaces();
+    assert!(matches!(refused, Err(LoadError::NoNodes)));
 }

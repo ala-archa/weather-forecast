@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
-use ala::config::{ConfigError, Loaded, ProjectSettings, ReliefWind, Terrain, ValleySettings};
+use ala::config::{ConfigError, Loaded, ReliefWind, Terrain, ValleySettings};
 use ala::core::{Anchor, Relief, Thresholds};
 use ala::domain::{Mode, Seq, Sha256Digest, UtcHour, UtcInstant};
 use ala::geo::CELLS;
@@ -96,7 +96,7 @@ fn make(
     catalog.close(cutoff)?;
     let next = crate::open_outbox(config)?.state()?.high_water + 1;
 
-    let ground = ground(geodata, &config.project)?;
+    let ground = ground(geodata, config)?;
     let relief = relief(config)?;
     let around = Surroundings {
         ground: &ground,
@@ -114,8 +114,8 @@ fn make(
 }
 
 /// The surface of a real node, out of files that pass all checks.
-fn ground(geodata: &Path, project: &ProjectSettings) -> Result<Ground, Box<dyn Error>> {
-    let geodata = Geodata::open(geodata, project)?;
+fn ground(geodata: &Path, config: &Loaded<ValleySettings>) -> Result<Ground, Box<dyn Error>> {
+    let geodata = Geodata::open(geodata, config)?;
     let heights = geodata.heights.values().iter();
     let heights =
         heights.map(|&height| (!geodata.heights.is_no_data(height)).then_some(height.into()));

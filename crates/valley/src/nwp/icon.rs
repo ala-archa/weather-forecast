@@ -21,12 +21,12 @@ use ala::ingest::Excerpt;
 use ala::store::{Catalog, Purpose, SnapshotStore};
 
 use super::Statistic;
-use super::grib::{self, CellGrid, DWD, Level, Parameter, read_cells};
+use super::grib::{self, Area, CellGrid, DWD, Level, Parameter, read_cells};
 use super::load::{
     self, Cost, DECODING, Failure, FieldError, INDEX_MAX_BYTES, LeftOut, LoadError,
     MESSAGE_MAX_BYTES, Now, Plan, Report, Taken, USELESS_MAX, judged, lock,
 };
-use super::product::{AREA, RUN_PERIOD_H};
+use super::product::RUN_PERIOD_H;
 use crate::download::{Ask, DownloadError, Route};
 
 pub const SOURCE: &str = "icon13";
@@ -34,7 +34,8 @@ pub const HOST: &str = "https://opendata.dwd.de/";
 pub const LAST_LEAD_H: u32 = 96;
 const DIRECTORY: &str = "weather/nwp/v1/m/icon/p";
 /// Version of everything that makes the kept bytes and the nodes from the received ones.
-/// A change of the area needs a new one, nodes of the former version are not used then.
+/// Another choice of the nodes around an area needs a new one, otherwise the former nodes
+/// would be used further.
 const PARSER: &str = "icon-1";
 /// Limits of the provider.
 pub(super) const IN_FLIGHT: usize = 2;
@@ -42,8 +43,6 @@ pub(super) const STARTS_PER_SECOND: u32 = 1;
 /// Most variables have every hour up to this one and then every third.
 const HOURLY_TO_H: u32 = 78;
 const STEP_H: usize = 3;
-/// About two cells on every side of the area.
-const MARGIN: f64 = 0.25;
 /// A sphere with the radius of 6371229 m.
 const EARTH_SHAPE: u8 = 6;
 const MEAN_SEA: Level = Level::Other(101);
@@ -297,12 +296,13 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 pub fn loader(
     route: Route,
+    area: Area,
     store: SnapshotStore,
     catalog: Catalog,
     now: Now,
 ) -> Result<Loader, domain::RecordNameError> {
     let what = (SOURCE.parse()?, LAST_LEAD_H);
-    Ok(Loader::of((), route, what, store, catalog, now))
+    Ok(Loader::of(((), area), route, what, store, catalog, now))
 }
 
 /// Loads what is not here yet. A repeated call continues after any failure.
@@ -375,12 +375,7 @@ pub async fn plan(loader: &Loader, start: UtcSecond) -> Result<Option<Plan>, Fie
 
 /// Good fields that this version of the code has made.
 fn known(loader: &Loader, start: UtcSecond) -> Result<Vec<FieldRecord>, LoadError> {
-    let known = lock(&loader.keeper).catalog.loaded(&loader.source, start)?;
-    Ok(known
-        .into_iter()
-        .map(|one| one.record)
-        .filter(|record| record.parser == PARSER && record.rejection.is_none())
-        .collect())
+    loader.known_of(&loader.source, start, |parser| parser == PARSER)
 }
 
 /// Finds out what is here already, which grid the run has and where its surface is.
@@ -415,6 +410,8 @@ async fn describe_grid(loader: &Arc<Loader>, start: UtcSecond) -> Result<Run, Fi
         .catalog
         .last_geometry(&loader.source, &grid, PARSER)
         .map_err(LoadError::from)?;
+    // After a change of the area its nodes have to be found anew.
+    let same = same.filter(|geometry| loader.area.is_of(geometry));
     let mut constants = Vec::new();
     let nodes: Vec<(u32, LonLat)> = match same {
         // Only the places. The heights may have changed on the same grid.
@@ -432,7 +429,7 @@ async fn describe_grid(loader: &Arc<Loader>, start: UtcSecond) -> Result<Run, Fi
             if [&lat, &lon].map(|one| one.field.grid.name()) != [&grid, &grid].map(String::as_str) {
                 return Err(unlike("grid"));
             }
-            let nodes = around(&lat.field, &lon.field)?;
+            let nodes = around(loader.area, &lat.field, &lon.field)?;
             constants.extend([lat, lon]);
             nodes
         }
@@ -513,14 +510,12 @@ async fn constant(
 }
 
 /// Nodes of the area and of its neighbourhood in the order of their indexes.
-fn around(lat: &Field, lon: &Field) -> Result<Vec<(u32, LonLat)>, FieldError> {
+fn around(area: Area, lat: &Field, lon: &Field) -> Result<Vec<(u32, LonLat)>, FieldError> {
     let damaged = |reason: &str| FieldError::Damaged(reason.to_owned());
     let (mut lat_ends, mut lon_ends) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
     let widen = |ends: &mut (f64, f64), value: f64| {
         *ends = (ends.0.min(value), ends.1.max(value));
     };
-    let [south, north, west, east] =
-        [AREA.lat.0, AREA.lat.1, AREA.lon.0, AREA.lon.1].map(f64::from);
     let mut nodes = Vec::new();
     for (index, position) in (0..lat.grid.cells).zip(0..) {
         let (Some(lat), Some(lon)) = (lat.value(position), lon.value(position)) else {
@@ -532,9 +527,7 @@ fn around(lat: &Field, lon: &Field) -> Result<Vec<(u32, LonLat)>, FieldError> {
         };
         widen(&mut lat_ends, place.lat);
         widen(&mut lon_ends, place.lon);
-        if (south - MARGIN..=north + MARGIN).contains(&place.lat)
-            && (west - MARGIN..=east + MARGIN).contains(&place.lon)
-        {
+        if area.takes(place) {
             nodes.push((index, place));
         }
     }
@@ -547,12 +540,7 @@ fn around(lat: &Field, lon: &Field) -> Result<Vec<(u32, LonLat)>, FieldError> {
             "the coordinates are not degrees of the whole Earth",
         ));
     }
-    let has = |is_there: &dyn Fn(&LonLat) -> bool| nodes.iter().any(|(_, place)| is_there(place));
-    if has(&|one| one.lat < south)
-        && has(&|one| one.lat > north)
-        && has(&|one| one.lon < west)
-        && has(&|one| one.lon > east)
-    {
+    if area.is_surrounded(nodes.iter().map(|(_, place)| *place)) {
         Ok(nodes)
     } else {
         Err(damaged("the grid does not cover the area"))

@@ -14,8 +14,8 @@ use grib::def::grib2::{
 use grib::{Grib2SubmessageDecoder, MissingValue, TryFromSlice};
 use thiserror::Error;
 
-use ala::domain::{SourceUnit, TimeError, UtcSecond};
-use ala::geo::LonLat;
+use ala::domain::{Geometry, SourceUnit, TimeError, UtcSecond};
+use ala::geo::{self, LonLat, ProjectionError};
 
 use super::Statistic;
 
@@ -115,12 +115,58 @@ pub enum Level {
     Other(u8),
 }
 
+/// Whole degrees on every side of the grid that are kept of a model.
+const AROUND_DEG: i32 = 1;
+/// Nodes behind the border of an area are taken this far, in degrees. That is one row of the
+/// regular grids and about two cells of ICON.
+const MARGIN_DEG: f64 = 0.25;
+
 /// Part of the Earth in whole degrees, the borders included. It does not cross the
 /// meridian of 180 degrees.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Area {
     pub lat: (i32, i32),
     pub lon: (i32, i32),
+}
+
+impl Area {
+    /// What is kept of the models for a grid. Whole degrees stay the same when the grid is
+    /// moved a little, and so do the nodes of the fields that are here already.
+    pub fn of(grid: geo::Grid) -> Result<Self, ProjectionError> {
+        let bounds = grid.bounds()?;
+        let below = |degrees: f64| degrees.floor() as i32 - AROUND_DEG;
+        let above = |degrees: f64| degrees.ceil() as i32 + AROUND_DEG;
+        Ok(Self {
+            lat: (below(bounds.south), above(bounds.north)),
+            lon: (below(bounds.west), above(bounds.east)),
+        })
+    }
+
+    /// Whether a node is inside of the area or not far behind its border.
+    pub fn takes(self, place: LonLat) -> bool {
+        let is_within = |value: f64, (low, high): (i32, i32)| {
+            (f64::from(low) - MARGIN_DEG..=f64::from(high) + MARGIN_DEG).contains(&value)
+        };
+        is_within(place.lat, self.lat) && is_within(place.lon, self.lon)
+    }
+
+    /// Whether there are nodes behind every border.
+    pub fn is_surrounded(self, nodes: impl Iterator<Item = LonLat> + Clone) -> bool {
+        let has = |is_there: &dyn Fn(LonLat) -> bool| nodes.clone().any(is_there);
+        has(&|one| one.lat < f64::from(self.lat.0))
+            && has(&|one| one.lat > f64::from(self.lat.1))
+            && has(&|one| one.lon < f64::from(self.lon.0))
+            && has(&|one| one.lon > f64::from(self.lon.1))
+    }
+
+    /// Whether these are the nodes of this area and not of one that the settings had before.
+    pub fn is_of(self, geometry: &Geometry) -> bool {
+        let nodes = geometry.nodes().iter().map(|node| LonLat {
+            lon: node.lon,
+            lat: node.lat,
+        });
+        nodes.clone().all(|node| self.takes(node)) && self.is_surrounded(nodes)
+    }
 }
 
 /// Rows or columns between two borders and the nearest one behind each of them.

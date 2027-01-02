@@ -18,8 +18,8 @@ use super::compare::Comparison;
 use super::ice::Ice;
 use super::raster::RasterFile;
 use super::{
-    GEOID, GeoError, Geodata, HEIGHTS, NO_HEIGHT, ORIGINALS, SURFACE, check_digest, check_values,
-    digest, place, wrong,
+    GEOID, GeoError, Geodata, HEIGHTS, NO_HEIGHT, SURFACE, check_digest, check_values, digest,
+    originals, place, wrong,
 };
 
 /// Name, size and SHA-256 of the tiles, from `geo/sources.json`.
@@ -455,7 +455,7 @@ pub fn prepare(
         }
         check_digest(path, sha256)?;
     }
-    let data = Geodata::open(data_dir, &config.project)?;
+    let data = Geodata::open(data_dir, config)?;
     let prepared = Prepared::new(&[&tiles[0], &tiles[1]], &data, config)?;
 
     let area = &config.project.area;
@@ -503,11 +503,10 @@ fn report(
             "geoid_m": data.geoid.between(config.project.station.location()),
         }))
     });
-    let originals = TILES.map(|(name, _, sha256)| (name, sha256));
-    let used = |(name, _): &(&str, &str)| [SURFACE, GEOID].contains(name);
-    let originals = originals
-        .into_iter()
-        .chain(ORIGINALS.into_iter().filter(used));
+    let tiles = TILES.map(|(name, _, sha256)| (name, sha256.to_owned()));
+    let used = |(name, _): &(&str, String)| [SURFACE, GEOID].contains(name);
+    let used = originals(&config.node.terrain).into_iter().filter(used);
+    let originals = tiles.into_iter().chain(used);
     Ok(json!({
         "terrain": area.terrain.id(),
         "west": area.west,

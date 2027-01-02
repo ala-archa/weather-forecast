@@ -65,6 +65,5 @@ pub use self::truth::{
     temperatures, water_window, waters,
 };
 pub use self::viirs::{
-    Area, Field, GranuleName, LATITUDE, LONGITUDE, Place, Product, Satellite, Sight, ViirsError,
-    Window,
+    Field, GranuleName, LATITUDE, LONGITUDE, Place, Product, Satellite, Sight, ViirsError, Window,
 };

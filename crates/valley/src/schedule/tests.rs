@@ -12,7 +12,7 @@ use ala::store::{Catalog, Channel, Limits, Purpose, Traffic};
 use super::models::{MODELS, Model, Outcome, Shared, Source, WINDLESS, Watch, lanes};
 use super::*;
 use crate::download::{Downloader, Provider, Route};
-use crate::nwp::emulator::{Stand, gefs, ifs, ifs_ens, messages};
+use crate::nwp::emulator::{Stand, area, gefs, ifs, ifs_ens, messages};
 use crate::nwp::{self, LAST_LEAD_H, Loader, Product, open_meteo, product};
 use crate::stations::emulator::Emulator;
 
@@ -80,7 +80,14 @@ impl Valley {
             let store = SnapshotStore::open(root, Mode::Shadow).unwrap();
             let catalog = Catalog::open(root, Mode::Shadow).unwrap();
             let now = Arc::clone(&self.now);
-            let loader = Loader::new(route.clone(), product, last_lead_h, store, catalog, now);
+            let loader = Loader::new(
+                route.clone(),
+                (product, area()),
+                last_lead_h,
+                store,
+                catalog,
+                now,
+            );
             Arc::new(loader.unwrap())
         });
         Watch::new(model(product.source), Source::Grib(loaders.collect()))
@@ -94,7 +101,7 @@ impl Valley {
             let store = SnapshotStore::open(root, Mode::Shadow).unwrap();
             let catalog = Catalog::open(root, Mode::Shadow).unwrap();
             let (route, now) = (self.route(&stand.host, 100_000), Arc::clone(&self.now));
-            Loader::new(route, gfs025, last_lead_h, store, catalog, now).unwrap()
+            Loader::new(route, (gfs025, area()), last_lead_h, store, catalog, now).unwrap()
         };
         let hosts = vec![
             Arc::new(loader(service).by_window()),
@@ -828,6 +835,7 @@ fn refused_request_is_not_taken_for_an_absent_run() {
     let loader = open_meteo::Loader::new(
         valley.route(&base, 100_000),
         "ifs_o1280".parse().unwrap(),
+        settings().project.station.location(),
         SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap(),
         Catalog::open(&stand.dir, Mode::Shadow).unwrap(),
         Arc::clone(&valley.now),

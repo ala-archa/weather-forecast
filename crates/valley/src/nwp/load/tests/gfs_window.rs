@@ -50,7 +50,12 @@ fn wanted(lead_h: u32) -> Vec<(&'static Variable, Vec<Period>)> {
 }
 
 fn read(body: &[u8]) -> Result<Option<Vec<Cut>>, FieldError> {
-    read_window(&GFS025, body, (real_run(), LEAD_H), &wanted(LEAD_H))
+    read_window(
+        (&GFS025, area()),
+        body,
+        (real_run(), LEAD_H),
+        &wanted(LEAD_H),
+    )
 }
 
 #[test]

@@ -27,7 +27,7 @@ use ala::store::{
     Admission, Catalog, CatalogError, Purpose, SnapshotStore, StoreError, TrafficError,
 };
 
-use super::grib::{GribError, read_message};
+use super::grib::{Area, GribError, read_message};
 use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
 use super::product::{self, Members, Product, Publisher, Unlike, Variable};
 use crate::download::{Answer, Ask, DownloadError, Failed, Part, Route};
@@ -278,6 +278,7 @@ struct Progress {
 /// A source with files of another kind has no product here, but the rest is the same.
 pub struct Loader<P = &'static Product> {
     product: P,
+    pub(super) area: Area,
     pub(super) route: Route,
     pub(super) last_lead_h: u32,
     pub(super) source: SourceId,
@@ -292,7 +293,7 @@ pub struct Loader<P = &'static Product> {
 
 impl<P: Send + Sync + 'static> Loader<P> {
     pub(super) fn of(
-        product: P,
+        (product, area): (P, Area),
         route: Route,
         (source, last_lead_h): (SourceId, u32),
         store: SnapshotStore,
@@ -301,6 +302,7 @@ impl<P: Send + Sync + 'static> Loader<P> {
     ) -> Self {
         Self {
             product,
+            area,
             route,
             last_lead_h,
             source,
@@ -325,6 +327,19 @@ impl<P: Send + Sync + 'static> Loader<P> {
             .usage(self.now()?)?
             .nwp
             .spent)
+    }
+
+    /// Good fields of a run that the code has made in one of the given ways. When the area
+    /// was another one before, its fields lie in other nodes and do not count.
+    pub(super) fn known_of(
+        &self,
+        source: &SourceId,
+        start: UtcSecond,
+        is_own: impl Fn(&str) -> bool,
+    ) -> Result<Vec<FieldRecord>, LoadError> {
+        let is_here = |geometry: &Geometry| self.area.is_of(geometry);
+        let catalog = &lock(&self.keeper).catalog;
+        Ok(good_fields(catalog, (source, start), is_own, is_here)?)
     }
 
     /// Keeps the bytes first, the catalog may refer only to what is there.
@@ -371,14 +386,14 @@ impl<P: Send + Sync + 'static> Loader<P> {
 impl Loader {
     pub fn new(
         route: Route,
-        product: &'static Product,
+        (product, area): (&'static Product, Area),
         last_lead_h: u32,
         store: SnapshotStore,
         catalog: Catalog,
         now: Now,
     ) -> Result<Self, LoadError> {
         let what = (product.source.parse()?, last_lead_h);
-        Ok(Self::of(product, route, what, store, catalog, now))
+        Ok(Self::of((product, area), route, what, store, catalog, now))
     }
 
     /// The route is that of the service with the windows, if the product has one.
@@ -682,15 +697,11 @@ impl Loader {
 
     /// Fields of a run that need not be loaded again.
     fn known(&self, product: &Product, start: UtcSecond) -> Result<Vec<FieldRecord>, LoadError> {
-        let source = product.source.parse()?;
-        let known = lock(&self.keeper).catalog.loaded(&source, start)?;
-        Ok(known
-            .into_iter()
-            .map(|one| one.record)
-            // A new version of the code has to read the messages again, and instead of
-            // damaged values the provider may have others.
-            .filter(|record| product.has_made(&record.parser) && record.rejection.is_none())
-            .collect())
+        // A new version of the code has to read the messages again, and instead of damaged
+        // values the provider may have others.
+        self.known_of(&product.source.parse()?, start, |parser| {
+            product.has_made(parser)
+        })
     }
 
     fn surface_of<'a>(&self, records: &'a [FieldRecord]) -> Option<&'a FieldRecord> {
@@ -1062,8 +1073,8 @@ impl Loader {
         // Nobody closes the semaphore.
         let _place = DECODING.acquire().await;
         let body = answer.body.clone();
-        let field = (self.product, wish.variable, wish.member);
-        spawn_blocking(move || cut(&body, field, run, &periods))
+        let (area, field) = (self.area, (self.product, wish.variable, wish.member));
+        spawn_blocking(move || cut(&body, area, field, run, &periods))
             .await
             .map_err(LoadError::from)?
     }
@@ -1079,6 +1090,37 @@ impl Loader {
         let base = &self.route.base;
         Ok((base.join(&file)?, base.join(&index)?))
     }
+}
+
+/// Good fields of a run whose code and geometry are the right ones.
+pub(super) fn good_fields(
+    catalog: &Catalog,
+    (source, run): (&SourceId, UtcSecond),
+    is_own: impl Fn(&str) -> bool,
+    is_here: impl Fn(&Geometry) -> bool,
+) -> Result<Vec<FieldRecord>, CatalogError> {
+    // A run has one geometry, or a few when its surface was corrected.
+    let mut geometries: BTreeMap<Sha256Digest, bool> = BTreeMap::new();
+    let mut good = Vec::new();
+    for one in catalog.loaded(source, run)? {
+        let record = one.record;
+        if !is_own(&record.parser) || record.rejection.is_some() {
+            continue;
+        }
+        let id = record.geometry;
+        let is_right = match geometries.get(&id) {
+            Some(is_right) => *is_right,
+            None => {
+                let is_right = is_here(&catalog.geometry(id)?);
+                geometries.insert(id, is_right);
+                is_right
+            }
+        };
+        if is_right {
+            good.push(record);
+        }
+    }
+    Ok(good)
 }
 
 /// Address of a part of a file.
@@ -1158,6 +1200,7 @@ pub(super) fn judged(url: &Url, failed: Failed) -> FieldError {
 
 fn cut(
     body: &[u8],
+    area: Area,
     (product, variable, member): (&Product, &Variable, Option<u8>),
     run: UtcSecond,
     periods: &[Period],
@@ -1169,7 +1212,7 @@ fn cut(
     let period = product.check(variable, member, field, run, periods)?;
     let nodes = field
         .grid
-        .around(product::AREA)
+        .around(area)
         .ok_or_else(|| FieldError::Damaged("the grid does not cover the area".to_owned()))?;
     let values: Vec<Option<f32>> = nodes
         .iter()

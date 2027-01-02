@@ -160,7 +160,7 @@ fn list_of_fields_is_that_of_the_specification() {
     let mut aloft = AIFS025.variables.iter().filter(|one| one.name == "t");
     let variable = aloft.nth(1).unwrap();
     let periods = variable.wanted(72).concat();
-    let cut = cut(&bytes, (&AIFS025, variable, None), run, &periods).unwrap();
+    let cut = cut(&bytes, area(), (&AIFS025, variable, None), run, &periods).unwrap();
     let mut places = cut.nodes.iter();
     let node = places.position(|(_, place)| (place.lat, place.lon) == (42.5, 74.5));
     let value = f64::from(cut.excerpt.values()[node.unwrap()].unwrap());

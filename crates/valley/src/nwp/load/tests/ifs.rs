@@ -278,7 +278,15 @@ fn interval_of_the_gust_comes_from_the_message() {
     let run: UtcSecond = RUN.parse().unwrap();
     let variable = &IFS025.variables[5];
     let periods = variable.wanted(3).concat();
-    let read = |message: &Message| cut(&message.bytes(), (&IFS025, variable, None), run, &periods);
+    let read = |message: &Message| {
+        cut(
+            &message.bytes(),
+            area(),
+            (&IFS025, variable, None),
+            run,
+            &periods,
+        )
+    };
     assert_eq!(read(&hourly).unwrap().period.start_h, 2);
     for (what, period) in [
         ("statistic", (2, 3, Some(1))),
@@ -302,8 +310,15 @@ fn layers_are_told_apart() {
     for (position, name) in [(7, "tcc"), (11, "mucape")] {
         let variable = &IFS025.variables[position];
         let periods = variable.wanted(3).concat();
-        let read =
-            |message: &Message| cut(&message.bytes(), (&IFS025, variable, None), run, &periods);
+        let read = |message: &Message| {
+            cut(
+                &message.bytes(),
+                area(),
+                (&IFS025, variable, None),
+                run,
+                &periods,
+            )
+        };
         let good = near(name, 3);
         assert!(read(&good).is_ok(), "{name}");
         let on_ground = Message {
@@ -412,7 +427,7 @@ fn real_files_have_everything_that_is_wanted() {
     let mut aloft = IFS025.variables.iter().filter(|one| one.name == "t");
     let variable = aloft.nth(1).unwrap();
     let periods = variable.wanted(72).concat();
-    let cut = cut(&bytes, (&IFS025, variable, None), run, &periods).unwrap();
+    let cut = cut(&bytes, area(), (&IFS025, variable, None), run, &periods).unwrap();
     let node = cut
         .nodes
         .iter()

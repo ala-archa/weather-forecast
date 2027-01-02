@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::UtcInstant;
-use crate::geo::LonLat;
+use crate::geo::{Bounds, LonLat};
 
 /// The meaning of the codes was checked for it only.
 const VERSION: &str = "v3r2";
@@ -259,16 +259,7 @@ fn tenths(digits: &str) -> Option<UtcInstant> {
     text.parse().ok()
 }
 
-/// Piece of the Earth between two meridians and two parallels.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Area {
-    pub west: f64,
-    pub south: f64,
-    pub east: f64,
-    pub north: f64,
-}
-
-impl Area {
+impl Bounds {
     fn has(self, place: LonLat) -> bool {
         (self.south..=self.north).contains(&place.lat)
             && (self.west..=self.east).contains(&place.lon)
@@ -302,7 +293,7 @@ impl Place {
 
     /// The least rectangle with all pixels near the area. Nothing when no pixel is inside
     /// of the area itself.
-    pub fn around(area: Area, lat: &[f32], lon: &[f32], cols: usize) -> Option<Self> {
+    pub fn around(area: Bounds, lat: &[f32], lon: &[f32], cols: usize) -> Option<Self> {
         let near = area.wider(Self::MARGIN_KM);
         let mut is_seen = false;
         let mut edges: Option<[usize; 4]> = None;
@@ -371,7 +362,7 @@ impl Window {
             .ok_or(ViirsError::Field(field.name))
     }
 
-    pub fn sight(&self, product: Product, area: Area) -> Result<Sight, ViirsError> {
+    pub fn sight(&self, product: Product, area: Bounds) -> Result<Sight, ViirsError> {
         let value = |field: Field| {
             let values = self.field(&field)?;
             Ok(move |index: usize| values.get(index).and_then(|raw| field.value(*raw)))

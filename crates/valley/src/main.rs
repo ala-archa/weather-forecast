@@ -553,7 +553,7 @@ fn serve(config: &Loaded<ValleySettings>, enabled: Enabled) -> Result<Infallible
 
 fn check_geodata(project: &Path, node: &Path, dir: &Path) -> ExitCode {
     let checked = load_valley(project, node).map_err(Into::into);
-    match checked.and_then(|config| geodata::report(dir, &config.project)) {
+    match checked.and_then(|config| geodata::report(dir, &config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

@@ -16,8 +16,8 @@ use ala::domain::{Sha256Digest, SurfaceNode, UtcInstant, UtcSecond};
 use ala::store::Purpose;
 
 use super::{
-    AnswerError, GRID, HOUR_S, LAST_LEAD_H, LoadError, Loader, Node, Place, Received, VARIABLES,
-    expected, lock,
+    AnswerError, CENTRAL, GRID, HOUR_S, LAST_LEAD_H, LoadError, Loader, Node, Place, Received,
+    VARIABLES, expected, is_around, lock,
 };
 use crate::download::{Ask, DownloadError, Part};
 use crate::nwp::om::{Array, OmError, Parts, Times};
@@ -39,8 +39,11 @@ const FILE_MAX_BYTES: u64 = 200_000;
 const LEADS: usize = LAST_LEAD_H as usize + 1;
 const ZERO_C: f64 = 273.15;
 
+/// The station that the API was asked for when it gave the nodes below.
+const KNOWN_STATION: (f64, f64) = (42.53494, 74.528937);
 /// Latitude, longitude and height of the nodes as the API has given them on 31.12.2026. The
-/// files do not have them.
+/// files do not have them. They spare that station its first run from the API, any other one
+/// takes the nodes from there.
 const NODES: [(f64, f64, f64); 9] = [
     (42.7065, 74.44609, 1569.0),
     (42.636204, 74.469025, 2399.0),
@@ -212,29 +215,39 @@ impl Loader {
     }
 
     /// Nodes in the order of their numbers. Their heights are those that the API has given
-    /// last, a new model surface is known only from it.
+    /// last, a new model surface is known only from it. Nodes of another place are never
+    /// taken.
     fn surfaces(&self) -> Result<Vec<SurfaceNode>, LoadError> {
-        let built_in: Vec<SurfaceNode> = NODES
-            .iter()
-            .filter_map(|(lat, lon, height)| {
-                Some(SurfaceNode {
-                    index: Place::of(*lat, *lon)?.index,
-                    lat: *lat,
-                    lon: *lon,
-                    surface_m: Some(*height),
-                })
-            })
-            .collect();
+        let built_in: Option<Vec<SurfaceNode>> =
+            (self.points[CENTRAL] == KNOWN_STATION).then(|| {
+                let nodes = NODES.iter().filter_map(|(lat, lon, height)| {
+                    Some(SurfaceNode {
+                        index: Place::of(*lat, *lon)?.index,
+                        lat: *lat,
+                        lon: *lon,
+                        surface_m: Some(*height),
+                    })
+                });
+                nodes.collect()
+            });
         let known = lock(&self.keeper)
             .catalog
             .last_geometry(&self.source, GRID, super::PARSER)?;
         let known = known.map(|geometry| geometry.nodes().to_vec());
-        let is_same = |known: &Vec<SurfaceNode>| {
-            let places = known.iter().map(|node| node.index);
-            places.eq(built_in.iter().map(|node| node.index))
-                && known.iter().all(|node| node.surface_m.is_some())
+        let is_usable = |known: &Vec<SurfaceNode>| {
+            let is_here = match &built_in {
+                Some(built_in) => {
+                    let places = known.iter().map(|node| node.index);
+                    places.eq(built_in.iter().map(|node| node.index))
+                }
+                None => is_around(&self.points, known),
+            };
+            is_here && known.iter().all(|node| node.surface_m.is_some())
         };
-        Ok(known.filter(is_same).unwrap_or(built_in))
+        known
+            .filter(is_usable)
+            .or(built_in)
+            .ok_or(LoadError::NoNodes)
     }
 
     async fn open(&self, run: UtcSecond, file: &File) -> Result<Opened, LoadError> {

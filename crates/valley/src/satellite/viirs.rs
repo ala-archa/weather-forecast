@@ -14,8 +14,8 @@ use serde::Deserialize;
 use url::Url;
 
 use ala::domain::{Origin, UtcInstant, UtcSecond};
-use ala::geo::{Grid, LonLat};
-use ala::ingest::{Area, GranuleName, Product, Satellite, Sight, Window};
+use ala::geo::{Bounds, Grid, LonLat};
+use ala::ingest::{GranuleName, Product, Satellite, Sight, Window};
 use ala::store::{Admission, Channel, Granule, Purpose, Scenes, SnapshotStore};
 
 use super::{LoadError, Report};
@@ -85,7 +85,7 @@ pub struct Loader {
     archives: [Url; 2],
     nasa: Provider,
     noaa: Provider,
-    area: Area,
+    area: Bounds,
     hut: LonLat,
     store: SnapshotStore,
     granules: Scenes<Granule>,
@@ -107,7 +107,7 @@ impl Loader {
             archives,
             nasa: provider("cmr"),
             noaa: provider(SOURCE),
-            area: area(grid)?,
+            area: grid.bounds().map_err(|_| LoadError::Place)?,
             hut,
             store,
             granules,
@@ -333,27 +333,6 @@ impl Loader {
             source: Box::new(failed),
         })
     }
-}
-
-/// Around the whole grid, in degrees.
-fn area(grid: Grid) -> Result<Area, LoadError> {
-    let mut found: Option<Area> = None;
-    for corner in grid.corners() {
-        let LonLat { lon, lat } = corner.try_into().map_err(|_| LoadError::Place)?;
-        let one = found.unwrap_or(Area {
-            west: lon,
-            south: lat,
-            east: lon,
-            north: lat,
-        });
-        found = Some(Area {
-            west: one.west.min(lon),
-            south: one.south.min(lat),
-            east: one.east.max(lon),
-            north: one.north.max(lat),
-        });
-    }
-    found.ok_or(LoadError::Place)
 }
 
 /// Time as the names of the files have it, `202612300728220`.

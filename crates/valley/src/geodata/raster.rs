@@ -153,6 +153,28 @@ impl Raster {
         west <= own_east && east >= self.west && south <= self.north && north >= own_south
     }
 
+    /// Whether a cell within the meridians and the parallels around some points has a value.
+    pub fn has_near(&self, points: &[LonLat], value: f32) -> bool {
+        let span = |places: &mut dyn Iterator<Item = f64>, count: usize| {
+            let first = (f64::INFINITY, f64::NEG_INFINITY);
+            let (low, high) = places.fold(first, |(low, high), one| (low.min(one), high.max(one)));
+            // A conversion never leaves the numbers, even without a single point.
+            (low.floor() as usize).min(count)..(high.floor() as usize).saturating_add(1).min(count)
+        };
+        let cols = span(
+            &mut points.iter().map(|one| (one.lon - self.west) / self.step.0),
+            self.cols,
+        );
+        let rows = span(
+            &mut points
+                .iter()
+                .map(|one| (self.north - one.lat) / self.step.1),
+            self.rows,
+        );
+        rows.flat_map(|row| cols.clone().map(move |col| row * self.cols + col))
+            .any(|index| self.values.get(index) == Some(&value))
+    }
+
     /// Mean height of every cell with its surroundings, by the shares of the original cells
     /// in it. A mean that needs an unknown height is absent.
     pub fn means(&self, grid: Grid, halo: u32) -> Result<Vec<Option<f32>>, ProjectionError> {

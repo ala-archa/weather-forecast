@@ -2,7 +2,7 @@
 // Clippy exempts only test functions, not the helpers they share.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ala::geo::{Cell, Grid, Layout, LonLat, Mesh, Utm, Zone, ZoneError};
+use ala::geo::{Bounds, Cell, Grid, Layout, LonLat, Mesh, Utm, Zone, ZoneError};
 
 #[allow(dead_code)]
 #[path = "common/projection_0_7_0.rs"]
@@ -206,6 +206,39 @@ fn nodes_are_weighted_alike_in_every_zone() {
                 (one.1 - other.1).abs() < 1e-3,
                 "{from}: {found:?} {usual:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn grid_knows_its_degrees() {
+    // By GDAL 3.8.2, like the corners below.
+    let first = Grid::new(zone(43), WEST, NORTH).bounds().unwrap();
+    let Bounds {
+        west,
+        south,
+        east,
+        north,
+    } = first;
+    for (found, expected) in [
+        (west, 74.507_090_848_9),
+        (south, 42.485_270_569_2),
+        (east, 74.593_368_797_6),
+        (north, 42.549_096_660_6),
+    ] {
+        assert!((found - expected).abs() < 1e-9, "{found} {expected}");
+    }
+    // Every cell is inside, also where the grid is turned the most.
+    for grid in [
+        Grid::new(zone(43), WEST, NORTH),
+        Grid::new(zone(32), 268_000, 7_700_000),
+        Grid::new(zone(11), 720_000, 4_000_000),
+    ] {
+        let bounds = grid.bounds().unwrap();
+        for cell in Grid::cells() {
+            let LonLat { lon, lat } = grid.center(cell).try_into().unwrap();
+            assert!((bounds.west..=bounds.east).contains(&lon), "{cell:?}");
+            assert!((bounds.south..=bounds.north).contains(&lat), "{cell:?}");
         }
     }
 }

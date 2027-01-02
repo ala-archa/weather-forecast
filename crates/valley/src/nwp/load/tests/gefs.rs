@@ -213,7 +213,7 @@ fn list_of_fields_is_that_of_the_specification() {
         find(&GEFS025, &index, &wish(0), run).unwrap();
         assert!(find(&GEFS025, &index, &wish(1), run).is_err());
         if variable.name == "APCP" {
-            let read = |member| cut(&bytes, (&GEFS025, variable, member), run, &periods);
+            let read = |member| cut(&bytes, area(), (&GEFS025, variable, member), run, &periods);
             assert_eq!(read(Some(0)).unwrap().period.start_h, 66);
             assert!(read(Some(1)).is_err() && read(None).is_err());
         }

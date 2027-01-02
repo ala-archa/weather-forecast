@@ -39,7 +39,7 @@ pub fn start(
     let worker = Worker {
         ground: match &config.lab {
             Some(lab) => ground_of_stand(lab)?,
-            None => ground(&config.node.terrain.geodata_dir, &config.project)?,
+            None => ground(&config.node.terrain.geodata_dir, config)?,
         },
         relief: relief(config)?,
         store: SnapshotStore::open(root, mode)?,

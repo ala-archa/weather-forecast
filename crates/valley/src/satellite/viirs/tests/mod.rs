@@ -375,7 +375,7 @@ async fn scan_of_the_hour_before_belongs_to_the_pass() {
 fn granule_of_another_satellite_is_refused() {
     let name = format!("JRR-CloudMask_v3r2_n21_{SCAN}.nc");
     let name: GranuleName = name.parse().unwrap();
-    let area = area(grid()).unwrap();
+    let area = grid().bounds().unwrap();
     let read = read_granule("test", &mut example("CloudMask"), &name, area);
     let error = read.unwrap_err().to_string();
     assert!(error.contains("another satellite"), "{error}");

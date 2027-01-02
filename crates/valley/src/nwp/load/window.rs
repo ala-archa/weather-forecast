@@ -12,7 +12,7 @@ use ala::ingest::Excerpt;
 use ala::store::Purpose;
 
 use super::super::Statistic;
-use super::super::grib::{Field, read_message, split_messages};
+use super::super::grib::{Area, Field, read_message, split_messages};
 use super::super::index::Period;
 use super::super::product::{Product, Variable, Window};
 use super::{
@@ -172,7 +172,7 @@ impl Loader {
             }
         };
         let received_at = self.now()?;
-        let product = self.product;
+        let (product, area) = (self.product, self.area);
         let wanted: Vec<_> = wishes
             .iter()
             .map(|one| (one.variable, one.periods.clone()))
@@ -180,7 +180,7 @@ impl Loader {
         // Nobody closes the semaphore.
         let _place = DECODING.acquire().await;
         let cuts = tokio::task::spawn_blocking(move || {
-            read_window(product, &answer.body, (start, lead_h), &wanted)
+            read_window((product, area), &answer.body, (start, lead_h), &wanted)
         });
         let cuts = cuts.await.map_err(LoadError::from)??;
         Ok(cuts.map(|cuts| (cuts, received_at)))
@@ -189,7 +189,9 @@ impl Loader {
     /// With the address of a single field anybody can ask for it again.
     fn window_url(&self, run: UtcSecond, lead_h: u32, variables: &[&Variable]) -> Url {
         let mut url = self.route.base.clone();
-        url.set_query(Some(&self.product.window_query(variables, run, lead_h)));
+        url.set_query(Some(
+            &self.product.window_query(self.area, variables, run, lead_h),
+        ));
         url
     }
 }
@@ -197,7 +199,7 @@ impl Loader {
 /// Finds the wanted fields in an answer, in their order. Whatever is wrong with one of the
 /// messages, none of them is used. Nothing when the service does not have the file.
 pub(super) fn read_window(
-    product: &Product,
+    (product, area): (&Product, Area),
     body: &[u8],
     (run, lead_h): (UtcSecond, u32),
     wanted: &[(&Variable, Vec<Period>)],
@@ -212,7 +214,7 @@ pub(super) fn read_window(
         let reason = format!("a page comes instead of the fields: {}", words(&page));
         return Err(FieldError::Damaged(reason));
     }
-    let nodes = product.window_nodes().ok_or_else(no_window)?;
+    let nodes = product.window_nodes(area).ok_or_else(no_window)?;
     let messages = split_messages(body)?;
     if messages.len() > MESSAGES_MAX {
         return Err(FieldError::Unlike(format!("{} messages", messages.len())));

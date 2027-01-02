@@ -16,8 +16,8 @@ use ala::wire::Moment;
 
 use crate::download::{Downloader, Provider, Route};
 use crate::nwp::{
-    self, DWD, LoadError, Loader, Now, OPEN_METEO, Report, icon, open_meteo, product, products,
-    provider as provider_of,
+    self, Area, DWD, LoadError, Loader, Now, OPEN_METEO, Report, icon, open_meteo, product,
+    products, provider as provider_of,
 };
 use crate::satellite::{self, viirs};
 
@@ -86,10 +86,11 @@ fn load(
         Ok::<_, Box<dyn Error>>((store, Catalog::open(root, mode)?))
     };
     let sources = &config.node.sources;
+    let area = Area::of(config.project.area.grid())?;
     let runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
     let (report, spent) = if let Some(product) = product {
         let ways = (&downloader, &provider_of(product.provider));
-        let hosts = nwp::loaders(sources, product, ways, open, &now)?;
+        let hosts = nwp::loaders(sources, (product, area), ways, open, &now)?;
         let load = |host: &Arc<Loader>| (runtime.block_on(host.load(run)), host.is_window());
         let report = first_good(&hosts, load);
         (report, spent_of(hosts.first().map(|one| one.spent())))
@@ -101,6 +102,7 @@ fn load(
             let (store, catalog) = open()?;
             hosts.push(Arc::new(icon::loader(
                 route,
+                area,
                 store,
                 catalog,
                 Arc::clone(&now),
@@ -111,7 +113,8 @@ fn load(
         (report, spent_of(hosts.first().map(|one| one.spent())))
     } else {
         let api = provider_of(OPEN_METEO);
-        let ways = open_meteo::loaders(sources, (&downloader, &api), open, &now)?;
+        let place = config.project.station.location();
+        let ways = open_meteo::loaders(sources, place, (&downloader, &api), open, &now)?;
         let tell = |text| eprintln!("valley: {text}");
         let report = runtime.block_on(open_meteo::load(&ways, run, tell));
         let spent = ways.first().map(|one| one.spent());

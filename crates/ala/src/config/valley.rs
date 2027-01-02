@@ -1,3 +1,4 @@
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -14,6 +15,9 @@ pub(super) const MIN_LINK_BPS: u32 = 80_000;
 const MIN_MIXING_MS: f64 = 1.0;
 /// Every one may cost several minutes before the next one is asked.
 const MAX_MIRRORS: usize = 5;
+/// Of the geoid above the ellipsoid anywhere on the Earth, in metres, with some reserve:
+/// EGM2008 has -107 to 86.
+const UNDULATIONS_M: RangeInclusive<f64> = -110.0..=90.0;
 
 #[derive(Debug, Clone)]
 pub struct ValleySettings {
@@ -39,9 +43,31 @@ pub struct ValleyTerrain {
     pub geodata_dir: PathBuf,
     /// A cell where a smaller share is known takes its height from the other surface.
     pub min_valid_pct: u8,
+    /// Without it the originals are those of the first area.
+    #[serde(default)]
+    pub originals: Option<Originals>,
     /// Without it the wind knows the height of a cell, but not the shape of the ground.
     #[serde(default)]
     pub wind: Option<ReliefWind>,
+}
+
+/// What is known of the files of another area before they are read.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Originals {
+    /// Of `cop_all.tif`.
+    pub surface_sha256: Sha256Digest,
+    /// Of `egm08_window.tif`.
+    pub geoid_sha256: Sha256Digest,
+    /// Of `rgi_all.geojson`.
+    pub glaciers_sha256: Sha256Digest,
+    /// Height of the geoid above the ellipsoid at the station, from anywhere but the file. It
+    /// tells a wrong sign and a raster of something else.
+    pub station_geoid_m: f64,
+    /// The inventory has nothing around the area. Without these words an empty file is a
+    /// mistake.
+    #[serde(default)]
+    pub no_glaciers: bool,
 }
 
 /// Library of the wind over the relief and where it meets the wind of the models.
@@ -205,9 +231,17 @@ pub(super) fn check(file: &Path, raw: Raw) -> Result<ValleySettings, Vec<Problem
     let terrain = ValleyTerrain {
         geodata_dir: check.path("terrain.geodata_dir", &raw.terrain.geodata_dir),
         min_valid_pct: raw.terrain.min_valid_pct,
+        originals: raw.terrain.originals,
         wind: raw.terrain.wind.map(|wind| check_wind(&mut check, wind)),
     };
     check.range("terrain.min_valid_pct", terrain.min_valid_pct, 1..=100);
+    if let Some(originals) = &terrain.originals {
+        check.range(
+            "terrain.originals.station_geoid_m",
+            originals.station_geoid_m,
+            UNDULATIONS_M,
+        );
+    }
     check_network(&mut check, &raw.network);
     check_sources(&mut check, &raw.sources);
     let link = check_link(&mut check, raw.link, raw.mode);

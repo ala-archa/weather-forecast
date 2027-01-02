@@ -18,8 +18,8 @@ use ala::store::{Catalog, Channel, Purpose, SnapshotStore, TrafficError, free_by
 use super::{LOOK_PERIOD, Voice, say};
 use crate::download::{Downloader, Provider, Route, poll_pause};
 use crate::nwp::{
-    self, Cost, DWD, FieldError, LeftOut, LoadError, Loader, Now, OPEN_METEO, Plan, Report, icon,
-    open_meteo,
+    self, Area, Cost, DWD, FieldError, LeftOut, LoadError, Loader, Now, OPEN_METEO, Plan, Report,
+    icon, open_meteo,
 };
 
 /// A model writes nothing more when there is less space.
@@ -852,6 +852,7 @@ pub fn lanes(
         nwp_bps: u64::from(config.node.network.nwp_mbit_s) * 1_000_000,
         complete: Mutex::default(),
     });
+    let area = Area::of(config.project.area.grid())?;
     let mut lanes: BTreeMap<&str, (Arc<Provider>, Vec<Watch>)> = BTreeMap::new();
     for model in models {
         let lane = lanes.entry(model.provider);
@@ -872,12 +873,12 @@ pub fn lanes(
             Some(product) => {
                 let ways = (downloader, &*provider);
                 let open = || Ok((store()?, catalog()?));
-                Source::Grib(nwp::loaders(sources, product, ways, open, &now())?)
+                Source::Grib(nwp::loaders(sources, (product, area), ways, open, &now())?)
             }
             None if model.source == icon::SOURCE => {
                 let mut hosts = Vec::new();
                 for base in nwp::icon_bases(&sources.mirrors) {
-                    let loader = icon::loader(route(&base)?, store()?, catalog()?, now())?;
+                    let loader = icon::loader(route(&base)?, area, store()?, catalog()?, now())?;
                     hosts.push(Arc::new(loader));
                 }
                 Source::Icon(hosts)
@@ -885,7 +886,8 @@ pub fn lanes(
             None => {
                 let ways = (downloader, &*provider);
                 let open = || Ok((store()?, catalog()?));
-                Source::OpenMeteo(open_meteo::loaders(sources, ways, open, &now())?)
+                let place = config.project.station.location();
+                Source::OpenMeteo(open_meteo::loaders(sources, place, ways, open, &now())?)
             }
         };
         watches.push(Watch::new(model, source));

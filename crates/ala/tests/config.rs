@@ -1414,7 +1414,7 @@ fn area_may_lie_in_any_northern_zone() {
         ),
         // Beyond the edge of the zone, but not far.
         ("EPSG:32632", [754_500, 5_225_500], [12.4, 47.1], (120, 116)),
-        // To the east of the date line.
+        // To the east of the date line, where only the hut may be.
         (
             "EPSG:32601",
             [433_500, 7_123_500],
@@ -1425,7 +1425,7 @@ fn area_may_lie_in_any_northern_zone() {
         let changes = moved(zone, edges, station);
         let changes = changes.each_ref().map(|(from, to)| (*from, to.as_str()));
         let file = altered("zones", "project", &changes);
-        let project = load_valley(&file, &original("valley")).unwrap().project;
+        let project = load_edge(&file, &original("edge")).unwrap().project;
         let grid = project.area.grid();
         assert_eq!(grid.zone().to_string(), zone);
         assert_eq!((grid.west(), grid.north()), (edges[0], edges[1]));
@@ -1763,4 +1763,69 @@ fn only_the_hut_may_be_in_another_time_zone() {
         let problems = load_edge(&project, &original("edge")).unwrap_err().problems;
         assert_eq!(problems[0].field.as_deref(), Some("timezone"), "{zone}");
     }
+}
+
+const SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn originals(last: &str) -> String {
+    format!(
+        "  min_valid_pct: 80\n  originals:\n    surface_sha256: \"{SHA256}\"\n    \
+         geoid_sha256: \"{SHA256}\"\n    glaciers_sha256: \"{SHA256}\"\n{last}"
+    )
+}
+
+#[test]
+fn files_of_another_area_are_named_by_their_sums() {
+    let plain = load_valley(&original("project"), &original("valley")).unwrap();
+    assert!(plain.node.terrain.originals.is_none());
+    let line = "  min_valid_pct: 80\n";
+    for (last, no_glaciers) in [("", false), ("    no_glaciers: true\n", true)] {
+        let text = originals(&format!("    station_geoid_m: 52.3\n{last}"));
+        let file = altered("originals", "valley", &[(line, &text)]);
+        let loaded = load_valley(&original("project"), &file).unwrap();
+        let own = loaded.node.terrain.originals.unwrap();
+        assert_eq!(own.surface_sha256.to_string(), SHA256);
+        assert_eq!((own.station_geoid_m, own.no_glaciers), (52.3, no_glaciers));
+    }
+    let field = "terrain.originals.station_geoid_m";
+    for height in ["90.5", "-111"] {
+        let text = originals(&format!("    station_geoid_m: {height}\n"));
+        assert_rejected("originals", "valley", &[(line, &text)], field, "outside");
+    }
+    // No check may be left out, and no other word is known.
+    for (last, reason) in [
+        ("", "missing field `station_geoid_m`"),
+        (
+            "    station_geoid_m: 52.3\n    check: false\n",
+            "unknown field",
+        ),
+    ] {
+        let file = altered("originals", "valley", &[(line, &originals(last))]);
+        let error = load("valley", &file).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+/// The hut may be there, but the fields of the models end at the date line.
+#[test]
+fn valley_is_not_at_the_date_line() {
+    let place = |crs: &'static str, lon: &'static str| {
+        [
+            ("EPSG:32643", crs),
+            ("west: 459531", "west: 436000"),
+            ("north: 4710825", "north: 7122000"),
+            ("lat: 42.53494", "lat: 64.19"),
+            ("lon: 74.528937", lon),
+        ]
+    };
+    let near = altered("date-line", "project", &place("EPSG:32601", "lon: -178.26"));
+    let error = load_valley(&near, &original("valley")).unwrap_err();
+    assert!(
+        error.to_string().contains("178 degrees from Greenwich"),
+        "{error}"
+    );
+    load_edge(&near, &original("edge")).unwrap();
+    // The same metres in the next zone.
+    let far = altered("date-line", "project", &place("EPSG:32602", "lon: -172.26"));
+    load_valley(&far, &original("valley")).unwrap();
 }

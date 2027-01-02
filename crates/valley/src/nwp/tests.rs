@@ -11,6 +11,7 @@ use ala::domain::{Mode, Sha256Digest, SourceUnit, UtcSecond};
 use ala::geo::LonLat;
 use ala::store::{Catalog, Limits, SnapshotStore, Traffic};
 
+use super::emulator::area;
 use super::grib::{Area, Field, GribError, Level, Parameter, read_message};
 use super::index::{ByteRange, EcmwfKey, Index, IndexError, NoaaKey, Period};
 use super::{Now, Statistic, icon, icon_bases, loaders, product, products, provider};
@@ -441,7 +442,7 @@ fn hosts_are_asked_in_the_order_of_the_settings() {
             Ok((store, Catalog::open(&dir, Mode::Shadow)?))
         };
         let ways = (&downloader, &provider(product.provider));
-        let hosts = loaders(sources, product, ways, open, &now).unwrap();
+        let hosts = loaders(sources, (product, area()), ways, open, &now).unwrap();
         hosts.iter().map(|one| one.route.base.to_string()).collect()
     };
     for product in products() {
@@ -469,11 +470,14 @@ fn hosts_are_asked_in_the_order_of_the_settings() {
 
 #[test]
 fn area_has_one_row_of_neighbours() {
-    let area = |lat, lon| Area { lat, lon };
+    let wide = Area {
+        lat: (41, 90),
+        lon: (73, 76),
+    };
     // A quarter of a degree, the first longitude is 0 or 180.
     for name in ["gfs072.grib2", "ifs072.grib2"] {
         let grid = only_field(&fixture(name)).grid;
-        let nodes = grid.around(area((41, 44), (73, 76))).unwrap();
+        let nodes = grid.around(area()).unwrap();
         assert_eq!(nodes.len(), 15 * 15, "{name}");
         assert!(nodes.is_sorted_by(|a, b| a.0 < b.0), "{name}");
         let place = |one: &(u32, LonLat)| (one.1.lat, one.1.lon);
@@ -482,7 +486,7 @@ fn area_has_one_row_of_neighbours() {
         for (index, place) in nodes {
             assert_eq!(grid.location(index as usize), Some(place), "{name}");
         }
-        assert!(grid.around(area((41, 90), (73, 76))).is_none(), "{name}");
+        assert!(grid.around(wide).is_none(), "{name}");
     }
 }
 

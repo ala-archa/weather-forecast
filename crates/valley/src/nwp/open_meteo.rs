@@ -24,11 +24,13 @@ use ala::domain::{
     Origin, Sha256Digest, SourceId, SourceUnit, Statistic, SurfaceNode, TimeError, Timing,
     UtcInstant, UtcSecond,
 };
+use ala::geo::LonLat;
 use ala::ingest::{DecodeError, Excerpt};
 use ala::store::{
     Admission, Catalog, CatalogError, Purpose, SnapshotStore, StoreError, TrafficError,
 };
 
+use super::load::good_fields;
 use super::om::OmError;
 use super::{Now, OPEN_METEO_STORAGE, Report, provider};
 use crate::download::{Ask, DownloadError, Downloader, Failed, Provider, Route};
@@ -44,7 +46,7 @@ const MODEL: &str = "ecmwf_ifs";
 /// Version of everything that makes the kept bytes from the received ones.
 const PARSER: &str = "open-meteo-1";
 
-const CENTRE: (f64, f64) = (42.53494, 74.528937);
+/// From the station to the other points that are asked for.
 const OFFSETS_DEG: [f64; 3] = [-0.125, 0.0, 0.125];
 
 /// A real answer has less than 10 kB.
@@ -225,6 +227,9 @@ pub enum LoadError {
     Download { url: String, source: Box<Failed> },
     #[error("{url}: {source}")]
     Answer { url: String, source: AnswerError },
+    /// The files do not tell where the nodes are and how high, only the API does.
+    #[error("the nodes around the station are not known before the API has given them")]
+    NoNodes,
     #[error("answers for the nodes do not belong together: {0}")]
     Conflict(&'static str),
     #[error("model surface: {0}")]
@@ -293,7 +298,7 @@ impl LoadError {
                 source.error,
                 DownloadError::Clock | DownloadError::Traffic(_)
             ),
-            Self::Unknown | Self::Answer { .. } | Self::Conflict(_) => true,
+            Self::Unknown | Self::NoNodes | Self::Answer { .. } | Self::Conflict(_) => true,
             _ => false,
         }
     }
@@ -388,6 +393,8 @@ pub struct Loader {
     way: Way,
     route: Route,
     source: SourceId,
+    /// Around the station, which is the fifth one.
+    points: Points,
     keeper: Arc<Mutex<Keeper>>,
     now: Now,
 }
@@ -396,6 +403,7 @@ impl Loader {
     pub fn new(
         route: Route,
         source: SourceId,
+        station: LonLat,
         store: SnapshotStore,
         catalog: Catalog,
         now: Now,
@@ -404,6 +412,7 @@ impl Loader {
             way: Way::Api,
             route,
             source,
+            points: points(station),
             keeper: Arc::new(Mutex::new(Keeper { store, catalog })),
             now,
         }
@@ -447,7 +456,7 @@ impl Loader {
     pub async fn has(&self, run: UtcSecond) -> Result<bool, LoadError> {
         let asked = match self.way {
             Way::Api => {
-                let url = request(&self.route.base, CENTRE, run);
+                let url = request(&self.route.base, self.points[CENTRAL], run);
                 self.body(&url).await.map(|_| ())
             }
             Way::Storage => self.touch(run).await,
@@ -468,20 +477,22 @@ impl Loader {
     /// Good fields that this version of the code has made, in any way.
     async fn known(&self, run: UtcSecond) -> Result<Vec<FieldRecord>, LoadError> {
         let (keeper, source) = (Arc::clone(&self.keeper), self.source.clone());
-        let known = spawn_blocking(move || lock(&keeper).catalog.loaded(&source, run)).await??;
-        let known = known.into_iter().map(|one| one.record);
-        Ok(known
-            .filter(|record| [PARSER, storage::PARSER].contains(&&*record.parser))
-            .filter(|record| record.rejection.is_none())
-            .collect())
+        let points = self.points;
+        spawn_blocking(move || {
+            let is_own = |parser: &str| [PARSER, storage::PARSER].contains(&parser);
+            // The station may have been another one before.
+            let is_here = |geometry: &Geometry| is_around(&points, geometry.nodes());
+            let catalog = &lock(&keeper).catalog;
+            Ok(good_fields(catalog, (&source, run), is_own, is_here)?)
+        })
+        .await?
     }
 
     async fn receive(&self, run: UtcSecond) -> Result<Received, LoadError> {
         let mut nodes: BTreeMap<u32, Node> = BTreeMap::new();
         let mut requests = Vec::new();
         let mut times: Option<(UtcInstant, UtcInstant)> = None;
-        let points = points();
-        for point in points {
+        for point in self.points {
             let url = request(&self.route.base, point, run);
             let body = self.body(&url).await?;
             // Small corrections of the clock must not reorder the arrival.
@@ -512,7 +523,7 @@ impl Loader {
             }
         }
         let has_values = |node: &Node| node.values.iter().flatten().any(Option::is_some);
-        let central = requests.get(points.len() / 2).map(|one| one.url.clone());
+        let central = requests.get(CENTRAL).map(|one| one.url.clone());
         let (Some((first_seen, received_at)), Some(leads), Some(central), true) = (
             times,
             nodes.values().map(|node| node.leads).min(),
@@ -657,6 +668,7 @@ impl Loader {
 /// then the API.
 pub fn loaders(
     sources: &ValleySources,
+    station: LonLat,
     (downloader, api): (&Arc<Downloader>, &Arc<Provider>),
     open: impl Fn() -> Result<(SnapshotStore, Catalog), Box<dyn StdError>>,
     now: &Now,
@@ -668,8 +680,8 @@ pub fn loaders(
             base: Url::parse(base)?,
         };
         let (store, catalog) = open()?;
-        let now = Arc::clone(now);
-        Ok::<_, Box<dyn StdError>>(Loader::new(route, SOURCE.parse()?, store, catalog, now))
+        let (source, now) = (SOURCE.parse()?, Arc::clone(now));
+        Ok::<_, Box<dyn StdError>>(Loader::new(route, source, station, store, catalog, now))
     };
     let mut ways = Vec::new();
     if sources.open_meteo_storage {
@@ -719,15 +731,33 @@ fn expected(run: UtcSecond, leads: u32) -> Result<Vec<(usize, u32, Timing)>, Tim
     Ok(all)
 }
 
-/// Latitudes and longitudes that are asked for, the centre is in the middle.
-fn points() -> [(f64, f64); 9] {
+/// Latitudes and longitudes that are asked for.
+type Points = [(f64, f64); 9];
+/// Number of the point at the station.
+const CENTRAL: usize = 4;
+
+fn points(station: LonLat) -> Points {
     let rounded = |degrees: f64| (degrees * 1e6).round() / 1e6;
     std::array::from_fn(|number| {
         (
-            rounded(CENTRE.0 + OFFSETS_DEG[number / 3]),
-            rounded(CENTRE.1 + OFFSETS_DEG[number % 3]),
+            rounded(station.lat + OFFSETS_DEG[number / 3]),
+            rounded(station.lon + OFFSETS_DEG[number % 3]),
         )
     })
+}
+
+/// Whether these may be the nodes that the API gives for the points: every point has one
+/// and nothing else is there.
+fn is_around(points: &Points, nodes: &[SurfaceNode]) -> bool {
+    let is_near = |point: &(f64, f64), node: &SurfaceNode| {
+        Place::of(node.lat, node.lon).is_some_and(|place| place.is_near(node.lat, node.lon, *point))
+    };
+    points
+        .iter()
+        .all(|point| nodes.iter().any(|node| is_near(point, node)))
+        && nodes
+            .iter()
+            .all(|node| points.iter().any(|point| is_near(point, node)))
 }
 
 fn request(url: &Url, (lat, lon): (f64, f64), run: UtcSecond) -> Url {
@@ -803,7 +833,7 @@ fn read(body: &[u8], point: (f64, f64), run: UtcSecond) -> Result<(Node, UtcSeco
     }
     let (lat, lon) = (answer.latitude, answer.longitude);
     let place = Place::of(lat, lon).ok_or(AnswerError::Node(lat, lon))?;
-    if (lat - point.0).abs() > ROW_DEG || (lon - point.1).abs() > place.step_deg {
+    if !place.is_near(lat, lon, point) {
         return Err(AnswerError::Far(lat, lon));
     }
     let node = Node {
@@ -836,6 +866,11 @@ struct Place {
 }
 
 impl Place {
+    /// Whether the nearest node to a point may be this one, which is at these degrees.
+    fn is_near(&self, lat: f64, lon: f64, point: (f64, f64)) -> bool {
+        (lat - point.0).abs() <= ROW_DEG && (lon - point.1).abs() <= self.step_deg
+    }
+
     /// Nothing when there is no node, then the values are of another product.
     fn of(lat: f64, lon: f64) -> Option<Self> {
         // Asymptotic formula for the Gaussian latitudes, far from the pole it is exact

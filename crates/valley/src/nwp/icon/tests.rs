@@ -14,6 +14,7 @@ use ala::store::{Available, Channel, Limits, Traffic};
 
 use super::super::grib::{GribError, read_message};
 use super::super::load::DECODERS;
+use super::super::load::tests::{area, other_area};
 use super::*;
 use crate::download::{Downloader, Provider};
 
@@ -381,6 +382,10 @@ impl Stand {
     }
 
     fn loader(&self, last_lead_h: u32) -> Arc<Loader> {
+        self.loader_for(area(), last_lead_h)
+    }
+
+    fn loader_for(&self, area: Area, last_lead_h: u32) -> Arc<Loader> {
         let limits = Limits {
             all: 2_000_000_000,
             nwp: 1_900_000_000,
@@ -394,7 +399,7 @@ impl Stand {
             base: self.host.clone(),
         };
         let store = SnapshotStore::open(&self.dir, Mode::Shadow).unwrap();
-        let mut loader = loader(route, store, self.catalog(), Arc::new(now)).unwrap();
+        let mut loader = loader(route, area, store, self.catalog(), Arc::new(now)).unwrap();
         loader.last_lead_h = last_lead_h;
         Arc::new(loader)
     }
@@ -938,11 +943,16 @@ fn area_needs_neighbours_on_every_side() {
         read_cells(&message.bytes()).unwrap().remove(0)
     };
     for absent in 0..NEIGHBOURS.len() {
-        let nodes = around(&field("CLAT", absent), &field("CLON", absent));
+        let nodes = around(area(), &field("CLAT", absent), &field("CLON", absent));
         let reason = nodes.err().unwrap().to_string();
         assert_eq!(reason, "the grid does not cover the area");
     }
-    let nodes = around(&field("CLAT", usize::MAX), &field("CLON", usize::MAX)).unwrap();
+    let nodes = around(
+        area(),
+        &field("CLAT", usize::MAX),
+        &field("CLON", usize::MAX),
+    )
+    .unwrap();
     assert_eq!(nodes.len(), NODES);
     assert!(nodes.is_sorted_by_key(|(index, _)| *index));
 }
@@ -1155,8 +1165,9 @@ fn list_of_fields_is_that_of_the_specification() {
         wanted,
         format!("{HOST}{}", ours_url.path().trim_start_matches('/'))
     );
+    let area = area();
     let sides = ["south", "north", "west", "east"].map(|side| all.crop_wgs84[side]);
-    assert_eq!(sides, [AREA.lat.0, AREA.lat.1, AREA.lon.0, AREA.lon.1]);
+    assert_eq!(sides, [area.lat.0, area.lat.1, area.lon.0, area.lon.1]);
     assert_eq!(all.budget["max_message_bytes"], MESSAGE_MAX_BYTES);
     assert_eq!(all.budget["parallel_decodes"], DECODERS);
     let limits = &all.provider_limits["dwd"];
@@ -1181,4 +1192,27 @@ fn forecast_reads_what_is_loaded() {
             assert!(read.eq(own.leads().into_iter().filter(|lead| *lead > 0)));
         }
     }
+}
+
+/// The synthetic grid has nothing around the other area, so the error tells that its nodes
+/// were looked for and those of the former place were not taken.
+#[test]
+fn nodes_of_another_area_are_found_anew() {
+    let stand = Stand::new("area");
+    stand.site().publish(0, 0);
+    assert!(stand.load(0, 0).is_complete());
+    for hour in [0, 6] {
+        stand.site().publish(hour, 0);
+        let before = stand.site().count("CLAT");
+        let loader = stand.loader_for(other_area(), 0);
+        let error = block_on(load(&loader, start(hour))).unwrap_err();
+        drop(loader);
+        let reason = error.to_string();
+        assert!(reason.contains("does not cover the area"), "{reason}");
+        assert_eq!(stand.site().count("CLAT"), before + 1);
+    }
+    // The first area still has its own ones.
+    let before = stand.site().count("CLAT");
+    assert!(stand.load(6, 0).is_complete());
+    assert_eq!(stand.site().count("CLAT"), before);
 }

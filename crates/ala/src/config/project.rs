@@ -17,6 +17,10 @@ const MAX_NAME: usize = 40;
 /// fits better, and the north of the grid turns away from the true one.
 const MOST_FROM_MERIDIAN: f64 = 3.5;
 
+/// Degrees from Greenwich to the sides of an area. The fields of the models end at 180, and
+/// more than a degree around the area is needed of them.
+const MOST_FROM_GREENWICH: f64 = 178.0;
+
 /// Settings shared by both nodes.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -214,14 +218,22 @@ pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings
     check.finish(Some(raw))
 }
 
-/// The days of the evaluation are counted by one fixed offset from UTC, in another zone they
-/// would silently be wrong.
+/// What only the valley server cannot do: to take the fields of the models over the date line
+/// and to count the days in another zone. The evaluation has one fixed offset from UTC, the
+/// days would silently be wrong.
 pub(super) fn check_for_valley(
     file: &Path,
     settings: &ProjectSettings,
 ) -> Result<(), Vec<Problem>> {
     let mut check = Check::new(file);
     check.equal("timezone", settings.timezone.as_str(), VALLEY_ZONE);
+    if let Some(bounds) = check.parsed("area", settings.area.grid().bounds()) {
+        check.ensure(
+            bounds.west >= -MOST_FROM_GREENWICH && bounds.east <= MOST_FROM_GREENWICH,
+            "area",
+            format_args!("is further than {MOST_FROM_GREENWICH} degrees from Greenwich"),
+        );
+    }
     check.finish(Some(()))
 }
 

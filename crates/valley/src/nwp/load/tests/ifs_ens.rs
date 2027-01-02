@@ -221,7 +221,15 @@ fn list_of_fields_is_that_of_the_specification() {
     let mut aloft = IFS025.variables.iter().filter(|one| one.name == "t");
     let variable = aloft.nth(1).unwrap();
     let periods = variable.wanted(72).concat();
-    let read = |member| cut(&bytes, (&IFS_ENS025, variable, member), run, &periods);
+    let read = |member| {
+        cut(
+            &bytes,
+            area(),
+            (&IFS_ENS025, variable, member),
+            run,
+            &periods,
+        )
+    };
     for (member, is_right) in [(Some(42), true), (Some(41), false), (Some(0), false)] {
         let wish = wish_of(variable, member, periods.clone());
         let found = find(&IFS_ENS025, &index, &wish, run);

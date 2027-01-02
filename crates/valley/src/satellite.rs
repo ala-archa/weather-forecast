@@ -16,7 +16,7 @@ use url::Url;
 
 use ala::core::{Areas, ClassError, ClassMap, Ground, GroundState};
 use ala::domain::{Origin, UtcInstant, UtcSecond};
-use ala::geo::{CELLS, Frame, Grid, Zone};
+use ala::geo::{Bounds, CELLS, Frame, Grid, Zone};
 use ala::ingest::ViirsError;
 use ala::store::{
     Admission, Channel, KnownScene, Purpose, Scene, SceneError, Scenes, SnapshotStore, StoreError,
@@ -36,8 +36,8 @@ const PARSER: &str = "scl-1";
 /// Its codes are checked, another one may give them another meaning.
 const BASELINE: &str = "05.";
 
-/// West, south, east and north of the whole grid in degrees, rounded outwards.
-const AREA: &str = "74.5070,42.4852,74.5934,42.5491";
+/// Parts of a degree that the search is asked with, about ten metres.
+const SEARCH_STEPS: f64 = 1e4;
 /// About half a year of pictures.
 const MAX_ITEMS: u32 = 80;
 /// An item has about 20 kB.
@@ -266,7 +266,8 @@ impl Loader {
     }
 
     async fn search(&self, since: UtcSecond) -> Result<Vec<Value>, LoadError> {
-        let url = request(&self.search, since);
+        let bounds = self.grid.bounds().map_err(|_| LoadError::Place)?;
+        let url = request(&self.search, bounds, since);
         let answer = self.get(&url, None, None, ANSWER_MAX_BYTES).await?;
         let found: Found = serde_json::from_slice(&answer.body)?;
         if found.matched > u64::from(MAX_ITEMS) {
@@ -443,11 +444,30 @@ impl Loader {
     }
 }
 
-fn request(search: &Url, since: UtcSecond) -> Url {
+/// West, south, east and north, rounded outwards.
+fn bbox(bounds: Bounds) -> String {
+    let down = |degrees: f64| (degrees * SEARCH_STEPS).floor() / SEARCH_STEPS;
+    let up = |degrees: f64| (degrees * SEARCH_STEPS).ceil() / SEARCH_STEPS;
+    let Bounds {
+        west,
+        south,
+        east,
+        north,
+    } = bounds;
+    format!(
+        "{:.4},{:.4},{:.4},{:.4}",
+        down(west),
+        down(south),
+        up(east),
+        up(north)
+    )
+}
+
+fn request(search: &Url, bounds: Bounds, since: UtcSecond) -> Url {
     let mut url = search.clone();
     url.query_pairs_mut()
         .append_pair("collections", "sentinel-2-l2a")
-        .append_pair("bbox", AREA)
+        .append_pair("bbox", &bbox(bounds))
         .append_pair("datetime", &format!("{since}/.."))
         .append_pair("limit", &MAX_ITEMS.to_string());
     url

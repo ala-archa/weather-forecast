@@ -11,6 +11,7 @@ mod om;
 pub mod open_meteo;
 mod product;
 
+pub use self::grib::Area;
 #[cfg(test)]
 pub use self::grib::read_message;
 #[cfg(test)]
@@ -56,7 +57,7 @@ fn named_or(named: &Option<Vec<String>>, built_in: &[&str]) -> Vec<String> {
 /// it is switched on, and then every host that has the whole files.
 pub fn loaders(
     sources: &ValleySources,
-    product: &'static Product,
+    (product, area): (&'static Product, Area),
     (downloader, files): (&Arc<Downloader>, &Arc<Provider>),
     open: impl Fn() -> Result<(SnapshotStore, Catalog), Box<dyn Error>>,
     now: &Now,
@@ -69,7 +70,7 @@ pub fn loaders(
         };
         let (store, catalog) = open()?;
         let now = Arc::clone(now);
-        let loader = Loader::new(route, product, LAST_LEAD_H, store, catalog, now)?;
+        let loader = Loader::new(route, (product, area), LAST_LEAD_H, store, catalog, now)?;
         Ok::<_, Box<dyn Error>>(if sources.ensemble_wind {
             loader
         } else {

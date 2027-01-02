@@ -7,7 +7,7 @@ use gdal::raster::Buffer;
 use gdal::spatial_ref::SpatialRef;
 use gdal::{Dataset, DatasetOptions, DriverManager, GdalOpenFlags};
 
-use ala::config::{Loaded, ValleySettings, load_valley};
+use ala::config::{Loaded, Originals, ValleySettings, load_valley};
 use ala::core::{Slope, drop_m, light, upwind_ice};
 use ala::domain::WindVector;
 use ala::geo::{Sun, Zone};
@@ -40,6 +40,20 @@ pub fn config() -> Loaded<ValleySettings> {
         &config.join("weather-forecast-valley.yaml"),
     )
     .unwrap()
+}
+
+/// With the real sums of the files of a directory, like those of another area.
+fn config_of(dir: &Path, station_geoid_m: f64, no_glaciers: bool) -> Loaded<ValleySettings> {
+    let sum = |name: &str| digest(&dir.join(name)).unwrap();
+    let mut config = config();
+    config.node.terrain.originals = Some(Originals {
+        surface_sha256: sum(SURFACE),
+        geoid_sha256: sum(GEOID),
+        glaciers_sha256: sum(GLACIERS),
+        station_geoid_m,
+        no_glaciers,
+    });
+    config
 }
 
 /// Directory that is removed after the test.
@@ -129,14 +143,14 @@ impl Sketch {
 
 /// Why the directory is refused.
 fn refusal(dir: &Path) -> String {
-    let refused = Geodata::read(dir, &config().project);
+    let refused = Geodata::read(dir, &config());
     refused.expect_err("must be refused").to_string()
 }
 
 #[test]
 fn control_points_have_their_cells_and_heights() {
     let config = config();
-    let data = Geodata::open(Path::new(DATA), &config.project).unwrap();
+    let data = Geodata::open(Path::new(DATA), &config).unwrap();
     let grid = config.project.area.grid();
     for (name, [lon, lat], (row, col), height) in POINTS {
         let cell = grid
@@ -155,7 +169,7 @@ fn control_points_have_their_cells_and_heights() {
 
 #[test]
 fn file_has_the_same_heights_as_the_plain_array() {
-    let data = Geodata::open(Path::new(DATA), &config().project).unwrap();
+    let data = Geodata::open(Path::new(DATA), &config()).unwrap();
     assert_eq!(data.heights.values(), plain_heights());
 }
 
@@ -172,7 +186,7 @@ fn wrong_heights_are_refused() {
         assert!(refused.contains("area7_dem.tif"), "{refused}");
     };
     Sketch::new().write::<f32>(&path, |value| value);
-    Geodata::read(&dir, &config().project).unwrap();
+    Geodata::read(&dir, &config()).unwrap();
 
     check(|one| one.epsg = 32642, "not EPSG:32643");
     check(|one| one.edges[0] += 30.0, "not those of the project");
@@ -239,10 +253,10 @@ fn ground_of_another_zone_is_the_same_around_its_meridian() {
     fs::remove_file(&path).unwrap();
     fs::write(&path, outlines.to_string()).unwrap();
 
-    let mut project = config().project;
-    project.area.crs = Zone::from_epsg(32_644).unwrap();
-    project.station.lon += 6.0;
-    let refused = Geodata::read(&dir, &project).unwrap_err().to_string();
+    let mut there = config();
+    there.project.area.crs = Zone::from_epsg(32_644).unwrap();
+    there.project.station.lon += 6.0;
+    let refused = Geodata::read(&dir, &there).unwrap_err().to_string();
     assert!(refused.contains("not EPSG:32644"), "{refused}");
     let path = dir.join("area7_dem.tif");
     let sketch = Sketch {
@@ -250,9 +264,9 @@ fn ground_of_another_zone_is_the_same_around_its_meridian() {
         ..Sketch::new()
     };
     sketch.write::<f32>(&path, |value| value);
-    let there = Geodata::read(&dir, &project).unwrap();
+    let there = Geodata::read(&dir, &there).unwrap();
 
-    let here = Geodata::read(Path::new(DATA), &config().project).unwrap();
+    let here = Geodata::read(Path::new(DATA), &config()).unwrap();
     let heights = |data: &Geodata| data.terrain.heights().values().to_vec();
     for (one, other) in heights(&here).iter().zip(heights(&there)) {
         assert!((one.unwrap() - other.unwrap()).abs() < 0.001);
@@ -276,15 +290,25 @@ fn move_east(places: &mut serde_json::Value) {
 fn unknown_originals_are_refused() {
     let dir = copy_of_data("geodata-originals");
     let config = config();
-    Geodata::open(&dir, &config.project).unwrap();
+    Geodata::open(&dir, &config).unwrap();
     let path = dir.join(GLACIERS);
     let mut text = fs::read(&path).unwrap();
     text.push(b' ');
     fs::remove_file(&path).unwrap();
     fs::write(&path, text).unwrap();
     // The content is the same, still it is another file.
-    Geodata::read(&dir, &config.project).unwrap();
-    let refused = Geodata::open(&dir, &config.project).unwrap_err();
+    Geodata::read(&dir, &config).unwrap();
+    Geodata::open(&dir, &config_of(&dir, -37.4, false)).unwrap();
+    let mut other = config_of(&dir, -37.4, false);
+    if let Some(originals) = &mut other.node.terrain.originals {
+        originals.surface_sha256 = originals.geoid_sha256;
+    }
+    let refused = Geodata::open(&dir, &other).unwrap_err().to_string();
+    assert!(
+        refused.contains("cop_all.tif: it is not the file"),
+        "{refused}"
+    );
+    let refused = Geodata::open(&dir, &config).unwrap_err();
     assert!(
         refused
             .to_string()
@@ -306,19 +330,44 @@ fn geoid_of_the_wrong_sign_is_refused() {
         .write::<f32>(&dir.join(GEOID), |value| value);
     };
     geoid(-37.0);
-    Geodata::read(&dir, &config().project).unwrap();
+    Geodata::read(&dir, &config()).unwrap();
     geoid(37.0);
     assert!(refusal(&dir).contains("37 is not possible"));
+
+    // Another area may have any sign, but only the one that its settings tell.
+    let read = |expected: f64| {
+        let read = Geodata::read(&dir, &config_of(&dir, expected, false));
+        read.map(drop).map_err(|error| error.to_string())
+    };
+    for (height, expected, is_right) in [
+        (52.0, 52.3, true),
+        (52.0, 47.1, true),
+        (52.0, 46.9, false),
+        (-52.0, 52.3, false),
+        (52.0, -52.3, false),
+        (0.0, 52.3, false),
+        (-37.0, -37.4, true),
+    ] {
+        geoid(height);
+        let found = read(expected);
+        assert_eq!(found.is_ok(), is_right, "{height} {expected}: {found:?}");
+        if let Err(reason) = found {
+            assert!(reason.contains("m at the station"), "{reason}");
+        }
+    }
+    // Heights of the ground.
+    geoid(3370.0);
+    assert!(read(52.3).unwrap_err().contains("3370 is not possible"));
 }
 
 /// The surface that replaces holes must have none itself.
 #[test]
 fn hole_or_short_surface_is_refused() {
     let dir = copy_of_data("geodata-surface");
-    let surface = |hole: f32, east: f64| {
+    let surface_with = |row: usize, hole: f32, east: f64| {
         let side = 1100;
         let mut values = vec![4000.0; side * side];
-        values[side * 400 + 500] = hole;
+        values[side * row + 500] = hole;
         Sketch {
             epsg: 4326,
             edges: [east, 1.0 / 3600.0, 0.0, 42.63, 0.0, -1.0 / 3600.0],
@@ -328,15 +377,21 @@ fn hole_or_short_surface_is_refused() {
         }
         .write::<f32>(&dir.join(SURFACE), |value| value);
     };
+    let surface = |hole, east| surface_with(400, hole, east);
     let mut heights = Sketch::new();
     heights.values.fill(4000.0);
     heights.write::<f32>(&dir.join("area7_dem.tif"), |value| value);
     surface(4000.0, 74.40);
-    Geodata::read(&dir, &config().project).unwrap();
+    Geodata::read(&dir, &config()).unwrap();
     surface(-1.0, 74.40);
     assert!(refusal(&dir).contains("does not cover"));
     surface(0.0, 74.40);
     assert!(refusal(&dir).contains("a part of the surface is missing"));
+    // The edge of the surroundings is at the row 129, nobody asks what is behind it.
+    surface_with(135, 0.0, 74.40);
+    assert!(refusal(&dir).contains("a part of the surface is missing"));
+    surface_with(120, 0.0, 74.40);
+    Geodata::read(&dir, &config()).unwrap();
     surface(4000.0, 74.46);
     assert!(refusal(&dir).contains("does not cover"));
 }
@@ -360,7 +415,7 @@ fn wrong_outlines_are_refused() {
     };
     let good = glacier(r#""a""#, "2002-07-10T00:00:00", square);
     write(&[good.clone(), glacier(r#""b""#, "1994-09-01", square)]);
-    let data = Geodata::read(&dir, &config().project).unwrap();
+    let data = Geodata::read(&dir, &config()).unwrap();
     assert_eq!(data.glaciers[1].day, "1994-09-01");
 
     // Both parts of a glacier are read, the second one with its hole.
@@ -371,7 +426,7 @@ fn wrong_outlines_are_refused() {
         .replace("Polygon", "MultiPolygon")
         .replace(square, &parts);
     write(&[several]);
-    let data = Geodata::read(&dir, &config().project).unwrap();
+    let data = Geodata::read(&dir, &config()).unwrap();
     let rings: Vec<_> = data.glaciers[0].polygons.iter().map(Vec::len).collect();
     assert_eq!(rings, [1, 2]);
 
@@ -398,7 +453,7 @@ fn wrong_outlines_are_refused() {
 #[test]
 fn hut_has_ice_to_the_south_and_little_winter_sun() {
     let config = config();
-    let data = Geodata::open(Path::new(DATA), &config.project).unwrap();
+    let data = Geodata::open(Path::new(DATA), &config).unwrap();
     let area = &config.project.area;
     let around = Ice::cover(area.grid(), area.halo_cells, &data.glaciers).shares;
     let place = config.project.station.location();
@@ -428,4 +483,28 @@ fn hut_has_ice_to_the_south_and_little_winter_sun() {
     assert_eq!(hours, [0.0, 0.0, 32.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let drop = drop_m(&data.terrain, cell, slope).unwrap().unwrap();
     assert_eq!(drop.round(), -83.0);
+}
+
+#[test]
+fn area_without_glaciers_has_to_say_so() {
+    let dir = copy_of_data("geodata-no-ice");
+    let refused = |no_glaciers| {
+        let read = Geodata::read(&dir, &config_of(&dir, -37.4, no_glaciers));
+        read.unwrap_err().to_string()
+    };
+    assert!(refused(true).contains("the settings say that there are none"));
+    let path = dir.join(GLACIERS);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    assert!(refusal(&dir).contains("it has no glaciers"));
+    assert!(refused(false).contains("it has no glaciers"));
+    let config = config_of(&dir, -37.4, true);
+    let data = Geodata::open(&dir, &config).unwrap();
+    assert!(data.glaciers.is_empty() && data.ice.days.is_empty());
+    assert!(data.ice.shares.iter().all(|share| *share == 0));
+    report(&dir, &config).unwrap();
+    // No words of the settings make a damaged file good.
+    fs::write(&path, "").unwrap();
+    let read = Geodata::read(&dir, &config);
+    assert!(read.is_err());
 }

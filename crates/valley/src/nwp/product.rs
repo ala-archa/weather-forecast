@@ -29,10 +29,6 @@ pub const RUN_PERIOD_H: u8 = 6;
 const ENSEMBLE_RUN_PERIOD_H: u8 = 12;
 /// The forecast is loaded up to this lead.
 pub const LAST_LEAD_H: u32 = 96;
-pub const AREA: Area = Area {
-    lat: (41, 44),
-    lon: (73, 76),
-};
 /// Sums and means of NOAA start anew after so many hours.
 const WINDOW_H: u32 = 6;
 /// Between the leads with the levels of pressure.
@@ -182,7 +178,13 @@ impl Product {
     }
 
     /// Address of the fields of one file in the area, by the names and the levels.
-    pub fn window_query(&self, variables: &[&Variable], run: UtcSecond, lead_h: u32) -> String {
+    pub fn window_query(
+        &self,
+        area: Area,
+        variables: &[&Variable],
+        run: UtcSecond,
+        lead_h: u32,
+    ) -> String {
         let (file, _) = self.paths(run, lead_h, None);
         let (directory, name) = file.rsplit_once('/').unwrap_or(("", &file));
         // The names and the levels do not depend on it.
@@ -201,10 +203,10 @@ impl Product {
         let levels: String = levels.iter().map(|one| format!("&lev_{one}=on")).collect();
         // One more row of neighbours on every side, as the whole fields are cut.
         let [south, north, west, east] = [
-            f64::from(AREA.lat.0) - STEP_DEG,
-            f64::from(AREA.lat.1) + STEP_DEG,
-            f64::from(AREA.lon.0) - STEP_DEG,
-            f64::from(AREA.lon.1) + STEP_DEG,
+            f64::from(area.lat.0) - STEP_DEG,
+            f64::from(area.lat.1) + STEP_DEG,
+            f64::from(area.lon.0) - STEP_DEG,
+            f64::from(area.lon.1) + STEP_DEG,
         ];
         format!(
             "dir=%2F{}&file={name}{names}{levels}&subregion=&toplat={north}\
@@ -214,8 +216,8 @@ impl Product {
     }
 
     /// Nodes that every window has to hold, with the indexes of the whole grid.
-    pub fn window_nodes(&self) -> Option<Vec<(u32, LonLat)>> {
-        LatLonGrid::of_earth(ROWS, COLS, EARTH_SHAPE).around(AREA)
+    pub fn window_nodes(&self, area: Area) -> Option<Vec<(u32, LonLat)>> {
+        LatLonGrid::of_earth(ROWS, COLS, EARTH_SHAPE).around(area)
     }
 
     /// Paths of a file and of its index below the base.

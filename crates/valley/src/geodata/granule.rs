@@ -11,7 +11,8 @@ use gdal::raster::{Group, MDArray};
 use gdal::vsi::create_mem_file_from_ref;
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags};
 
-use ala::ingest::{Area, Field, GranuleName, LATITUDE, LONGITUDE, Place, Window};
+use ala::geo::Bounds;
+use ala::ingest::{Field, GranuleName, LATITUDE, LONGITUDE, Place, Window};
 
 use super::{GeoError, configure, wrong};
 
@@ -23,7 +24,7 @@ pub fn read_granule(
     uri: &str,
     bytes: &mut [u8],
     name: &GranuleName,
-    area: Area,
+    area: Bounds,
 ) -> Result<Option<Window>, GeoError> {
     let uri = Path::new(uri);
     let failed = GeoError::gdal(uri);

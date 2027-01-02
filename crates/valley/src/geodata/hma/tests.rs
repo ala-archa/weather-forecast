@@ -30,7 +30,7 @@ impl Stand {
     fn new(name: &str) -> Self {
         let mut config = config();
         config.project.area.halo_cells = HALO;
-        let data = Geodata::open(Path::new(DATA), &config.project).unwrap();
+        let data = Geodata::open(Path::new(DATA), &config).unwrap();
         let product = SpatialRef::from_epsg(Zone::DEFAULT.epsg()).unwrap();
         let albers = SpatialRef::from_proj4(SYSTEM).unwrap();
         // The seam passes 16 cells to the west of the middle, where much ground is flat.

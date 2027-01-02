@@ -11,10 +11,11 @@ use std::thread;
 use serde::Deserialize;
 
 use ala::domain::{FieldSeries, Interval, Level, Mode, SourceUnit, Statistic};
+use ala::geo::{Grid, Zone};
 use ala::ingest::{GFS_COLUMN, read_profile};
 use ala::store::{Available, Channel, Limits, Traffic};
 
-use super::super::product::{AREA, GFS025, LAST_LEAD_H, RUN_PERIOD_H};
+use super::super::product::{GFS025, LAST_LEAD_H, RUN_PERIOD_H};
 use super::*;
 use crate::download::{Downloader, Provider};
 
@@ -23,6 +24,19 @@ pub(crate) mod gefs;
 mod gfs_window;
 pub(crate) mod ifs;
 pub(crate) mod ifs_ens;
+
+/// That of the first grid.
+pub(crate) fn area() -> Area {
+    Area::of(Grid::new(Zone::DEFAULT, 459_531, 4_710_825)).unwrap()
+}
+
+/// Two degrees to the west and one to the south.
+pub(crate) fn other_area() -> Area {
+    Area {
+        lat: (40, 43),
+        lon: (71, 74),
+    }
+}
 
 const RUN: &str = "2026-12-29T00:00:00Z";
 const FIXTURES: &str = concat!(
@@ -386,6 +400,7 @@ fn file(hour: u8, messages: &[Message]) -> (Vec<u8>, Vec<u8>) {
 
 pub(crate) struct Stand {
     pub product: &'static Product,
+    pub area: Area,
     pub dir: PathBuf,
     site: Arc<Mutex<Site>>,
     pub host: Url,
@@ -438,6 +453,7 @@ impl Stand {
         let host = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         Self {
             product,
+            area: area(),
             dir,
             site,
             host,
@@ -480,7 +496,7 @@ impl Stand {
         };
         let loader = Loader::new(
             route,
-            self.product,
+            (self.product, self.area),
             last_lead_h,
             SnapshotStore::open(&self.dir, Mode::Shadow).unwrap(),
             self.catalog(),
@@ -898,7 +914,14 @@ fn message_has_to_be_the_promised_one() {
         };
         let good = Message::new("TMP", 1);
         let variable = &GFS025.variables[0];
-        cut(&good.bytes(), (&GFS025, variable, None), run, &[period]).unwrap();
+        cut(
+            &good.bytes(),
+            area(),
+            (&GFS025, variable, None),
+            run,
+            &[period],
+        )
+        .unwrap();
         let mut wrong = good;
         change(&mut wrong);
         if what == "nodes" {
@@ -915,7 +938,13 @@ fn message_has_to_be_the_promised_one() {
             assert_eq!(asked, 2 + 1 + FIRST + 2 + USUAL);
             continue;
         }
-        let refused = cut(&wrong.bytes(), (&GFS025, variable, None), run, &[period]);
+        let refused = cut(
+            &wrong.bytes(),
+            area(),
+            (&GFS025, variable, None),
+            run,
+            &[period],
+        );
         let Err(FieldError::Unlike(reason)) = refused else {
             panic!("{what}");
         };
@@ -932,7 +961,13 @@ fn message_has_to_be_the_promised_one() {
     for (message, position, lead_h, what) in [(next, 0, 6, "run"), (longer, 6, 1, "end")] {
         let variable = &GFS025.variables[position];
         let period = variable.wanted(lead_h)[0][0];
-        let refused = cut(&message.bytes(), (&GFS025, variable, None), run, &[period]);
+        let refused = cut(
+            &message.bytes(),
+            area(),
+            (&GFS025, variable, None),
+            run,
+            &[period],
+        );
         let reason = refused.err().unwrap().to_string();
         assert!(reason.ends_with(&format!("another {what}")), "{reason}");
     }
@@ -1110,7 +1145,7 @@ fn real_message_is_cut_to_the_area() {
         }
         let period = rain.wanted(lead_h)[0][0];
         let bytes = fs::read(format!("{name}.grib2")).unwrap();
-        let cut = cut(&bytes, (&GFS025, rain, None), run, &[period]).unwrap();
+        let cut = cut(&bytes, area(), (&GFS025, rain, None), run, &[period]).unwrap();
         let node = cut.nodes.iter().position(|(index, _)| *index == 272_465);
         assert_eq!(cut.excerpt.values()[node.unwrap()], Some(value));
         assert!(cut.rejection.is_none());
@@ -1186,7 +1221,7 @@ fn list_of_fields_is_that_of_the_specification() {
         url.replace("{L3}", "072"),
         format!("{}{path}", GFS025.bases[0])
     );
-    let (lat, lon) = (AREA.lat, AREA.lon);
+    let Area { lat, lon } = area();
     for (side, ours) in [
         ("south", lat.0),
         ("north", lat.1),
@@ -1200,4 +1235,55 @@ fn list_of_fields_is_that_of_the_specification() {
     let limits = &all.provider_limits["aws_noaa"];
     assert_eq!(limits["in_flight"] as usize, IN_FLIGHT);
     assert_eq!(limits["starts_per_second"], STARTS_PER_SECOND);
+}
+
+/// The requests to the providers, the nodes and the keys in the catalog go by these numbers.
+#[test]
+fn first_area_is_the_former_one() {
+    let first = Area {
+        lat: (41, 44),
+        lon: (73, 76),
+    };
+    assert_eq!(area(), first);
+    let variables: Vec<_> = GFS025.variables.iter().take(1).collect();
+    let query = GFS025.window_query(area(), &variables, RUN.parse().unwrap(), 0);
+    let sides = "&subregion=&toplat=44.25&leftlon=72.75&rightlon=76.25&bottomlat=40.75";
+    assert!(query.ends_with(sides), "{query}");
+    // The smaller grid of the specification had the same area.
+    let smaller = Grid::new(Zone::DEFAULT, 460_551, 4_709_805);
+    assert_eq!(Area::of(smaller).unwrap(), first);
+}
+
+#[test]
+fn area_follows_the_grid() {
+    let of = |epsg, west, north| {
+        let Area { lat, lon } =
+            Area::of(Grid::new(Zone::from_epsg(epsg).unwrap(), west, north)).unwrap();
+        (lat, lon)
+    };
+    // The Matterhorn, 45.98 N 7.66 E: the parallel of 46 degrees goes through the grid.
+    assert_eq!(of(32_632, 392_500, 5_095_800), ((44, 48), (6, 9)));
+    // To the west of Greenwich the numbers still go to the east. Near Mount Whitney.
+    assert_eq!(of(32_611, 381_000, 4_052_000), ((35, 38), (-120, -117)));
+}
+
+/// Fields of the former place must not look like those of this one.
+#[test]
+fn another_area_loads_its_own_nodes() {
+    let mut stand = Stand::new("area", 1);
+    let first = stand.load(0);
+    assert!(first.is_complete() && first.new > 0, "{first:?}");
+    let known = stand.load(0);
+    assert_eq!(known.new, 0);
+    stand.area = other_area();
+    let report = stand.load(0);
+    assert!(report.is_complete(), "{report:?}");
+    // The surface is not in the report.
+    assert_eq!((report.new, report.known), (first.new, first.known));
+    let loader = stand.loader(Arc::new(now), 0);
+    let here = loader.known(&GFS025, RUN.parse().unwrap()).unwrap();
+    assert_eq!(here.len(), first.new + 1);
+    let geometry = stand.catalog().geometry(here[0].geometry).unwrap();
+    let node = geometry.nodes()[0];
+    assert_eq!((node.lat, node.lon), (43.25, 70.75));
 }

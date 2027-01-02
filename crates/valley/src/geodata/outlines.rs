@@ -27,7 +27,7 @@ pub struct Glacier {
 
 impl Glacier {
     /// Reads outlines that have been selected by the extent of the surface into metres of a
-    /// zone.
+    /// zone. Whoever asks decides whether there may be none.
     pub fn read_all(path: &Path, surface: &Raster, zone: Zone) -> Result<Vec<Self>, GeoError> {
         let failed = GeoError::gdal(path);
         let options = DatasetOptions {
@@ -40,6 +40,10 @@ impl Glacier {
             return Err(wrong(path, "it has not one layer"));
         }
         let mut layer = file.layer(0).map_err(&failed)?;
+        // Such a file does not even have the names of the fields.
+        if layer.feature_count() == 0 {
+            return Ok(Vec::new());
+        }
         let code = layer.spatial_ref().and_then(|one| one.auth_code().ok());
         if code != i32::try_from(WGS84_EPSG).ok() {
             return Err(wrong(path, "it is not in degrees of WGS84"));
@@ -82,9 +86,6 @@ impl Glacier {
             if !ids.insert(name) {
                 return Err(wrong(path, "a glacier is repeated"));
             }
-        }
-        if glaciers.is_empty() {
-            return Err(wrong(path, "it has no glaciers"));
         }
         Ok(glaciers)
     }

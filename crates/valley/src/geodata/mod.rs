@@ -19,7 +19,7 @@ use gdal::config::set_config_option;
 use gdal::errors::GdalError;
 use thiserror::Error;
 
-use ala::config::ProjectSettings;
+use ala::config::{Loaded, ValleySettings, ValleyTerrain};
 use ala::domain::Sha256Digest;
 use ala::geo::{CELLS, Grid, Heights, LonLat, PIXEL_M, SIDE, Terrain, Utm};
 use ala::store::read_bounded;
@@ -35,8 +35,8 @@ pub use self::scene::SceneFile;
 const SURFACE: &str = "cop_all.tif";
 const GEOID: &str = "egm08_window.tif";
 const GLACIERS: &str = "rgi_all.geojson";
-/// SHA-256 of the originals, from the list of the specification.
-const ORIGINALS: [(&str, &str); 3] = [
+/// SHA-256 of the originals of the first area, from the list of the specification.
+const FIRST_ORIGINALS: [(&str, &str); 3] = [
     (
         SURFACE,
         "809a12317a0c23d1f9efe63e3a0470b3d879bde5a1bdb6936c65676322df41cf",
@@ -56,8 +56,13 @@ const WGS84_3D_EPSG: u32 = 4979;
 const NO_HEIGHT: f64 = -9999.0;
 /// Heights that exist on the Earth.
 const HEIGHTS: Range = Range(-500.0, 9000.0);
-/// The geoid is below the ellipsoid in all of these mountains.
-const UNDULATIONS: Range = Range(-60.0, -20.0);
+/// The geoid is below the ellipsoid in all mountains around the first area.
+const FIRST_UNDULATIONS: Range = Range(-60.0, -20.0);
+/// Anywhere on the Earth, EGM2008 has -107 to 86 m.
+const UNDULATIONS: Range = Range(-110.0, 90.0);
+/// From the height of the geoid in the settings, which may be of an older model. A wrong sign
+/// that hides in it is not worse than the difference itself.
+const GEOID_ERROR_M: f64 = 5.0;
 /// Rounding of the reference and of our own mean, it stays below 0.23 m.
 const SURFACE_ERROR_M: f32 = 0.5;
 const FILE_MAX_BYTES: u64 = 1 << 30;
@@ -102,16 +107,18 @@ pub struct Geodata {
 }
 
 impl Geodata {
-    pub fn open(dir: &Path, project: &ProjectSettings) -> Result<Self, Box<dyn Error>> {
-        for (name, expected) in ORIGINALS {
-            check_digest(&dir.join(name), expected)?;
+    pub fn open(dir: &Path, config: &Loaded<ValleySettings>) -> Result<Self, Box<dyn Error>> {
+        for (name, expected) in originals(&config.node.terrain) {
+            check_digest(&dir.join(name), &expected)?;
         }
-        Self::read(dir, project)
+        Self::read(dir, config)
     }
 
     /// Checks what the files hold, even when they are not the known ones.
-    fn read(dir: &Path, project: &ProjectSettings) -> Result<Self, Box<dyn Error>> {
+    fn read(dir: &Path, config: &Loaded<ValleySettings>) -> Result<Self, Box<dyn Error>> {
         configure()?;
+        let project = &config.project;
+        let originals = config.node.terrain.originals.as_ref();
         let grid = project.area.grid();
         let area = corners(grid, project.area.halo_cells)?;
 
@@ -119,9 +126,10 @@ impl Geodata {
         let surface = Raster::read(&path, WGS84_EPSG)?;
         check_values(&path, &surface, HEIGHTS)?;
         check_cover(&path, &surface, &area)?;
-        // The original has no height only at sea level, there is none here.
-        if surface.values().contains(&0.0) {
-            return Err(wrong(&path, "a part of the surface is missing").into());
+        // The original has the same number for the sea and for what it does not know.
+        if surface.has_near(&area, 0.0) {
+            let reason = "a part of the surface is missing or is the sea, its height is 0";
+            return Err(wrong(&path, reason).into());
         }
 
         let halo = project.area.halo_cells;
@@ -130,10 +138,28 @@ impl Geodata {
 
         let path = dir.join(GEOID);
         let geoid = Raster::read(&path, WGS84_3D_EPSG)?;
-        check_values(&path, &geoid, UNDULATIONS)?;
+        let possible = match originals {
+            Some(_) => UNDULATIONS,
+            None => FIRST_UNDULATIONS,
+        };
+        check_values(&path, &geoid, possible)?;
         check_cover(&path, &geoid, &area)?;
+        if let Some(originals) = originals {
+            let found = geoid.between(project.station.location());
+            check_geoid(&path, found, originals.station_geoid_m)?;
+        }
 
-        let glaciers = Glacier::read_all(&dir.join(GLACIERS), &surface, grid.zone())?;
+        let path = dir.join(GLACIERS);
+        let glaciers = Glacier::read_all(&path, &surface, grid.zone())?;
+        let has_none = originals.is_some_and(|one| one.no_glaciers);
+        match (glaciers.is_empty(), has_none) {
+            (true, false) => return Err(wrong(&path, "it has no glaciers").into()),
+            (false, true) => {
+                let reason = "it has glaciers, but the settings say that there are none";
+                return Err(wrong(&path, reason).into());
+            }
+            _ => {}
+        }
         let ice = Ice::cover(grid, 0, &glaciers);
 
         let path = dir.join(format!("{}_dem.tif", project.area.id));
@@ -149,6 +175,19 @@ impl Geodata {
             geoid,
             glaciers,
         })
+    }
+}
+
+/// Names of the originals with their SHA-256.
+fn originals(terrain: &ValleyTerrain) -> [(&'static str, String); 3] {
+    match &terrain.originals {
+        None => FIRST_ORIGINALS.map(|(name, sha256)| (name, sha256.to_owned())),
+        Some(own) => [
+            (SURFACE, own.surface_sha256),
+            (GEOID, own.geoid_sha256),
+            (GLACIERS, own.glaciers_sha256),
+        ]
+        .map(|(name, sha256)| (name, sha256.to_string())),
     }
 }
 
@@ -168,8 +207,9 @@ fn configure() -> Result<(), GdalError> {
 }
 
 /// Checks the files and prints what is known about them.
-pub fn report(dir: &Path, project: &ProjectSettings) -> Result<(), Box<dyn Error>> {
-    let data = Geodata::open(dir, project)?;
+pub fn report(dir: &Path, config: &Loaded<ValleySettings>) -> Result<(), Box<dyn Error>> {
+    let data = Geodata::open(dir, config)?;
+    let project = &config.project;
     let id = &project.area.id;
     let heights = format!("{id}_dem.tif");
     for name in [SURFACE, GEOID, GLACIERS, &heights] {
@@ -258,6 +298,16 @@ fn check_values(path: &Path, raster: &Raster, possible: Range) -> Result<(), Geo
     }
 }
 
+/// Refuses a geoid that is not the one of the station.
+fn check_geoid(path: &Path, found: Option<f64>, expected: f64) -> Result<(), GeoError> {
+    let found = found.ok_or_else(|| wrong(path, "it does not cover the station"))?;
+    if (found - expected).abs() > GEOID_ERROR_M {
+        let reason = format!("it has {found:.1} m at the station, the settings {expected:.1} m");
+        return Err(wrong(path, reason));
+    }
+    Ok(())
+}
+
 /// Refuses a raster that ends or has a hole inside of the needed area.
 fn check_cover(path: &Path, raster: &Raster, area: &[LonLat]) -> Result<(), GeoError> {
     if area.iter().all(|point| raster.between(*point).is_some()) {
@@ -288,8 +338,10 @@ fn check_place(path: &Path, heights: &Raster, original: &Heights) -> Result<(), 
 }
 
 fn check_digest(path: &Path, expected: &str) -> Result<(), Box<dyn Error>> {
-    if digest(path)?.to_string() != expected {
-        return Err(wrong(path, "it is not the file that was checked").into());
+    let found = digest(path)?;
+    if found.to_string() != expected {
+        let reason = format!("it is not the file that was checked, its SHA-256 is {found}");
+        return Err(wrong(path, reason).into());
     }
     Ok(())
 }
