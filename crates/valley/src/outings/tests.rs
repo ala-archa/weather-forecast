@@ -114,7 +114,7 @@ impl Stand {
 
     fn worker(&self) -> Worker {
         let digest = Sha256Digest::of(b"settings");
-        Worker::new(&self.config, (self.settings.clone(), digest))
+        Worker::new(&self.config, (self.settings.clone(), digest)).unwrap()
     }
 
     /// The run of 00 UTC of that day with everything that the outings need.
@@ -1106,4 +1106,73 @@ impl Stand {
 /// A value that never moves is taken for a stuck instrument.
 fn odd_hour(hour: UtcHour) -> f64 {
     0.01 * (hour.start().unix() / HOUR_S % 2) as f64
+}
+
+/// Everything that the log tells an evening by: another word here begins another trial and
+/// leaves the kept evenings without their facts. The digest is older than the time zone of the
+/// settings.
+#[test]
+fn plan_of_an_evening_never_changes() {
+    let stand = Stand::new("plan");
+    let nothing = "nothing".to_owned();
+    let plan = Plan {
+        cutoff: hour(EVENING),
+        local: stand.config.project.utc_offset().unwrap(),
+        settings: &stand.settings.experiment,
+        inputs: Err(&nothing),
+        past: &[],
+        before: &[],
+    };
+    let entries = serde_json::to_string(&plan.candidates()).unwrap();
+    for name in [
+        "\"isoc/Adygene+hut+wis2/0-417-0-38486\"",
+        "\"isoc/Adygene+hut\"",
+        "\"2026-12-30T00:00:00Z\"",
+    ] {
+        assert!(entries.contains(name), "{name}");
+    }
+    assert_eq!(
+        Sha256Digest::of(entries.as_bytes()).to_string(),
+        "f4b8d7976c400b915c2d4f1a012255080dd91ccd20e174d443bb1a33d6af89bb"
+    );
+}
+
+/// The evening stays at 12:00 UTC, only the outings move to six by the other clock.
+#[test]
+fn outings_start_by_the_clock_of_the_settings() {
+    let mut stand = Stand::new("zone");
+    let evening = hour(EVENING);
+    stand.config.project.timezone = "Asia/Tokyo".to_owned();
+    stand.fix(evening, 60);
+    let starts: BTreeSet<_> = (stand.forecasts(evening).iter())
+        .map(|one| (one.days, one.target.window.start().to_string()))
+        .collect();
+    let starts: Vec<_> = starts
+        .iter()
+        .map(|(days, start)| (*days, start.as_str()))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (1, "2026-12-29T21:00:00Z"),
+            (2, "2026-12-30T21:00:00Z"),
+            (3, "2026-12-31T21:00:00Z"),
+        ]
+    );
+}
+
+#[test]
+fn zone_that_the_outings_do_not_fit_is_refused() {
+    let mut stand = Stand::new("other-zone");
+    let usual = stand.settings.experiment.clone();
+    let fits = |minutes| check_zone(&usual, UtcOffset::from_minutes(minutes)).is_ok();
+    let found = (-12 * 60..=14 * 60).step_by(15).filter(|one| fits(*one));
+    assert_eq!(found.collect::<Vec<_>>(), [360, 540]);
+    stand.config.project.timezone = "Asia/Kathmandu".to_owned();
+    let settings = (stand.settings.clone(), Sha256Digest::of(b"settings"));
+    let error = Worker::new(&stand.config, settings).err().unwrap();
+    assert!(
+        error.to_string().contains("do not fit the time zone"),
+        "{error}"
+    );
 }

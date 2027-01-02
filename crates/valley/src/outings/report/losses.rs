@@ -48,8 +48,8 @@ pub fn losses(found: &Findings) -> String {
                         all.known,
                         all.lower,
                         all.upper,
-                        dates(&all.withdrawn),
-                        dates(&all.added),
+                        dates(&all.withdrawn, found.offset),
+                        dates(&all.added, found.offset),
                     );
                 }
             }

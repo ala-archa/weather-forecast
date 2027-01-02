@@ -8,7 +8,9 @@ use std::fs;
 
 use ala::core::{Case, ColdCase, Learned, Outcome, PastPair, SampleKind, cold_risk, cold_spells};
 use ala::core::{learned, score};
-use ala::domain::{UtcHour, UtcSecond};
+use ala::domain::{UtcHour, UtcOffset, UtcSecond};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -136,7 +138,7 @@ fn check(day: i64) -> usize {
             control: Some(one.raw),
             truth: Some(one.truth),
         });
-        let found = score(SampleKind::Paired, &cases.collect::<Vec<_>>());
+        let found = score(SampleKind::Paired, &cases.collect::<Vec<_>>(), BISHKEK);
         let applied = judged.iter().filter(|one| one.is_applied).count();
         assert_eq!(
             [found.pairs, applied].map(|one| one.to_string()),

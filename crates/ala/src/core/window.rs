@@ -1,13 +1,11 @@
 //! Which hours an outing takes and whether one run of an ensemble has all of them.
 
-use crate::domain::{Interval, UtcHour, UtcInstant, UtcSecond};
+use crate::domain::{Interval, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 
 /// The control and 50 perturbed members of IFS ENS, numbered from 0.
 pub const MEMBERS: u8 = 51;
 const HOUR_S: i64 = 3600;
 const DAY_S: i64 = 24 * HOUR_S;
-/// Bishkek has had no other time since 2005.
-const LOCAL_S: i64 = 6 * HOUR_S;
 /// Steps of the ensemble.
 const BLOCK_H: i64 = 3;
 /// Nothing is said about later hours, even when the run has them.
@@ -22,11 +20,16 @@ pub struct Window(Interval);
 impl Window {
     /// An outing so many days after the local date of the cutoff. Nothing when a part of
     /// it is over, is beyond the horizon or does not consist of whole blocks.
-    pub fn after(cutoff: UtcHour, days: u32, start_local_hour: u32, hours: u32) -> Option<Self> {
+    pub fn after(
+        cutoff: UtcHour,
+        local: UtcOffset,
+        days: u32,
+        start_local_hour: u32,
+        hours: u32,
+    ) -> Option<Self> {
         let [days, start_hour, hours] = [days, start_local_hour, hours].map(i64::from);
-        let local = cutoff.start().unix() + LOCAL_S;
-        let midnight = local - local.rem_euclid(DAY_S);
-        let start = midnight + days * DAY_S + start_hour * HOUR_S - LOCAL_S;
+        let midnight = cutoff.start().unix() - local.second_of_day(cutoff.start());
+        let start = midnight + days * DAY_S + start_hour * HOUR_S;
         let is_whole = start % (BLOCK_H * HOUR_S) == 0 && hours % BLOCK_H == 0;
         let end = start + hours * HOUR_S;
         let is_ahead =
@@ -236,6 +239,8 @@ pub fn comparable(outings: &[Option<Outing>; 3], is_enough: impl Fn(&Outing) -> 
 mod tests {
     use super::*;
 
+    const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
+
     fn cutoff() -> UtcHour {
         "2026-11-16T12:00:00Z".parse().unwrap()
     }
@@ -246,7 +251,7 @@ mod tests {
     }
 
     fn day(days: u32) -> Window {
-        Window::after(cutoff(), days, 6, 12).unwrap()
+        Window::after(cutoff(), BISHKEK, days, 6, 12).unwrap()
     }
 
     /// Everything that the ensemble gives to +90 h.
@@ -293,7 +298,7 @@ mod tests {
             assert_eq!(window.blocks().len(), 4);
             assert_eq!(window.blocks()[3].end(), at(start + 12));
         }
-        let to_midnight = |days| Window::after(cutoff(), days, 6, 18);
+        let to_midnight = |days| Window::after(cutoff(), BISHKEK, days, 6, 18);
         assert_eq!(to_midnight(1).unwrap().moments().len(), 7);
         assert_eq!(to_midnight(2).unwrap().blocks().len(), 6);
         // The run has these hours, but they are beyond the horizon.
@@ -304,12 +309,29 @@ mod tests {
     fn local_date_decides_and_the_past_is_refused() {
         // It is already the 17th in Bishkek.
         let late: UtcHour = "2026-11-16T18:00:00Z".parse().unwrap();
-        let next = Window::after(late, 1, 6, 12).unwrap();
+        let next = Window::after(late, BISHKEK, 1, 6, 12).unwrap();
         assert_eq!(next, day(2));
-        assert_eq!(Window::after(late, 0, 6, 12).unwrap(), day(1));
-        assert_eq!(Window::after(cutoff(), 0, 6, 12), None);
+        assert_eq!(Window::after(late, BISHKEK, 0, 6, 12).unwrap(), day(1));
+        assert_eq!(Window::after(cutoff(), BISHKEK, 0, 6, 12), None);
         for (start_hour, hours) in [(7, 12), (6, 11), (6, 0), (24, 12)] {
-            assert_eq!(Window::after(cutoff(), 1, start_hour, hours), None);
+            assert_eq!(Window::after(cutoff(), BISHKEK, 1, start_hour, hours), None);
+        }
+    }
+
+    #[test]
+    fn outing_begins_by_the_clock_of_the_place() {
+        let first = |minutes| {
+            let window = Window::after(cutoff(), UtcOffset::from_minutes(minutes), 1, 6, 12)?;
+            Some(window.interval().start().to_string())
+        };
+        assert_eq!(first(360).unwrap(), "2026-11-17T00:00:00Z");
+        assert_eq!(first(540).unwrap(), "2026-11-16T21:00:00Z");
+        assert_eq!(first(-180).unwrap(), "2026-11-17T09:00:00Z");
+        // It is already the 17th there.
+        assert_eq!(first(720).unwrap(), "2026-11-17T18:00:00Z");
+        // Six in the morning is inside of a block of the ensemble.
+        for minutes in [300, 345, 420] {
+            assert_eq!(first(minutes), None, "{minutes}");
         }
     }
 
@@ -421,7 +443,7 @@ mod tests {
         let mut samples = whole();
         samples.temperature.retain(|one| one.time != at(42));
         assert!(Outing::new(day(1), &"run", &samples).has_all());
-        let longer = Window::after(cutoff(), 1, 6, 18).unwrap();
+        let longer = Window::after(cutoff(), BISHKEK, 1, 6, 18).unwrap();
         let longer = Outing::new(longer, &"run", &samples);
         assert_eq!(longer.temperature.unwrap_err().len(), 51);
         assert!(longer.gust.is_ok());

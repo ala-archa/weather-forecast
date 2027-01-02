@@ -17,7 +17,9 @@ use std::{fs, io, thread};
 
 use ala::config::{Loaded, ValleySettings, WindowEval};
 use ala::core::PastError;
-use ala::domain::{Geometry, Mode, Sha256Digest, StreamId, Timing, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{
+    Geometry, Mode, Sha256Digest, StreamId, Timing, UtcHour, UtcInstant, UtcOffset, UtcSecond,
+};
 use ala::ingest::{
     ControlPoint, IFS_COLUMN, IFS_ENSEMBLE, Kept, LabelError, OutingError, OutingInputs,
     OutingQuantity, label_window, past_errors, temperatures,
@@ -29,7 +31,7 @@ use ala::store::{
 };
 
 pub use self::evening::events_of;
-use self::evening::{COLD_PLACE, Plan, trial_of};
+use self::evening::{COLD_PLACE, Plan, check_zone, trial_of};
 pub use self::rain::{Step, rain_trial};
 pub use self::report::report;
 
@@ -53,7 +55,7 @@ pub fn start(
     settings: (WindowEval, Sha256Digest),
 ) -> Result<Sender<Closed>, Box<dyn Error>> {
     let clock = SharedClock::open(config)?;
-    let worker = Worker::new(config, settings);
+    let worker = Worker::new(config, settings)?;
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
         .name("outings".to_owned())
@@ -71,6 +73,7 @@ struct Worker {
     settings: WindowEval,
     settings_digest: Sha256Digest,
     trial: String,
+    local: UtcOffset,
     /// Of the measurements of the hut.
     stream: StreamId,
     /// Where the temperature is measured.
@@ -96,9 +99,11 @@ impl Worker {
     fn new(
         config: &Loaded<ValleySettings>,
         (settings, settings_digest): (WindowEval, Sha256Digest),
-    ) -> Self {
+    ) -> Result<Self, Box<dyn Error>> {
+        let local = config.project.utc_offset()?;
+        check_zone(&settings.experiment, local)?;
         let station = &config.project.station;
-        Self {
+        Ok(Self {
             root: config.node.root.clone(),
             mode: config.node.mode,
             trial: trial_of(settings.experiment.limits()),
@@ -107,7 +112,8 @@ impl Worker {
             stream: config.node.state_stream.clone(),
             hut: ControlPoint::hut(station.location(), station.elevation_m),
             quota_bytes: QUOTA_BYTES,
-        }
+            local,
+        })
     }
 
     fn report(&self, closed: Closed, now: impl Fn() -> Option<UtcInstant>) {
@@ -202,7 +208,8 @@ impl Worker {
         let mut kept = ForecastLog::open(&self.root.join(DIRECTORY))?;
         let age = self.settings.experiment.anchor_utc_hour - self.settings.experiment.init_utc_hour;
         let run = cutoff.checked_add(-i64::from(age))?.start();
-        let inputs = inputs((cutoff, snapshot), run, (&catalog, store), &mut kept, now)?;
+        let closed = ((cutoff, snapshot), self.local);
+        let inputs = inputs(closed, run, (&catalog, store), &mut kept, now)?;
         let past = match &inputs {
             Ok(inputs) => self.past(&inputs.inputs, &catalog, &kept)?,
             Err(_) => Vec::new(),
@@ -210,6 +217,7 @@ impl Worker {
         let before = outings.read(cutoff.checked_add(-DAY_H)?)?;
         let plan = Plan {
             cutoff,
+            local: self.local,
             settings: &self.settings.experiment,
             inputs: inputs.as_ref(),
             past: &past,
@@ -339,7 +347,7 @@ fn known(
 /// Keeps the values of the run and reads them back: the first set of the evening counts,
 /// even when the same code would find another one now.
 fn inputs(
-    (cutoff, snapshot): Closed,
+    ((cutoff, snapshot), local): (Closed, UtcOffset),
     run: UtcSecond,
     (catalog, store): (&Catalog, &SnapshotStore),
     log: &mut ForecastLog,
@@ -355,7 +363,7 @@ fn inputs(
     let Some(node) = node(&geometry) else {
         return Ok(Err("the grid has another node there".to_owned()));
     };
-    let found = match OutingInputs::read(&known, cutoff, run, (&geometry, node), store) {
+    let found = match OutingInputs::read(&known, (cutoff, local), run, (&geometry, node), store) {
         Ok(found) => found,
         Err(error @ OutingError::UnknownMember(..)) => return Ok(Err(error.to_string())),
         Err(error) => return Err(error.into()),

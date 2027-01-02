@@ -11,6 +11,9 @@ const ZONES: u32 = 60;
 /// How far from its central meridian a zone is used, in degrees. It is wider than the zone
 /// itself: an area near its edge has surroundings.
 const REACH: f64 = 4.5;
+/// The same for the nodes of a model, of which only the distances between them matter. They
+/// lie some degrees around the area and need not be in one zone with it.
+const MESH_REACH: f64 = 12.0;
 const MAX_LATITUDE: f64 = 84.0;
 const FALSE_EASTING: f64 = 500_000.0;
 const SCALE: f64 = 0.9996;
@@ -167,10 +170,19 @@ fn eccentricity() -> f64 {
 impl LonLat {
     /// The same point in metres of a zone.
     pub fn in_zone(self, zone: Zone) -> Result<Utm, ProjectionError> {
+        self.project(zone, (REACH, 0.0))
+    }
+
+    /// The same for a node of a model, also far from the zone and south of the equator.
+    pub(super) fn in_mesh(self, zone: Zone) -> Result<Utm, ProjectionError> {
+        self.project(zone, (MESH_REACH, -MAX_LATITUDE))
+    }
+
+    fn project(self, zone: Zone, (reach, south): (f64, f64)) -> Result<Utm, ProjectionError> {
         let Self { lon, lat } = self;
         let from_meridian = zone.from_meridian(lon);
         // Written so that NaN is refused as well.
-        let is_near = from_meridian.abs() <= REACH && (0.0..=MAX_LATITUDE).contains(&lat);
+        let is_near = from_meridian.abs() <= reach && (south..=MAX_LATITUDE).contains(&lat);
         if !is_near {
             return Err(ProjectionError::OutsideZone { lon, lat, zone });
         }

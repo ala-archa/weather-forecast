@@ -12,8 +12,10 @@ use std::path::Path;
 
 use ala::core::stations::{Drawing, interval, interval_by};
 use ala::core::{ColdCase, Learned, PastPair, Period, cold_risk, cold_spells, learned};
-use ala::domain::{UtcHour, UtcSecond};
+use ala::domain::{UtcHour, UtcOffset, UtcSecond};
 use serde::Deserialize;
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Series = BTreeMap<UtcHour, f64>;
@@ -380,7 +382,7 @@ fn parts(cases: &[(UtcHour, Case)]) -> Vec<(String, Vec<&Case>)> {
     for (hour, case) in cases {
         let month: String = hour.to_string().chars().take(7).collect();
         found.entry(month).or_default().push(case);
-        for part in Period::of(*hour) {
+        for part in Period::of(*hour, BISHKEK) {
             if matches!(part, Period::Day | Period::Night) {
                 found.entry(part.name().to_owned()).or_default().push(case);
             }

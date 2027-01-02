@@ -10,7 +10,7 @@ use ala::core::{Chances, EventLimits, Loss, MEMBERS, NoPart, Outing, Votes, Wind
 use ala::domain::{
     Access, FieldKey, FieldRecord, Geometry, HeightCorrection, Interval, Level, Mode, Origin,
     PhysicalKey, Sha256Digest, SourceUnit, Statistic, SurfaceNode, Timing, UtcHour, UtcInstant,
-    UtcSecond,
+    UtcOffset, UtcSecond,
 };
 use ala::ingest::{
     Absence, Difference, Excerpt, IFS_ENSEMBLE, IFS_GRID, OutingError, OutingInputs,
@@ -19,6 +19,8 @@ use ala::ingest::{
 use ala::store::{Admission, Available, Catalog, ForecastKey, ForecastLog, SnapshotStore};
 
 mod common;
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 /// Those of the specification and of its archive.
 const LIMITS: EventLimits = EventLimits {
@@ -179,7 +181,7 @@ impl Stand {
 
     fn try_read(&self, known: &[Available]) -> Result<OutingInputs, OutingError> {
         let place = (&self.geometry, NODE);
-        OutingInputs::read(known, cutoff(), hour(0), place, &self.store)
+        OutingInputs::read(known, (cutoff(), BISHKEK), hour(0), place, &self.store)
     }
 
     fn read(&self, known: &[Available]) -> OutingInputs {
@@ -188,7 +190,7 @@ impl Stand {
 }
 
 fn outing(inputs: &OutingInputs, days: u32, hours: u32) -> Outing {
-    let window = Window::after(cutoff(), days, 6, hours).unwrap();
+    let window = Window::after(cutoff(), BISHKEK, days, 6, hours).unwrap();
     Outing::new(window, &inputs.id, &inputs.samples())
 }
 
@@ -377,7 +379,7 @@ fn wrong_members_are_refused() {
         assert!(matches!(error, OutingError::UnknownMember(_, found) if found == member));
     }
     let place = (&stand.geometry, 3);
-    let error = OutingInputs::read(&whole, cutoff(), hour(0), place, &stand.store);
+    let error = OutingInputs::read(&whole, (cutoff(), BISHKEK), hour(0), place, &stand.store);
     assert!(matches!(error, Err(OutingError::UnknownNode(3))));
 }
 
@@ -459,7 +461,8 @@ fn one_physical_value_has_one_key() {
     assert_eq!(found, Some(Absence::Missing));
     let node = |node| {
         let place = (&stand.geometry, node);
-        let inputs = OutingInputs::read(&known, cutoff(), hour(0), place, &stand.store).unwrap();
+        let inputs =
+            OutingInputs::read(&known, (cutoff(), BISHKEK), hour(0), place, &stand.store).unwrap();
         let row = row(&inputs, 1, OutingQuantity::Temperature, at(36));
         (row.key.clone(), row.found.as_ref().unwrap().original)
     };
@@ -514,7 +517,7 @@ fn later_revision_does_not_change_the_old_cutoff() {
     let place = (&stand.geometry, NODE);
     let read = |known, lead_h| {
         let cutoff = hour(lead_h).try_into().unwrap();
-        OutingInputs::read(known, cutoff, hour(0), place, &stand.store)
+        OutingInputs::read(known, (cutoff, BISHKEK), hour(0), place, &stand.store)
     };
     let corrected = known(hour(13).try_into().unwrap());
     let inputs = read(&corrected, 13).unwrap();
@@ -673,7 +676,8 @@ fn kept_values_outlive_the_fields() {
     }
     let store = SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap();
     let place_there = (&stand.geometry, NODE);
-    let empty = OutingInputs::read(&known, cutoff(), hour(0), place_there, &store).unwrap();
+    let empty =
+        OutingInputs::read(&known, (cutoff(), BISHKEK), hour(0), place_there, &store).unwrap();
     assert!(empty.rows.iter().all(|row| row.found.is_err()));
 
     let mut log = ForecastLog::open(&stand.dir).unwrap();

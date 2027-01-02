@@ -17,7 +17,7 @@ use crate::core::{MEMBERS, NoPart, Part, Sample, Samples, Total, Window, amount_
 use crate::domain::{
     Access, FieldKey, Geometry, Interval, Level, PhysicalKey, RecordNameError, Sha256Digest,
     SourceId, SourceUnit, Statistic, SurfaceNode, TimeError, Timing, UtcHour, UtcInstant,
-    UtcSecond,
+    UtcOffset, UtcSecond,
 };
 use crate::store::{Available, ForecastError, SnapshotStore, StoreError};
 
@@ -229,7 +229,7 @@ impl OutingInputs {
     /// field has the deterministic run for it.
     pub fn read(
         known: &[Available],
-        cutoff: UtcHour,
+        (cutoff, local): (UtcHour, UtcOffset),
         run: UtcSecond,
         (geometry, node): (&Geometry, u32),
         store: &SnapshotStore,
@@ -269,7 +269,7 @@ impl OutingInputs {
             position,
             store,
         };
-        let supports = supports(cutoff, run)?;
+        let supports = supports((cutoff, local), run)?;
         let mut wanted: Vec<(OutingQuantity, Timing)> = Vec::new();
         for one in &supports {
             if !wanted.contains(&(one.quantity, one.timing)) {
@@ -429,13 +429,16 @@ fn field_key(
 
 /// Uses of the fields of a run by the outings after a cutoff, by the day and the
 /// quantity. The reserve of the last day is beyond the horizon and has none.
-fn supports(cutoff: UtcHour, run: UtcSecond) -> Result<Vec<Support>, TimeError> {
+fn supports(
+    (cutoff, local): (UtcHour, UtcOffset),
+    run: UtcSecond,
+) -> Result<Vec<Support>, TimeError> {
     let total = |end: UtcSecond| -> Result<Timing, TimeError> {
         Ok(Timing::Over(Interval::new(run, end)?, Statistic::Sum))
     };
     let mut all = Vec::new();
     for days in 1..=DAYS {
-        let window = |hours| Window::after(cutoff, days, START_LOCAL_HOUR, hours);
+        let window = |hours| Window::after(cutoff, local, days, START_LOCAL_HOUR, hours);
         let Some(main) = window(MAIN_H) else {
             continue;
         };

@@ -941,7 +941,7 @@ fn stations_are_polled_again_and_again() {
             move |_: &String| (status, String::new()),
         );
         let poller = Poller::new(
-            wis2::Node::new(&site.url).unwrap(),
+            wis2::Node::new(&site.url, wis2::stations(None)).unwrap(),
             Arc::clone(&valley.shared.downloader),
             SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap(),
             Stations::open(&stand.dir, Mode::Shadow).unwrap(),

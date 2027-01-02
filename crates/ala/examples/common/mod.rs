@@ -9,7 +9,9 @@ use std::fs;
 use std::path::Path;
 
 use ala::core::{MEMBERS, Outing, Window};
-use ala::domain::{UtcHour, UtcSecond};
+use ala::domain::{UtcHour, UtcOffset, UtcSecond};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub type Row = BTreeMap<String, String>;
@@ -110,7 +112,7 @@ impl Models {
         };
         // Temperature is there from earlier than the others, so each may be absent alone.
         Ok(Outing {
-            window: Window::after(cutoff, lead, 6, hours).ok_or("no such window")?,
+            window: Window::after(cutoff, BISHKEK, lead, 6, hours).ok_or("no such window")?,
             temperature: cut(temperature, first, blocks + 1, 1.0).ok_or_else(Vec::new),
             gust: cut(wind, first + 1, blocks, 1.0).ok_or_else(Vec::new),
             water: cut(water, first + 1, blocks, 10_800.0).ok_or_else(Vec::new),

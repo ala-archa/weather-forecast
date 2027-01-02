@@ -154,9 +154,10 @@ fn judged(
     }
     // The errors of the month before the first forecast belong to its control.
     let site = hut_series(config, &model.variant, (model.from, at))?;
+    let local = config.project.utc_offset()?;
     let mut text = describe(model)?;
     for &lead in model.lines.keys() {
-        let Some(found) = model.judge(&site, lead, at) else {
+        let Some(found) = model.judge(&site, lead, at, local) else {
             writeln!(text, "+{lead} h: no control")?;
             continue;
         };

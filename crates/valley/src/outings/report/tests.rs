@@ -15,6 +15,7 @@ use super::*;
 /// day, the first of December.
 const FIRST: &str = "2026-11-30T12:00:00Z";
 const HOUR_S: i64 = 3600;
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 const RAW: &str = "ifs_ens025/raw";
 const T21: &str = "ifs_ens025/t21";
 const EITHER: &str = "wind_or_cold";
@@ -117,11 +118,11 @@ impl Stand {
         seconds: i64,
     ) {
         let cutoff = evening(number);
-        let mut entries = plan(cutoff, &self.settings.0);
+        let mut entries = plan((cutoff, BISHKEK), &self.settings.0);
         for entry in &mut entries {
             match entry {
                 OutingEntry::Forecast(one) if one.target.candidate != REGION => {
-                    let slot = Slot::of(one);
+                    let slot = Slot::of(one, BISHKEK);
                     let date = number + i64::from(one.days);
                     let method = one.target.candidate.as_str();
                     let share = told(method, event_name(&one.target), date, slot);

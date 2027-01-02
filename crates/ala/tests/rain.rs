@@ -7,13 +7,15 @@ use ala::core::{
     Chances, DriftWay, Loss, MEMBERS, Outing, RainFit, RegionChances, Votes, Window, is_signal,
     mark_weight,
 };
-use ala::domain::{Sha256Digest, UtcHour, UtcSecond};
+use ala::domain::{Sha256Digest, UtcHour, UtcOffset, UtcSecond};
 use ala::ingest::wis2::MARK_VERSION;
 use ala::ingest::{EnsembleId, FitKey, FitSet, FitSetError, NoFit, RunChoice};
 
 mod archive;
 
 use archive::{Archive, Factors, LIMITS, has, table};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const CUT: f64 = 0.2;
 
@@ -25,7 +27,7 @@ fn cutoff() -> UtcHour {
 fn quiet() -> Outing {
     let row = |value: f64, count| vec![vec![value; count]; usize::from(MEMBERS)];
     Outing {
-        window: Window::after(cutoff(), 1, 6, 12).unwrap(),
+        window: Window::after(cutoff(), BISHKEK, 1, 6, 12).unwrap(),
         temperature: Ok(row(0.0, 5)),
         gust: Ok(row(0.0, 4)),
         water: Ok(row(0.0, 4)),
@@ -221,7 +223,7 @@ fn id() -> EnsembleId {
 }
 
 fn key(days: u32, hours: u32) -> FitKey {
-    let window = Window::after(cutoff(), days, 6, hours).unwrap();
+    let window = Window::after(cutoff(), BISHKEK, days, 6, hours).unwrap();
     FitKey::new(&id(), RunChoice::Fixed, days, window, MARK_VERSION)
 }
 

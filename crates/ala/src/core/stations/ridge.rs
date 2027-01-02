@@ -11,7 +11,7 @@ use super::control::{Control, controls};
 use super::site::Site;
 use super::trial::{Duel, Judged, judge};
 use super::{GAP_H, LEADS, is_enough};
-use crate::domain::{Sha256Digest, UtcHour};
+use crate::domain::{Sha256Digest, UtcHour, UtcOffset};
 
 /// Changes whenever a fact is added, moved or found in another way.
 pub const FACTS_VERSION: u32 = 1;
@@ -324,7 +324,7 @@ impl Trained {
     /// Compares the model with its control at the cutoffs after the training and the gap,
     /// out of what is known at `at`. Where the model has no answer the control stays.
     /// Nothing for a lead without a line or a control.
-    pub fn judge(&self, site: &Site, lead: u32, at: UtcHour) -> Option<Judged> {
+    pub fn judge(&self, site: &Site, lead: u32, at: UtcHour, local: UtcOffset) -> Option<Judged> {
         self.lines.get(&lead)?;
         let control = self.controls.get(&lead)?.method;
         let from = self.until.checked_add(GAP_H).ok()?;
@@ -347,7 +347,7 @@ impl Trained {
         };
         let cutoffs = from.range(count).into_iter().flatten();
         let duels: Vec<Duel> = cutoffs.filter_map(duel).collect();
-        Some(judge(from, &duels, &site.measured(at)))
+        Some(judge(from, &duels, &site.measured(at), local))
     }
 
     /// Correction of a forecast that was made after the training and a gap. Absent when a
@@ -370,6 +370,8 @@ mod tests {
     use super::super::site::{Measured, Told, Version};
     use super::*;
     use crate::domain::UtcInstant;
+
+    const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
     const LEAD: u32 = 3;
     const HOURS: i64 = 45 * 24;
@@ -473,7 +475,7 @@ mod tests {
             model.controls.keys().collect::<Vec<_>>(),
             model.lines.keys().collect::<Vec<_>>()
         );
-        let judged = model.judge(&site, LEAD, hour(HOURS)).unwrap();
+        let judged = model.judge(&site, LEAD, hour(HOURS), BISHKEK).unwrap();
         // The cutoffs from the gap on whose targets are known.
         assert_eq!(judged.hours as i64, HOURS - UNTIL - 96 - 3);
         let (own, control) = judged.mae.unwrap();
@@ -483,8 +485,8 @@ mod tests {
             judged.decision,
             crate::core::stations::Decision::Insufficient
         );
-        assert_eq!(model.judge(&site, 6, hour(HOURS)), None);
-        let early = model.judge(&site, LEAD, hour(UNTIL + 96)).unwrap();
+        assert_eq!(model.judge(&site, 6, hour(HOURS), BISHKEK), None);
+        let early = model.judge(&site, LEAD, hour(UNTIL + 96), BISHKEK).unwrap();
         assert_eq!((early.hours, early.mae), (0, None));
 
         // It is the one that was kept, whatever would be the best now.
@@ -494,11 +496,11 @@ mod tests {
             _ => Simple::Raw,
         };
         kept.method = other;
-        let again = model.judge(&site, LEAD, hour(HOURS)).unwrap();
+        let again = model.judge(&site, LEAD, hour(HOURS), BISHKEK).unwrap();
         assert_ne!(again.mae.unwrap().1, control);
         model.controls.get_mut(&LEAD).unwrap().method = Simple::Month;
         let control = model
-            .judge(&site, LEAD, hour(HOURS))
+            .judge(&site, LEAD, hour(HOURS), BISHKEK)
             .unwrap()
             .mae
             .unwrap()
@@ -506,10 +508,10 @@ mod tests {
 
         // Where the model has nothing to say the control stays.
         model.lines.get_mut(&LEAD).unwrap().series.clear();
-        let silent = model.judge(&site, LEAD, hour(HOURS)).unwrap();
+        let silent = model.judge(&site, LEAD, hour(HOURS), BISHKEK).unwrap();
         assert_eq!(silent.mae, Some((control, control)));
         model.controls.clear();
-        assert_eq!(model.judge(&site, LEAD, hour(HOURS)), None);
+        assert_eq!(model.judge(&site, LEAD, hour(HOURS), BISHKEK), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 
 use ala::domain::{Quality, SourceId, StationSample, StationSeries, UtcInstant};
-use ala::ingest::wis2::STATIONS;
+use ala::ingest::wis2::name_of;
 
 use crate::stations::{AnswerError, Question, Samples};
 
@@ -148,15 +148,11 @@ fn parse(
     {
         return Err(AnswerError::Contents("a text is too long or not a text"));
     }
-    let station = STATIONS
-        .iter()
-        .find(|one| one.wigos == of.wigos_station_identifier)
-        .ok_or(AnswerError::Contents("a station is not known"))?;
     // Not always the height of the ground: for the pressure it is that of the barometer.
     let height = feature.geometry.coordinates.get(2);
     let series = StationSeries {
         source: source.clone(),
-        station: station.site.name.to_owned(),
+        station: name_of(&of.wigos_station_identifier).to_owned(),
         channel: of.wigos_station_identifier,
         host: String::new(),
         device: height.map_or(String::new(), |height| format!("{height} m")),

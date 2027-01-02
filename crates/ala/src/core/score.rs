@@ -3,10 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::domain::{UtcHour, UtcSecond};
-
-/// Bishkek has had no other time since 2005.
-const LOCAL_S: i64 = 6 * 3600;
+use crate::domain::{UtcHour, UtcOffset};
 
 /// How far ahead a forecast looks. Leads counted from different times are not comparable
 /// and never come into one group.
@@ -53,7 +50,7 @@ impl Lead {
     }
 }
 
-/// Part of the day or of the year in Bishkek.
+/// Part of the day or of the year by the clock of the place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Period {
     All,
@@ -84,15 +81,13 @@ impl Period {
     }
 
     /// All periods that an hour belongs to.
-    pub fn of(hour: UtcHour) -> [Self; 3] {
-        let local = hour.start().unix() + LOCAL_S;
-        let part = match local.rem_euclid(86_400) / 3600 {
+    pub fn of(hour: UtcHour, local: UtcOffset) -> [Self; 3] {
+        let part = match local.second_of_day(hour.start()) / 3600 {
             9..=16 => Self::Day,
             0..=5 | 21..=23 => Self::Night,
             _ => Self::Twilight,
         };
-        let date = UtcSecond::from_unix(local).map(|local| local.to_string());
-        let season = match date.as_deref().unwrap_or_default().get(5..7) {
+        let season = match local.date(hour.start()).get(5..7) {
             Some("03" | "04" | "05") => Self::Spring,
             Some("06" | "07" | "08") => Self::Summer,
             Some("09" | "10" | "11") => Self::Autumn,
@@ -162,7 +157,11 @@ pub struct Errors {
     pub rmse: f64,
 }
 
-pub fn score<'a>(sample: SampleKind, cases: impl IntoIterator<Item = &'a Case>) -> Score {
+pub fn score<'a>(
+    sample: SampleKind,
+    cases: impl IntoIterator<Item = &'a Case>,
+    local: UtcOffset,
+) -> Score {
     let mut score = Score::default();
     let mut targets = BTreeSet::new();
     let (mut errors, mut control_errors) = (Vec::new(), Vec::new());
@@ -186,7 +185,7 @@ pub fn score<'a>(sample: SampleKind, cases: impl IntoIterator<Item = &'a Case>) 
         control_errors.push(control - truth);
         targets.insert(case.target);
     }
-    let local_day = |hour: &UtcHour| (hour.start().unix() + LOCAL_S).div_euclid(86_400);
+    let local_day = |hour: &UtcHour| local.day(hour.start());
     score.pairs = errors.len();
     score.targets = targets.len();
     score.days = targets.iter().map(local_day).collect::<BTreeSet<_>>().len();
@@ -213,6 +212,8 @@ fn summary(errors: &[f64]) -> Option<Errors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
     fn hour(text: &str) -> UtcHour {
         format!("{text}:00:00Z").parse().unwrap()
@@ -254,15 +255,46 @@ mod tests {
             ("00", Twilight),
         ] {
             assert_eq!(
-                Period::of(hour(&format!("2026-07-10T{utc}")))[1],
+                Period::of(hour(&format!("2026-07-10T{utc}")), BISHKEK)[1],
                 part,
                 "{utc}"
             );
         }
-        assert_eq!(Period::of(hour("2027-02-28T17")), [All, Night, Winter]);
-        assert_eq!(Period::of(hour("2027-02-28T18")), [All, Night, Spring]);
-        assert_eq!(Period::of(hour("2026-08-31T18"))[2], Autumn);
-        assert_eq!(Period::of(hour("2026-05-31T18"))[2], Summer);
+        assert_eq!(
+            Period::of(hour("2027-02-28T17"), BISHKEK),
+            [All, Night, Winter]
+        );
+        assert_eq!(
+            Period::of(hour("2027-02-28T18"), BISHKEK),
+            [All, Night, Spring]
+        );
+        assert_eq!(Period::of(hour("2026-08-31T18"), BISHKEK)[2], Autumn);
+        assert_eq!(Period::of(hour("2026-05-31T18"), BISHKEK)[2], Summer);
+    }
+
+    #[test]
+    fn periods_and_days_follow_the_clock_of_another_place() {
+        use Period::*;
+        let kathmandu = UtcOffset::from_minutes(345);
+        // 08:45, 09:45, 16:45, 20:45 and 23:45 there.
+        for (utc, part) in [
+            ("03", Twilight),
+            ("04", Day),
+            ("11", Day),
+            ("15", Twilight),
+            ("18", Night),
+        ] {
+            let found = Period::of(hour(&format!("2026-08-31T{utc}")), kathmandu);
+            assert_eq!(found, [All, part, Summer], "{utc}");
+        }
+        assert_eq!(Period::of(hour("2026-08-31T19"), kathmandu)[2], Autumn);
+        let west = UtcOffset::from_minutes(-300);
+        assert_eq!(Period::of(hour("2026-09-01T04"), west)[2], Summer);
+
+        let known = Some(1.0);
+        let cases = ["2026-12-30T17", "2026-12-30T18"].map(|one| case(one, [known; 3]));
+        let days = |local| score(SampleKind::Paired, &cases, local).days;
+        assert_eq!([BISHKEK, kathmandu, west].map(days), [2, 1, 1]);
     }
 
     fn case(target: &str, [forecast, control, truth]: [Option<f64>; 3]) -> Case {
@@ -282,7 +314,7 @@ mod tests {
             case("2026-12-30T18", [None, Some(4.0), Some(0.0)]),
         ];
         let of = |sample| {
-            let one = score(sample, &cases);
+            let one = score(sample, &cases, BISHKEK);
             let mae = |errors: Option<Errors>| errors.unwrap().mae;
             let errors = (mae(one.errors), mae(one.control_errors));
             (one.pairs, one.control_returns, errors)
@@ -305,7 +337,7 @@ mod tests {
             case("2026-12-30T20", [known, known, None]),
         ];
         for sample in SampleKind::ALL {
-            let found = score(sample, &cases);
+            let found = score(sample, &cases, BISHKEK);
             let counts = (found.planned, found.truths, found.forecasts, found.controls);
             assert_eq!(counts, (6, 5, 5, 4));
             assert_eq!((found.pairs, found.targets, found.days), (3, 2, 2));
@@ -316,7 +348,7 @@ mod tests {
             assert!((errors.p90 - 2.6).abs() < 1e-12);
             assert!((errors.rmse - (10.0_f64 / 3.0).sqrt()).abs() < 1e-12);
             assert_eq!(found.control_errors.unwrap().mae, 0.0);
-            assert_eq!(score(sample, &cases[3..]).errors, None);
+            assert_eq!(score(sample, &cases[3..], BISHKEK).errors, None);
         }
     }
 }

@@ -65,7 +65,7 @@ impl Mesh {
             (Layout::Scattered { .. }, Some(first)) => {
                 // Only the distances matter, so it need not be the zone of the product.
                 let zone = Zone::containing(first.lon);
-                let flat = nodes.iter().map(|node| node.in_zone(zone));
+                let flat = nodes.iter().map(|node| node.in_mesh(zone));
                 flat.collect::<Result<_, _>>()?
             }
             _ => Vec::new(),
@@ -87,7 +87,7 @@ impl Mesh {
             Layout::Regular { step_deg } => self.bilinear(place, step_deg),
             Layout::Scattered { step_m } => {
                 let zone = self.flat.first()?.zone;
-                self.triangle(place.in_zone(zone).ok()?, step_m)
+                self.triangle(place.in_mesh(zone).ok()?, step_m)
             }
         }
     }

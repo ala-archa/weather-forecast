@@ -124,6 +124,7 @@ pub fn verdicts(found: &Findings) -> Vec<(String, Verdict)> {
             wind: &cases(1, "wind"),
             cold: &cases(1, "cold"),
             later: [&cases(2, "wind_or_cold"), &cases(3, "wind_or_cold")],
+            local: found.offset,
         });
         (name.to_owned(), verdict)
     };

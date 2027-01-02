@@ -8,7 +8,7 @@ use ala::core::{
 };
 use ala::domain::{
     Access, FieldKey, FieldRecord, Level, PhysicalKey, Sha256Digest, SourceUnit, SurfaceNode,
-    Timing, UtcHour, UtcInstant, UtcSecond,
+    Timing, UtcHour, UtcInstant, UtcOffset, UtcSecond,
 };
 use ala::ingest::{
     Absence, DriftPlace, EnsembleId, Found, IFS_ENSEMBLE, IFS_GRID, Kept, OutingInputs,
@@ -20,6 +20,8 @@ mod archive;
 
 use archive::{Archive, LIMITS, Table, has, is_near, table};
 
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
+
 const DAY_S: i64 = 24 * 3600;
 
 fn cutoff() -> UtcHour {
@@ -27,7 +29,7 @@ fn cutoff() -> UtcHour {
 }
 
 fn window(cutoff: UtcHour, days: u32) -> Window {
-    Window::after(cutoff, days, 6, 12).unwrap()
+    Window::after(cutoff, BISHKEK, days, 6, 12).unwrap()
 }
 
 fn before(time: UtcSecond, days: i64) -> UtcSecond {

@@ -24,7 +24,9 @@ use std::process::ExitCode;
 use serde_json::Value;
 
 use ala::config::{Algorithm, ConfigError, Loaded, ValleySettings};
-use ala::domain::{Seq, Sha256Digest, SourceId, StreamId, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{
+    Seq, Sha256Digest, SourceId, StreamId, UtcHour, UtcInstant, UtcOffset, UtcSecond,
+};
 use ala::ingest::{
     Arrivals, ControlPoint, LabelError, Truth, is_strict, label_window, temperatures,
 };
@@ -193,6 +195,8 @@ type Known = (Truth, Option<bool>);
 
 /// Everything that a report is made of.
 struct Findings {
+    /// Tells the dates and the hours of the day.
+    local: UtcOffset,
     /// In the order of the report, the control first.
     methods: Vec<String>,
     /// Those of the journal, the control first.
@@ -332,6 +336,7 @@ fn find(
     let others: Vec<String> = others.into_iter().map(str::to_owned).collect();
     let control = || [control.to_owned()].into_iter();
     Ok(Findings {
+        local: config.project.utc_offset()?,
         methods: control().chain(families).chain(others.clone()).collect(),
         variants: control().chain(others).collect(),
         cutoffs: span.cutoffs()?,

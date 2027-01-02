@@ -12,9 +12,11 @@ use ala::core::stations::{
     Split, Told, Version, Ways, Withheld, carried, conclude, daily_change, judge, learn, own,
     regional, relation, ways, without_cycle,
 };
-use ala::domain::{Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{Sha256Digest, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 use ala::geo::LonLat;
 use ala::ingest::{ControlPoint, control_points};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -141,7 +143,7 @@ fn t15_regional_errors_at_withheld_stations() {
             let withheld = Withheld::Station(place.id);
             let of = regional(&places, withheld, lead, split, &cutoffs, archive.as_of);
             assert_eq!(of.len(), 1);
-            let judged = judge(split.from, &of[0].duels, &measured);
+            let judged = judge(split.from, &of[0].duels, &measured, BISHKEK);
             assert!(of[0].factor.unwrap() > 0.0);
             assert_eq!(judged.decision, Decision::Insufficient);
             // The error of the model is common to the stations, and so is its removal.
@@ -242,7 +244,7 @@ fn t15_errors_of_the_stations_are_related() {
     let daily = [(1161, 0.356), (1161, 0.388), (1161, 0.365)];
     assert_eq!(of(changed(daily_change)), daily);
     let cycle = [(1278, 0.295), (1278, 0.342), (1278, 0.323)];
-    assert_eq!(of(changed(without_cycle)), cycle);
+    assert_eq!(of(changed(|values| without_cycle(values, BISHKEK))), cycle);
     // Without any change two of the three may as well be zero.
     let low = changed(Hourly::clone).map(|(.., (low, _))| low > 0.0);
     assert_eq!(low, [false, true, false]);
@@ -315,7 +317,7 @@ fn t15_neighbour_beside_the_hut_wins_nothing() {
             let (instrument, ways) = tried(&archive, near, lead, None);
             // Golubin has taught only with the instrument that was replaced since.
             assert_eq!(instrument, Some(1));
-            judge(from, &question.duels(&ways), &measured)
+            judge(from, &question.duels(&ways), &measured, BISHKEK)
         })
     };
     use Decision::{Insufficient, Worse};
@@ -367,7 +369,12 @@ fn t15_neighbour_instead_of_the_hut_is_not_proved() {
         LEADS.map(|lead| {
             let (_, ways) = tried(&archive, near, lead, Some(outage));
             assert!(ways.iter().all(|one| one.own.cutoff > from));
-            judge(from, &Question::RemoteOverControl.duels(&ways), &measured)
+            judge(
+                from,
+                &Question::RemoteOverControl.duels(&ways),
+                &measured,
+                BISHKEK,
+            )
         })
     };
     for near in 1..4 {
@@ -401,7 +408,7 @@ fn t15_usual_error_of_the_hut_does_not_suit_all_stations() {
                 let hut = places[0].site;
                 let found = carried(hut, place.site, lead, split, &cutoffs, archive.as_of);
                 let measured = place.site.measured(archive.as_of);
-                judge(split.from, &found[part].duels, &measured)
+                judge(split.from, &found[part].duels, &measured, BISHKEK)
             };
             let judged: Vec<Judged> = places[1..].iter().map(of).collect();
             let dates = if lead == 24 { 10 } else { 11 };

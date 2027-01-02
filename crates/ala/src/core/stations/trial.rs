@@ -8,7 +8,7 @@ use super::blocks::interval;
 use super::day;
 use crate::core::cold::{COLD_C, ColdCase, cold_risk, cold_spells};
 use crate::core::score::Period;
-use crate::domain::UtcHour;
+use crate::domain::{UtcHour, UtcOffset};
 
 /// Independent dates and complete cold spells that an answer needs.
 const LEAST_DATES: usize = 30;
@@ -83,7 +83,12 @@ impl Judged {
 
 /// Compares two methods in the hours of a trial that has begun at `from`. The spells come
 /// from all measurements of the place.
-pub fn judge(from: UtcHour, duels: &[Duel], measured: &BTreeMap<UtcHour, f64>) -> Judged {
+pub fn judge(
+    from: UtcHour,
+    duels: &[Duel],
+    measured: &BTreeMap<UtcHour, f64>,
+    local: UtcOffset,
+) -> Judged {
     let cases: Vec<_> = duels.iter().map(|one| (one.target, one.loss())).collect();
     let (blocks, interval) = interval(from, &cases, |losses| {
         mean(losses.iter().map(|loss| **loss))
@@ -105,7 +110,7 @@ pub fn judge(from: UtcHour, duels: &[Duel], measured: &BTreeMap<UtcHour, f64>) -
     let is_even = [Period::Day, Period::Night].into_iter().all(|period| {
         let part = duels
             .iter()
-            .filter(|one| Period::of(one.target).contains(&period));
+            .filter(|one| Period::of(one.target, local).contains(&period));
         let part: Vec<Duel> = part.copied().collect();
         errors(&part, f64::abs)
             .is_none_or(|(method, control)| method <= control * (1.0 + LARGEST_LOSS))
@@ -184,6 +189,8 @@ fn risks(duels: &[Duel], measured: &BTreeMap<UtcHour, f64>, limit: f64) -> [Risk
 mod tests {
     use super::*;
 
+    const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
+
     fn hour(number: i64) -> UtcHour {
         let first: UtcHour = "2026-12-01T00:00:00Z".parse().unwrap();
         first.checked_add(number).unwrap()
@@ -220,7 +227,7 @@ mod tests {
             }
         };
         let duels: Vec<_> = (0..days * 24).map(duel).collect();
-        judge(hour(0), &duels, &measured.collect())
+        judge(hour(0), &duels, &measured.collect(), BISHKEK)
     }
 
     #[test]
@@ -233,7 +240,7 @@ mod tests {
         assert_eq!(found.interval, Some((-0.5, -0.5)));
         assert_eq!(found.decision, Decision::Passed);
         assert_eq!(trial(29, |_| (0.5, 1.0)).decision, Decision::Insufficient);
-        assert_eq!(judge(hour(0), &[], &BTreeMap::new()).mae, None);
+        assert_eq!(judge(hour(0), &[], &BTreeMap::new(), BISHKEK).mae, None);
     }
 
     #[test]
@@ -285,6 +292,20 @@ mod tests {
             )),
             Decision::Passed
         );
+        // The same worse hours are not a part of the day where the sun is elsewhere.
+        let truths: BTreeMap<_, _> = (-1..=720).map(|one| (hour(one), truth(one))).collect();
+        let duels = (0..720).map(|one| Duel {
+            target: hour(one),
+            method: truth(one) - if day(one) { 1.06 } else { 0.1 },
+            control: truth(one) - 1.0,
+            truth: truth(one),
+        });
+        let duels: Vec<_> = duels.collect();
+        let at = |minutes| {
+            let local = UtcOffset::from_minutes(minutes);
+            judge(hour(0), &duels, &truths, local).decision
+        };
+        assert_eq!([at(360), at(-60)], [Decision::Refused, Decision::Passed]);
         // Nothing can be better than a control without errors.
         assert_eq!(of(|_| (0.0, 0.0)), Decision::Refused);
     }

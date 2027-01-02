@@ -60,6 +60,13 @@ pub const STATIONS: &[Station] = &[
     ),
 ];
 
+/// What the reports of a station are kept under. Another name would begin another series,
+/// so it is not a setting: a station that is not in the list above has only its WIGOS one.
+pub fn name_of(wigos: &str) -> &str {
+    let known = STATIONS.iter().find(|one| one.wigos == wigos);
+    known.map_or(wigos, |one| one.site.name)
+}
+
 const fn station(
     wigos: &'static str,
     (name, latitude, longitude): (&'static str, f64, f64),

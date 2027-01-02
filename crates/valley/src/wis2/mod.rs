@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 use ala::domain::{Reading, SourceId, UtcInstant};
-use ala::ingest::wis2::{STATIONS, WIS2, check_snow_depth, precipitation, read};
+use ala::ingest::wis2::{STATIONS, WIS2, check_snow_depth, name_of, precipitation, read};
 use ala::store::{KnownSample, KnownSeries, StationWindow};
 
 use crate::download::Form;
@@ -24,14 +24,21 @@ const HOUR_S: i64 = 3600;
 const DAY_S: i64 = 24 * HOUR_S;
 const NANOS_PER_HOUR: f64 = 3600e9;
 
+/// Stations to be asked: those of the settings or the usual ones.
+pub fn stations(chosen: Option<&[String]>) -> Vec<String> {
+    let usual = || STATIONS.iter().map(|one| one.wigos.to_owned()).collect();
+    chosen.map_or_else(usual, <[String]>::to_vec)
+}
+
 pub struct Node {
     url: Url,
+    stations: Vec<String>,
 }
 
 impl Node {
-    pub fn new(host: &str) -> Result<Self, url::ParseError> {
+    pub fn new(host: &str, stations: Vec<String>) -> Result<Self, url::ParseError> {
         let url = Url::parse(host)?.join(PATH)?;
-        Ok(Self { url })
+        Ok(Self { url, stations })
     }
 }
 
@@ -50,10 +57,8 @@ impl Network for Node {
     };
 
     fn channels(&self, _: StationWindow) -> BTreeMap<String, BTreeSet<String>> {
-        let stations = STATIONS.iter();
-        stations
-            .map(|one| (one.wigos.to_owned(), BTreeSet::new()))
-            .collect()
+        let stations = self.stations.iter();
+        stations.map(|one| (one.clone(), BTreeSet::new())).collect()
     }
 
     /// No filter by the name of a field: the node then forgets that of the station.
@@ -80,13 +85,13 @@ impl Network for Node {
 
 /// Tells how many reports every station has sent and what cannot be used of them. No
 /// values, only their numbers.
-pub fn summary(known: &KnownSeries, _: StationWindow) -> Vec<String> {
+pub fn summary(stations: &[String], known: &KnownSeries) -> Vec<String> {
     let mut lines = Vec::new();
-    for station in STATIONS {
-        let name = format!("{} {}", station.site.name, station.wigos);
+    for station in stations {
+        let name = format!("{} {station}", name_of(station));
         let mut times = BTreeSet::<UtcInstant>::new();
         let (mut impossible, mut sums, mut endless, mut odd_snow) = (0, 0, 0, 0);
-        for (series, samples) in known.iter().filter(|(one, _)| one.channel == station.wigos) {
+        for (series, samples) in known.iter().filter(|(one, _)| one.channel == *station) {
             let has_come =
                 |one: &&KnownSample| one.sample.value.is_some() || one.sample.text.is_some();
             let samples: Vec<_> = samples.iter().filter(has_come).collect();

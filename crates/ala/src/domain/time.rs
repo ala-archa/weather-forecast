@@ -10,6 +10,7 @@ use time::format_description::well_known::Rfc3339;
 use super::text::serde_as_text;
 
 const SECONDS_PER_HOUR: i64 = 3600;
+const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 /// 0000-01-01T00:00:00Z.
 const MIN_UNIX: i64 = -62_167_219_200;
@@ -275,6 +276,40 @@ impl FromStr for UtcHour {
 }
 
 serde_as_text!(UtcSecond, UtcInstant, UtcHour);
+
+/// How far the clocks of a place are ahead of UTC, always the same. Everything is kept in
+/// UTC, this only tells the dates and the hours of the day of the people there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtcOffset {
+    minutes: i32,
+}
+
+impl UtcOffset {
+    pub const fn from_minutes(minutes: i32) -> Self {
+        Self { minutes }
+    }
+
+    pub fn seconds(self) -> i64 {
+        i64::from(self.minutes) * 60
+    }
+
+    /// Number of the local date.
+    pub fn day(self, time: UtcSecond) -> i64 {
+        (time.0 + self.seconds()).div_euclid(SECONDS_PER_DAY)
+    }
+
+    /// Since the local midnight.
+    pub fn second_of_day(self, time: UtcSecond) -> i64 {
+        (time.0 + self.seconds()).rem_euclid(SECONDS_PER_DAY)
+    }
+
+    /// The local date as YYYY-MM-DD, empty at the ends of the calendar.
+    pub fn date(self, time: UtcSecond) -> String {
+        let local = time.checked_add(self.seconds());
+        let text = local.map(|local| local.to_string()).unwrap_or_default();
+        text.get(..10).unwrap_or_default().to_owned()
+    }
+}
 
 /// Non-empty time span `(start, end]` of a sum, mean or maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -571,5 +606,22 @@ mod tests {
         assert_eq!(Interval::new(a, a), Err(TimeError::EmptyInterval));
         assert_eq!(Interval::new(b, a), Err(TimeError::EmptyInterval));
         assert_eq!(Interval::ending_at(a, 0), Err(TimeError::EmptyInterval));
+    }
+
+    #[test]
+    fn local_dates_follow_the_offset() {
+        let time: UtcSecond = "2026-12-31T18:15:00Z".parse().unwrap();
+        let of = |minutes| {
+            let local = UtcOffset::from_minutes(minutes);
+            (local.date(time), local.second_of_day(time))
+        };
+        assert_eq!(of(360), ("2027-01-01".to_owned(), 900));
+        assert_eq!(of(345), ("2027-01-01".to_owned(), 0));
+        assert_eq!(of(344), ("2026-12-31".to_owned(), 86_340));
+        assert_eq!(of(-300), ("2026-12-31".to_owned(), 13 * 3600 + 900));
+        let day = |minutes| UtcOffset::from_minutes(minutes).day(time);
+        assert_eq!(day(360), day(0) + 1);
+        let last = UtcSecond::from_unix(MAX_UNIX).unwrap();
+        assert_eq!(UtcOffset::from_minutes(1).date(last), "");
     }
 }

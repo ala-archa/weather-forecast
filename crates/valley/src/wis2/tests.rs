@@ -104,7 +104,7 @@ fn node_with(features: Vec<Value>) -> (Emulator<Asked>, Shared) {
 }
 
 fn server(name: &str, node: &Emulator<Asked>) -> Valley<Node> {
-    Valley::new(name, Node::new(&node.url).unwrap())
+    Valley::new(name, Node::new(&node.url, stations(None)).unwrap())
 }
 
 fn fixture() -> Vec<Value> {
@@ -342,7 +342,7 @@ fn archive_comes_through_whole() {
         [instant("2026-12-22T06:00:00Z")].into()
     );
 
-    let lines = summary(&known, (second(first), second(last)));
+    let lines = summary(&stations(None), &known);
     let expected = "692 reports, longest pause 72.0 h, last 2026-12-29T21:00:00Z, \
                     32 sums of precipitation, 0 without their length, 0 impossible values, \
                     1 doubtful depths of snow";
@@ -1013,4 +1013,52 @@ fn truth_of_the_archive_is_counted_once() {
     let counted = availability(&truths).remove(&id).unwrap();
     assert_eq!(counted.usable, 7);
     assert_eq!(counted.refused, [(Refusal::NoSample, 17)].into());
+}
+
+/// The series of the journal are told apart by these names as well.
+#[test]
+fn chosen_stations_are_asked_instead_of_the_usual_ones() {
+    const OTHER: &str = "0-20000-0-36974";
+    assert_eq!(
+        stations(None)
+            .iter()
+            .map(|one| name_of(one))
+            .collect::<Vec<_>>(),
+        ["Ala-Archa", "Baytik", "Bishkek", "Teo-Ashuu"]
+    );
+    let chosen = [OTHER.to_owned(), ALA_ARCHA.to_owned()];
+    let mut features = fixture();
+    let theirs = features.clone().into_iter().map(|one| {
+        let text = one.to_string().replace("38486", "36974");
+        let text = text.replace("0-417-0-36974", OTHER);
+        serde_json::from_str::<Value>(&text).unwrap()
+    });
+    features.extend(theirs.collect::<Vec<_>>());
+    let (node, _) = node_with(features);
+    let network = Node::new(&node.url, stations(Some(&chosen))).unwrap();
+    let mut valley = Valley::new("chosen", network);
+    let (from, to) = (unix("2026-10-02T00:00:00Z"), unix("2026-10-03T00:00:00Z"));
+    assert!(
+        valley
+            .at(unix("2026-10-04T00:00:00Z"))
+            .load(from, to)
+            .is_complete()
+    );
+    let asked: BTreeSet<_> = node.asked().into_iter().map(|one| one.station).collect();
+    assert_eq!(asked, chosen.clone().into());
+    let known = valley.known();
+    let names: BTreeSet<_> = (known.keys())
+        .map(|one| (one.station.as_str(), one.channel.as_str()))
+        .collect();
+    assert_eq!(names, [("Ala-Archa", ALA_ARCHA), (OTHER, OTHER)].into());
+    let lines = summary(&chosen, &known);
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines[0].starts_with(&format!("{OTHER} {OTHER}: ")),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with(&format!("Ala-Archa {ALA_ARCHA}: ")),
+        "{lines:?}"
+    );
 }

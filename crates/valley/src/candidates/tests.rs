@@ -115,7 +115,7 @@ impl Stand {
     }
 
     fn worker(&self) -> Worker {
-        let worker = Worker::new(&self.config, "temperature-t1".to_owned());
+        let worker = Worker::new(&self.config, "temperature-t1".to_owned()).unwrap();
         // The archive of the measurements is that of the directory.
         assert_eq!(worker.stream, self.config.node.state_stream);
         worker
@@ -409,4 +409,33 @@ fn t15_interrupted_stations_are_finished_later() {
             late: 0
         }
     );
+}
+
+/// The names of the places are a part of the journal.
+#[test]
+fn stations_of_the_neighbourhood_belong_to_their_area() {
+    let config = Stand::new("neighbours");
+    let grid = config.config.project.area.grid();
+    assert_eq!(neighbours(grid).unwrap(), NEIGHBOURS);
+    assert_eq!(
+        NEIGHBOURS.map(|one| one.name),
+        ["Golubin", "Big Ala-Archa", "Adygene"]
+    );
+    // The same metres three zones to the east.
+    let far = geo::Grid::new(
+        serde_json::from_str("\"EPSG:32646\"").unwrap(),
+        config.config.project.area.west,
+        config.config.project.area.north,
+    );
+    assert_eq!(neighbours(far).unwrap(), []);
+}
+
+#[test]
+fn another_area_has_only_its_own_station() {
+    let mut stand = Stand::new("elsewhere");
+    stand.config.project.area.crs = serde_json::from_str("\"EPSG:32646\"").unwrap();
+    stand.put("aifs025", "2t", &[(6, -2.0), (12, 4.0)], READY);
+    let count = variants().len();
+    assert_eq!(stand.freeze("06:01:00").new, count);
+    assert_eq!(stand.freeze("06:02:00"), Count::default());
 }

@@ -10,11 +10,13 @@ use ala::core::{
     MAIN_CUT, SampleKind, Shortage, Signals, Trial, Verdict, Violation, bins, day_pairs, episodes,
     found_at_quota, judge,
 };
-use ala::domain::UtcHour;
+use ala::domain::{UtcHour, UtcOffset};
 
 mod archive;
 
 use archive::{Archive, is_near, midnight, table};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 /// The first of December and the days after it.
 fn day(number: i64) -> UtcHour {
@@ -68,6 +70,7 @@ impl Cases {
             wind: &self.wind,
             cold: &self.cold,
             later: [second, third],
+            local: BISHKEK,
         })
     }
 }
@@ -463,6 +466,7 @@ fn j21_archive_does_not_accept_the_correction() {
         wind: &wind,
         cold: &cold,
         later: [&second, &third],
+        local: BISHKEK,
     });
     assert_eq!(verdict.conclusion(), Conclusion::NotEnough);
     let of = |name| {

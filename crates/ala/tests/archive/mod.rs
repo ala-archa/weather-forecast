@@ -11,7 +11,9 @@ use ala::core::{
     Chances, Drift, DriftWay, EventLimits, MEMBERS, Outing, PastError, RainFit, RegionChances,
     Window, at_least, drifts,
 };
-use ala::domain::{UtcHour, UtcSecond};
+use ala::domain::{UtcHour, UtcOffset, UtcSecond};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 /// Those of the specification and of its archive.
 pub const LIMITS: EventLimits = EventLimits {
@@ -156,7 +158,7 @@ impl Archive {
             let noon = midnight(&row["init"]).checked_add(12 * 3600).unwrap();
             let cutoff = UtcHour::try_from(noon).unwrap();
             let empty = || Outing {
-                window: Window::after(cutoff, days, 6, 12).unwrap(),
+                window: Window::after(cutoff, BISHKEK, days, 6, 12).unwrap(),
                 temperature: Ok(Vec::new()),
                 gust: Ok(Vec::new()),
                 water: Ok(Vec::new()),

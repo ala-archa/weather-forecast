@@ -4,12 +4,14 @@
 #![allow(clippy::unwrap_used)]
 
 use ala::core::{ColdRain, Drift, Loss, MEMBERS, Outing, Votes, Window};
-use ala::domain::{Gap, Interval, Reading, Sha256Digest, UtcInstant, UtcSecond};
+use ala::domain::{Gap, Interval, Reading, Sha256Digest, UtcInstant, UtcOffset, UtcSecond};
 use ala::ingest::wis2::{PastWeather, PeriodReason, Precipitation, PresentWeather, WeatherReport};
 use ala::ingest::{
     Refusal, StormRule, StormSignal, Truth, WeatherCodes, cold_and_wet_marks, is_called_off,
     is_cold_and_wet,
 };
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 fn time(hour: i64) -> UtcSecond {
     let day: UtcSecond = "2026-11-11T00:00:00Z".parse().unwrap();
@@ -218,7 +220,7 @@ fn outing() -> Outing {
     let cutoff = "2026-11-10T12:00:00Z".parse().unwrap();
     let members = usize::from(MEMBERS);
     Outing {
-        window: Window::after(cutoff, 1, 6, 12).unwrap(),
+        window: Window::after(cutoff, BISHKEK, 1, 6, 12).unwrap(),
         temperature: Ok(vec![vec![5.0; 5]; members]),
         gust: Err(Vec::new()),
         water: Ok(vec![vec![0.0; 4]; members]),

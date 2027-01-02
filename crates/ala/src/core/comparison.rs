@@ -10,7 +10,7 @@ use std::fmt;
 use super::limits::{are_shares, exact_sum, exceeds, is_signal, reaches};
 use super::score::{Period, SampleKind};
 use super::stations::interval_of_spells;
-use crate::domain::UtcHour;
+use crate::domain::{UtcHour, UtcOffset};
 
 /// Independent days and complete episodes that a conclusion needs.
 const LEAST: usize = 30;
@@ -350,6 +350,8 @@ pub struct Trial<'a> {
     pub cold: &'a DayCases,
     /// Wind or cold of the second and of the third day.
     pub later: [&'a DayCases; 2],
+    /// Tells which season a case belongs to.
+    pub local: UtcOffset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,7 +474,7 @@ pub fn judge(trial: &Trial<'_>) -> Verdict {
         verdict.shortages.push(shortage);
     }
     let [second, third] = trial.later;
-    let seasons = by_season(trial.main);
+    let seasons = by_season(trial.main, trial.local);
     let parts = [
         ("main", trial.main),
         ("wind", trial.wind),
@@ -489,10 +491,10 @@ pub fn judge(trial: &Trial<'_>) -> Verdict {
 }
 
 /// Seasons are never put together: an event that one of them lacks would be hidden.
-fn by_season(cases: &DayCases) -> BTreeMap<Period, DayCases> {
+fn by_season(cases: &DayCases, local: UtcOffset) -> BTreeMap<Period, DayCases> {
     let mut found = BTreeMap::<_, DayCases>::new();
     for (start, case) in cases {
-        let [_, _, season] = Period::of(*start);
+        let [_, _, season] = Period::of(*start, local);
         found.entry(season).or_default().insert(*start, *case);
     }
     found
@@ -519,8 +521,8 @@ fn independent_days(pairs: &[DayPair]) -> usize {
 }
 
 /// What the cases of one event lack for a conclusion, as a whole and in every season.
-pub fn data_shortages(cases: &DayCases) -> Vec<(&'static str, Shortage)> {
-    let seasons = by_season(cases);
+pub fn data_shortages(cases: &DayCases, local: UtcOffset) -> Vec<(&'static str, Shortage)> {
+    let seasons = by_season(cases, local);
     let seasons = seasons.iter().map(|(season, cases)| (season.name(), cases));
     let parts = [("main", cases)].into_iter().chain(seasons);
     let lacks = |(name, cases)| shortages(cases).into_iter().map(move |one| (name, one));

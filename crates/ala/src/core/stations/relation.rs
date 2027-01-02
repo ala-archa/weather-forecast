@@ -5,10 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::blocks::interval;
 use super::day;
-use crate::domain::{UtcHour, UtcSecond};
-
-/// Bishkek has had no other time since 2005.
-const LOCAL_S: i64 = 6 * 3600;
+use crate::domain::{UtcHour, UtcOffset};
 
 /// Values of one station by the hour.
 pub type Hourly = BTreeMap<UtcHour, f64>;
@@ -75,33 +72,34 @@ pub fn daily_change(values: &Hourly) -> Hourly {
     values.iter().filter_map(change).collect()
 }
 
-/// Values without the mean of the same month and hour of the day in Bishkek. The means
-/// come from the whole period, so nothing of this may go into a forecast.
-pub fn without_cycle(values: &Hourly) -> Hourly {
+/// Values without the mean of the same month and hour of the local day. The means come from
+/// the whole period, so nothing of this may go into a forecast.
+pub fn without_cycle(values: &Hourly, local: UtcOffset) -> Hourly {
     let mut groups = BTreeMap::<(String, i64), (f64, f64)>::new();
     for (&hour, value) in values {
-        let (sum, count) = groups.entry(cycle(hour)).or_default();
+        let (sum, count) = groups.entry(cycle(hour, local)).or_default();
         *sum += value;
         *count += 1.0;
     }
     let rest = |(&hour, value): (&UtcHour, &f64)| {
-        let (sum, count) = groups.get(&cycle(hour))?;
+        let (sum, count) = groups.get(&cycle(hour, local))?;
         Some((hour, value - sum / count))
     };
     values.iter().filter_map(rest).collect()
 }
 
 /// Month with its year and the hour of the day.
-fn cycle(hour: UtcHour) -> (String, i64) {
-    let local = hour.start().unix() + LOCAL_S;
-    let date = UtcSecond::from_unix(local).map_or_else(|_| String::new(), |date| date.to_string());
+fn cycle(hour: UtcHour, local: UtcOffset) -> (String, i64) {
+    let date = local.date(hour.start());
     let month = date.get(..7).unwrap_or_default().to_owned();
-    (month, local.rem_euclid(86_400) / 3600)
+    (month, local.second_of_day(hour.start()) / 3600)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
     fn hour(number: i64) -> UtcHour {
         let first: UtcHour = "2026-11-30T17:00:00Z".parse().unwrap();
@@ -143,13 +141,22 @@ mod tests {
     fn t15_cycle_is_of_the_month_and_hour_of_bishkek() {
         // The first hour is 23:00 of the last day of November there.
         let values = hourly(0..49, |one| if one == 0 { 50.0 } else { (one % 24) as f64 });
-        let found = without_cycle(&values);
+        let found = without_cycle(&values, BISHKEK);
         assert_eq!(found.len(), 49);
         assert!(found.values().all(|one| one.abs() < 1e-12));
         // The next one begins December, so it belongs to the same hour a day later.
         let values = hourly(0..49, |one| if one == 25 { 3.0 } else { 1.0 });
-        let found = without_cycle(&values);
+        let found = without_cycle(&values, BISHKEK);
         let of = |one| found.get(&hour(one)).copied();
         assert_eq!((of(1), of(25)), (Some(-1.0), Some(1.0)));
+        // Seven hours ahead the first hour belongs to December as well.
+        let found = without_cycle(&values, UtcOffset::from_minutes(420));
+        assert_eq!(found.get(&hour(0)).copied(), Some(0.0));
+        let values = hourly(0..49, |one| if one == 0 { 3.0 } else { 1.0 });
+        let first = |minutes| {
+            let found = without_cycle(&values, UtcOffset::from_minutes(minutes));
+            found.get(&hour(0)).copied()
+        };
+        assert_eq!((first(360), first(420)), (Some(0.0), Some(4.0 / 3.0)));
     }
 }

@@ -18,6 +18,7 @@ use serde::Serialize;
 use ala::config::{Loaded, Station, ValleySettings};
 use ala::core::{Grid, Mix, Shift, Told, Untold, told};
 use ala::domain::{Mode, Sha256Digest, StreamId, UtcHour, UtcInstant, UtcSecond};
+use ala::geo::{self, LonLat, ProjectionError};
 use ala::ingest::isoc::{ADYGENE, BIG_ALA_ARCHA, GOLUBIN, ISOC, Site};
 use ala::ingest::{RunOrigin, SourceRuns, Thermometer, read_source, thermometers};
 use ala::node::{SharedClock, log};
@@ -25,6 +26,7 @@ use ala::store::{Admission, Catalog, ForecastLog, FrozenHour, SnapshotStore, is_
 use ala::wire::Moment;
 
 use crate::hut::{self, RunDetails};
+use crate::nwp::Area;
 
 /// Of the method, results of another one must not be mixed with these.
 const PROTOCOL: &str = "T1.2";
@@ -32,7 +34,20 @@ const PROTOCOL: &str = "T1.2";
 const COMMON: Shift = Shift::K65;
 
 /// Stations of the neighbourhood that get columns of their own.
-pub const NEIGHBOURS: [Site; 3] = [GOLUBIN, BIG_ALA_ARCHA, ADYGENE];
+const NEIGHBOURS: [Site; 3] = [GOLUBIN, BIG_ALA_ARCHA, ADYGENE];
+
+/// Those that the fields of the models around an area reach. Another area far away has none,
+/// every hour would only tell that there is no forecast for them.
+pub fn neighbours(grid: geo::Grid) -> Result<Vec<Site>, ProjectionError> {
+    let area = Area::of(grid)?;
+    let is_near = |site: &Site| {
+        area.takes(LonLat {
+            lon: site.longitude,
+            lat: site.latitude,
+        })
+    };
+    Ok(NEIGHBOURS.into_iter().filter(is_near).collect())
+}
 
 /// Closed hour with the digest of its snapshot.
 pub type Closed = (UtcHour, Sha256Digest);
@@ -43,7 +58,7 @@ pub fn start(
     experiment: String,
 ) -> Result<Sender<Closed>, Box<dyn Error>> {
     let clock = SharedClock::open(config)?;
-    let worker = Worker::new(config, experiment);
+    let worker = Worker::new(config, experiment)?;
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
         .name("candidates".to_owned())
@@ -63,6 +78,7 @@ pub struct Worker {
     stream: StreamId,
     mode: Mode,
     station: Station,
+    neighbours: Vec<Station>,
     max_init_age_h: u32,
     hours: u32,
     experiment: String,
@@ -142,17 +158,26 @@ pub struct Count {
 }
 
 impl Worker {
-    pub fn new(config: &Loaded<ValleySettings>, experiment: String) -> Self {
+    pub fn new(
+        config: &Loaded<ValleySettings>,
+        experiment: String,
+    ) -> Result<Self, ProjectionError> {
         let clock = &config.project.clock;
-        Self {
+        let station = &config.project.station;
+        let near = neighbours(config.project.area.grid())?;
+        Ok(Self {
             root: config.node.root.clone(),
             stream: config.node.state_stream.clone(),
             mode: config.node.mode,
-            station: config.project.station.clone(),
+            station: station.clone(),
+            neighbours: near
+                .into_iter()
+                .map(|one| neighbour(station, one))
+                .collect(),
             max_init_age_h: config.project.forecast.max_init_age_h,
             hours: clock.publish_hours + clock.reserve_hours,
             experiment,
-        }
+        })
     }
 
     fn report(&self, closed: Closed, now: impl Fn() -> Option<UtcInstant>) {
@@ -185,9 +210,8 @@ impl Worker {
             now,
             count: Count::default(),
         };
-        let neighbours = NEIGHBOURS.map(|site| neighbour(&self.station, site));
         let mut is_complete = journal.is_complete(&variants())?;
-        for station in &neighbours {
+        for station in &self.neighbours {
             journal.station = station;
             is_complete &= journal.is_complete(&neighbour_variants())?;
         }
@@ -201,7 +225,7 @@ impl Worker {
         journal.station = &self.station;
         self.keep_uncorrected(&mut journal, models, &Shift::ALL)?;
         corrected::keep(&mut journal)?;
-        for station in &neighbours {
+        for station in &self.neighbours {
             journal.station = station;
             self.keep_uncorrected(&mut journal, models, &[COMMON])?;
         }

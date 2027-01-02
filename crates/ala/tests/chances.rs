@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used)]
 
 use ala::core::{Chances, EventLimits, MEMBERS, Outing, Sample, Samples, Votes, Window};
-use ala::domain::{Interval, UtcHour, UtcSecond};
+use ala::domain::{Interval, UtcHour, UtcOffset, UtcSecond};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 /// Those of the specification and of its archive.
 const LIMITS: EventLimits = EventLimits {
@@ -30,7 +32,7 @@ const CALM: Member = Member {
 
 fn day() -> Window {
     let cutoff: UtcHour = "2026-11-16T12:00:00Z".parse().unwrap();
-    Window::after(cutoff, 1, 6, 12).unwrap()
+    Window::after(cutoff, BISHKEK, 1, 6, 12).unwrap()
 }
 
 fn outing(members: &[Member]) -> Outing {
@@ -267,7 +269,7 @@ fn unknown_wind_is_not_calm() {
 #[test]
 fn part_of_the_day_has_its_own_events() {
     let cutoff: UtcHour = "2026-11-16T12:00:00Z".parse().unwrap();
-    let part = |start| Window::after(cutoff, 1, start, 6).unwrap();
+    let part = |start| Window::after(cutoff, BISHKEK, 1, start, 6).unwrap();
     let mut members = example();
     // Enough for the day, too little for each half of it.
     members[1].water = [0.0, 0.5, 0.5, 0.0];

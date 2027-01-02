@@ -115,7 +115,7 @@ fn manifest(
         "end_utc": span.to,
         "every_h": 1,
         "eval_as_of": span.as_of,
-        "timezone": "Asia/Bishkek",
+        "timezone": config.project.timezone,
         "methods": found.methods,
         "cold_c": COLD_C,
         "event_leads_h": cold::EVENT_LEADS,
@@ -303,7 +303,7 @@ fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Fin
             let is_strict = pair.is_strict == Some(true);
             let case = (case(pair, &controls), is_strict, pair.is_corrected);
             for leads in groups(pair) {
-                for period in Period::of(pair.target) {
+                for period in Period::of(pair.target, found.local) {
                     groups_of.entry((leads, period)).or_default().push(case);
                 }
             }
@@ -324,7 +324,7 @@ fn scores((run_id, availability, span): (&str, &Availability, Span), found: &Fin
                     truth: case.truth.filter(|_| is_asked(*is_strict)),
                     ..*case
                 });
-                let one = score(sample, &masked.collect::<Vec<_>>());
+                let one = score(sample, &masked.collect::<Vec<_>>(), found.local);
                 // Those that really were compared, by what has become of the correction.
                 let corrected = |is_applied: bool| {
                     let of = |(case, is_strict, mark): &&(Case, bool, Option<bool>)| {
@@ -390,7 +390,7 @@ fn summary(run_id: &str, availability: &Availability, found: &Findings) -> Vec<S
         let ahead = found.pairs.iter().filter(ahead);
         let cases: Vec<Case> = ahead.map(|pair| case(pair, &controls)).collect();
         for sample in SampleKind::ALL {
-            let one = score(sample, &cases);
+            let one = score(sample, &cases, found.local);
             let errors = one.errors.map_or("no errors yet".to_owned(), |errors| {
                 format!("MAE {:.2} C, bias {:+.2} C", errors.mae, errors.bias)
             });

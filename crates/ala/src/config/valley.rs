@@ -15,6 +15,8 @@ pub(super) const MIN_LINK_BPS: u32 = 80_000;
 const MIN_MIXING_MS: f64 = 1.0;
 /// Every one may cost several minutes before the next one is asked.
 const MAX_MIRRORS: usize = 5;
+/// Each one is asked by itself every time, and the node is not ours.
+const MAX_STATIONS: usize = 10;
 /// Of the geoid above the ellipsoid anywhere on the Earth, in metres, with some reserve:
 /// EGM2008 has -107 to 86.
 const UNDULATIONS_M: RangeInclusive<f64> = -110.0..=90.0;
@@ -112,6 +114,9 @@ pub struct ValleySources {
     pub isoc_poll_minutes: u32,
     pub wis2: bool,
     pub wis2_poll_minutes: u32,
+    /// Names of the stations in the network, those of the first area without them.
+    #[serde(default)]
+    pub wis2_stations: Option<Vec<String>>,
     pub sentinel2: bool,
     pub sentinel2_poll_hours: u32,
     /// Without it the members of the ensembles are loaded without their wind. Nothing on
@@ -331,6 +336,9 @@ fn check_sources(check: &mut Check<'_>, sources: &ValleySources) {
         sources.sentinel2_poll_hours,
         1..=24,
     );
+    if let Some(stations) = &sources.wis2_stations {
+        check_stations(check, stations);
+    }
     let Mirrors {
         ecmwf,
         gfs,
@@ -342,6 +350,40 @@ fn check_sources(check: &mut Check<'_>, sources: &ValleySources) {
             check_mirrors(check, &format!("sources.mirrors.{name}"), mirrors);
         }
     }
+}
+
+fn check_stations(check: &mut Check<'_>, stations: &[String]) {
+    let field = "sources.wis2_stations";
+    check.range(field, stations.len(), 1..=MAX_STATIONS);
+    for (number, station) in stations.iter().enumerate() {
+        let field = format!("{field}[{number}]");
+        check.ensure(
+            is_wigos_name(station),
+            &field,
+            "is not a WIGOS identifier like 0-417-0-38486",
+        );
+        let before = stations.iter().take(number);
+        check.ensure(
+            !before.into_iter().any(|one| one == station),
+            &field,
+            "is repeated",
+        );
+    }
+}
+
+/// The series, the issuer, the issue and the local name, as the manual of WIGOS has them.
+fn is_wigos_name(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    let [series, issuer, issue, local] = parts.as_slice() else {
+        return false;
+    };
+    let is_number =
+        |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()) && text.parse::<u16>().is_ok();
+    *series == "0"
+        && is_number(issuer)
+        && is_number(issue)
+        && (1..=16).contains(&local.len())
+        && local.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 /// Only what the download of a public file needs: no secrets and no machine nearby.

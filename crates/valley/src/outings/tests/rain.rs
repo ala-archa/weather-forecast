@@ -1,9 +1,10 @@
+use ala::core::Window;
 use ala::domain::{StationSample, StationSeries};
 use ala::ingest::wis2::WIS2;
 use ala::ingest::{FitSet, RainTrial};
 use serde_json::Value;
 
-use super::super::rain::make;
+use super::super::rain::{evening_of, make};
 use super::*;
 
 const FIRST: &str = "2026-10-01T12:00:00Z";
@@ -264,4 +265,17 @@ fn j21_trial_goes_on_without_the_log_of_its_training() {
     fs::write(stand.path("slow.json"), serde_json::to_vec(&trial).unwrap()).unwrap();
     let told = stand.run("slow.json", "slow").unwrap();
     assert!(told.contains("5 outings of the training are the same, 0 are gone, 1 have changed"));
+}
+
+#[test]
+fn evening_of_an_outing_is_found_by_the_local_date() {
+    let evening = hour(FIRST);
+    for minutes in [360, 540] {
+        let local = UtcOffset::from_minutes(minutes);
+        for days in 1..=3 {
+            let window = Window::after(evening, local, days, 6, 12).unwrap();
+            let start = window.interval().start();
+            assert_eq!(evening_of(start, days, 12, local).unwrap(), evening);
+        }
+    }
 }

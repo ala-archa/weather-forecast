@@ -85,7 +85,7 @@ fn work(config: &Loaded<ValleySettings>) -> Result<(), Box<dyn Error>> {
     };
     let wis2 = if sources.wis2 {
         let (store, stations) = stations()?;
-        let node = wis2::Node::new(wis2::HOST)?;
+        let node = wis2::Node::new(wis2::HOST, wis2::stations(sources.wis2_stations.as_deref()))?;
         let (downloader, now) = (Arc::clone(&downloader), Arc::clone(&now));
         let poller = Poller::new(node, downloader, store, stations, now)?;
         Some((poller, minutes(sources.wis2_poll_minutes)))

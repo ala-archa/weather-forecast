@@ -15,7 +15,7 @@ use ala::core::stations::{
     Own, PARTS, Place, Question, Site, Split, Told, Version, Ways, Withheld, carried, conclude,
     daily_change, judge, learn, own, regional, relation, ways, without_cycle,
 };
-use ala::domain::{Reading, Sha256Digest, SourceId, TimeError, UtcHour, UtcInstant};
+use ala::domain::{Reading, Sha256Digest, SourceId, TimeError, UtcHour, UtcInstant, UtcOffset};
 use ala::ingest::isoc::{self, ISOC, STREAMS, between_window, station_label};
 use ala::ingest::{ControlPoint, control_points, hourly_label, label_window};
 use ala::store::{Archive, ForecastKey, ForecastLog, Stations, is_in_time};
@@ -23,19 +23,19 @@ use ala::store::{Archive, ForecastKey, ForecastLog, Stations, is_in_time};
 use super::Span;
 use super::output::cell;
 use crate::candidates::history::{Inputs, Nodes};
-use crate::candidates::{NEIGHBOURS, neighbour_variants};
+use crate::candidates::{neighbour_variants, neighbours};
 
 /// Hours before the first cutoff whose forecasts may still teach the month.
 const PAST_H: i64 = 815 + 24;
 /// Per cent of the cutoffs that teach, the rest is judged after a gap.
 const TAUGHT_PER_CENT: usize = 60;
 
-type Change = fn(&Hourly) -> Hourly;
+type Change = fn(&Hourly, UtcOffset) -> Hourly;
 
 /// Changes of the errors before they are compared.
 const KINDS: [(&str, Change); 3] = [
-    ("plain", Hourly::clone),
-    ("daily_change", daily_change),
+    ("plain", |values, _| values.clone()),
+    ("daily_change", |values, _| daily_change(values)),
     ("without_cycle", without_cycle),
 ];
 
@@ -43,8 +43,8 @@ const KINDS: [(&str, Change); 3] = [
 /// tell, it is the map that does.
 const VALLEY: &str = "Ala-Archa";
 
-/// The lead, the times and all cutoffs.
-type Trial<'a> = (u32, (Span, Split), &'a [UtcHour]);
+/// The lead, the times with the local clock and all cutoffs.
+type Trial<'a> = (u32, (Span, Split, UtcOffset), &'a [UtcHour]);
 
 /// Files of a report by their names.
 pub type Tables = Vec<(&'static str, String)>;
@@ -74,6 +74,7 @@ pub fn tables(
     let cutoffs = span.cutoffs()?;
     let taught = i64::try_from(cutoffs.len() * TAUGHT_PER_CENT / 100)?;
     let split = Split::at(span.from.checked_add(taught)?).ok_or(TimeError::OutOfRange)?;
+    let local = config.project.utc_offset()?;
     let head = format!("{run_id},{availability}");
     let mut relations = "run_id,availability_mode,composition,lead,station_a,station_b,\
                          version_a,version_b,instrument_a,instrument_b,series_a,series_b,\
@@ -98,8 +99,14 @@ pub fn tables(
             .collect::<Result<_, _>>()?;
         for lead in LEADS {
             let head = format!("{head},{name},{lead}");
-            related(&mut relations, &head, (&stations, &columns), lead, span);
-            let trial = (lead, (span, split), cutoffs.as_slice());
+            related(
+                &mut relations,
+                &head,
+                (&stations, &columns),
+                lead,
+                (span, local),
+            );
+            let trial = (lead, (span, split, local), cutoffs.as_slice());
             tried(&mut trials, &head, (&stations, &columns), trial);
             transferred(&mut transfers, &head, (&stations, &columns), trial);
         }
@@ -144,11 +151,12 @@ fn stations(
     let archive = Archive::open(root, config.node.state_stream.clone())?;
     let known = Stations::open(root, config.node.mode)?;
     let source: SourceId = ISOC.parse()?;
+    let near = neighbours(config.project.area.grid())?;
     let first = span.from.checked_add(-PAST_H)?;
     let hours = u32::try_from(span.as_of.hours_since(first))?;
     let mut found = Vec::new();
     for point in points {
-        let site = NEIGHBOURS
+        let site = near
             .iter()
             .find(|site| point.id == format!("{ISOC}/{}", site.name));
         if !found.is_empty() && (is_only_hut || site.is_none()) {
@@ -298,7 +306,7 @@ fn related(
     head: &str,
     (stations, columns): (&[Station], &[Column]),
     lead: u32,
-    span: Span,
+    (span, local): (Span, UtcOffset),
 ) {
     let errors: Vec<_> = columns
         .iter()
@@ -320,7 +328,7 @@ fn related(
                     let mut row = |label: &str, errors: &Hourly, others: &Hourly| {
                         let warmth = relation(temperatures, other_temperatures).r;
                         for (values, change) in KINDS {
-                            let found = relation(&change(errors), &change(others));
+                            let found = relation(&change(errors, local), &change(others, local));
                             if found.hours == 0 {
                                 continue;
                             }
@@ -413,7 +421,7 @@ fn tried(
     text: &mut String,
     head: &str,
     (stations, columns): (&[Station], &[Column]),
-    (lead, (span, split), cutoffs): Trial<'_>,
+    (lead, (span, split, local), cutoffs): Trial<'_>,
 ) {
     let mut all = stations.iter().zip(columns);
     let Some((_, hut)) = all.next() else { return };
@@ -438,7 +446,7 @@ fn tried(
                 ways.retain(|one| outages.is_cut_off(one.own.cutoff));
             }
             for question in Question::ALL {
-                let judged = judge(split.from, &question.duels(&ways), &measured);
+                let judged = judge(split.from, &question.duels(&ways), &measured, local);
                 let head = format!(
                     "{head},{},{},{}",
                     station.point.id,
@@ -503,7 +511,7 @@ fn transferred(
     text: &mut String,
     head: &str,
     (stations, columns): (&[Station], &[Column]),
-    (lead, (span, split), cutoffs): Trial<'_>,
+    (lead, (span, split, local), cutoffs): Trial<'_>,
 ) {
     let places: Vec<Place<'_>> = (stations.iter().zip(columns))
         .map(|(station, column)| place(station, column))
@@ -513,6 +521,7 @@ fn transferred(
         head: format!("{head},"),
         from: split.from,
         as_of: span.as_of,
+        local,
     };
     let of = |withheld| regional(&places, withheld, lead, split, cutoffs, span.as_of);
     let single = places.iter().map(|one| Withheld::Station(one.id));
@@ -565,6 +574,7 @@ struct Transfers<'a> {
     head: String,
     from: UtcHour,
     as_of: UtcHour,
+    local: UtcOffset,
 }
 
 impl Transfers<'_> {
@@ -575,7 +585,8 @@ impl Transfers<'_> {
         planned: usize,
         duels: &[Duel],
     ) -> Decision {
-        let judged = judge(self.from, duels, &place.site.measured(self.as_of));
+        let measured = place.site.measured(self.as_of);
+        let judged = judge(self.from, duels, &measured, self.local);
         let _ = writeln!(
             self.text,
             "{}{withheld},{method},{},{},{},{},{planned},{}",

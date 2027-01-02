@@ -119,7 +119,13 @@ fn main() -> ExitCode {
             if source == ISOC {
                 stations::fetch(config, window, isoc::Panel::new(isoc::HOST), isoc::summary)
             } else {
-                stations::fetch(config, window, wis2::Node::new(wis2::HOST), wis2::summary)
+                let chosen = config.as_ref().ok();
+                let chosen = chosen.and_then(|one| one.node.sources.wis2_stations.as_deref());
+                let asked = wis2::stations(chosen);
+                let node = wis2::Node::new(wis2::HOST, asked.clone());
+                stations::fetch(config, window, node, |known, _| {
+                    wis2::summary(&asked, known)
+                })
             }
         }
         [command, project, node, source, run] if command == "fetch" => fetch::fetch(

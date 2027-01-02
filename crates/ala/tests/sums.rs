@@ -9,8 +9,10 @@ use ala::core::{
     Case, EnsembleRun, Member, NoPart, NoSum, SampleKind, Series, SumForecast, Total, WindowSums,
     score,
 };
-use ala::domain::{Ensemble, Interval, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{Ensemble, Interval, Sha256Digest, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 use ala::ingest::{Refusal, Truth};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const GEFS: Ensemble = Ensemble::Gefs025;
 const IFS: Ensemble = Ensemble::IfsEns025;
@@ -246,7 +248,7 @@ fn errors_are_counted_on_the_common_days_with_a_number() {
         measured(39, 51, Ok(7.0)),
     ];
     let cases: Vec<Case> = truths.iter().filter_map(case).collect();
-    let found = score(SampleKind::Paired, &cases);
+    let found = score(SampleKind::Paired, &cases, BISHKEK);
     assert_eq!((found.planned, found.truths, found.pairs), (4, 3, 2));
     let (both, ifs) = (found.errors.unwrap(), found.control_errors.unwrap());
     assert_near(both.mae, 0.5);

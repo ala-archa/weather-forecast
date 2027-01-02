@@ -4,12 +4,14 @@
 #![allow(clippy::unwrap_used)]
 
 use ala::core::{RainTrainingError, Window};
-use ala::domain::{Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{Sha256Digest, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 use ala::ingest::wis2::MARK_VERSION;
 use ala::ingest::{
     ALGORITHM, CONTROL, EnsembleId, FitEntry, FitKey, FitSet, FitSetError, NoFit, RainRow,
     RainTrial, RainTrialError, RainTrialResult, RunChoice, rows_digest,
 };
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const DAY_S: i64 = 86_400;
 
@@ -24,7 +26,7 @@ fn key(days: u32, hours: u32) -> FitKey {
         geometry: Sha256Digest::of(b"grid"),
         node: 7,
     };
-    let window = Window::after(cutoff, days, 6, hours).unwrap();
+    let window = Window::after(cutoff, BISHKEK, days, 6, hours).unwrap();
     FitKey::new(&id, RunChoice::Fixed, days, window, MARK_VERSION)
 }
 
@@ -73,7 +75,7 @@ impl Case {
     }
 
     fn run(&self) -> Result<RainTrialResult, RainTrialError> {
-        self.trial.run(&self.test, self.now)
+        self.trial.run(&self.test, self.now, BISHKEK)
     }
 
     /// With the rows of the training registered as they are now.

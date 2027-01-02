@@ -3,11 +3,13 @@
 #![allow(clippy::unwrap_used)]
 
 use ala::core::{Afternoon, Loss, MEMBERS, Outing, Window, is_in_time, is_signal};
-use ala::domain::UtcSecond;
+use ala::domain::{UtcOffset, UtcSecond};
 
 mod archive;
 
 use archive::Archive;
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const CUT: f64 = 0.2;
 
@@ -17,7 +19,7 @@ fn outing(rows: &[[f64; 4]]) -> Outing {
     let all = rows.iter().chain(std::iter::repeat(last));
     let rows = |count| vec![vec![0.0; count]; usize::from(MEMBERS)];
     Outing {
-        window: Window::after("2026-11-16T12:00:00Z".parse().unwrap(), 1, 6, 12).unwrap(),
+        window: Window::after("2026-11-16T12:00:00Z".parse().unwrap(), BISHKEK, 1, 6, 12).unwrap(),
         temperature: Ok(rows(5)),
         gust: Ok(all
             .take(usize::from(MEMBERS))

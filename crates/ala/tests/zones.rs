@@ -2,7 +2,7 @@
 // Clippy exempts only test functions, not the helpers they share.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ala::geo::{Bounds, Cell, Grid, Layout, LonLat, Mesh, Utm, Zone, ZoneError};
+use ala::geo::{Bounds, Cell, Fit, Grid, Layout, LonLat, Mesh, Utm, Zone, ZoneError};
 
 #[allow(dead_code)]
 #[path = "common/projection_0_7_0.rs"]
@@ -208,6 +208,65 @@ fn nodes_are_weighted_alike_in_every_zone() {
             );
         }
     }
+}
+
+/// The places of the product do, unlike the nodes of a model.
+#[test]
+fn places_keep_to_their_zone() {
+    let is_known = |lon, lat| LonLat { lon, lat }.in_zone(zone(43)).is_ok();
+    for (lon, lat) in [(70.5, 42.5), (79.5, 42.5), (75.0, 0.0), (75.0, 84.0)] {
+        assert!(is_known(lon, lat), "{lon} {lat}");
+    }
+    for (lon, lat) in [
+        (70.4, 42.5),
+        (79.6, 42.5),
+        (75.0, -0.1),
+        (75.0, 84.1),
+        (f64::NAN, 42.5),
+        (75.0, f64::NAN),
+    ] {
+        assert!(!is_known(lon, lat), "{lon} {lat}");
+    }
+}
+
+/// The nodes of ICON reach two degrees beyond the area on every side.
+#[test]
+fn nodes_around_an_area_may_lie_in_other_zones_and_beyond_the_equator() {
+    // The Matterhorn with the first node in the zone before it, an area on a border of two
+    // zones and the Rwenzori.
+    for (west, south, lon, lat) in [
+        (5.75, 44.0, 7.66, 45.98),
+        (9.75, 44.0, 12.0, 46.0),
+        (28.0, -1.75, 29.87, 0.39),
+    ] {
+        let steps = || (0..36).map(|step| f64::from(step) * 0.1);
+        let nodes = steps().flat_map(|up| {
+            steps().map(move |right| LonLat {
+                // Not a regular grid, every other row is moved.
+                lon: west + right + 0.05 * f64::from((up * 10.0).round() as u32 % 2),
+                lat: south + up,
+            })
+        });
+        let nodes: Vec<_> = nodes.collect();
+        let mesh = Mesh::new(Layout::Scattered { step_m: 13_000.0 }, nodes.clone()).unwrap();
+        let stencil = mesh.stencil(LonLat { lon, lat }).unwrap();
+        assert_eq!(stencil.fit, Fit::Triangle);
+        let mean = |of: fn(&LonLat) -> f64| -> f64 {
+            let parts = stencil
+                .nodes()
+                .map(|(one, weight)| weight * of(&nodes[one]));
+            parts.sum()
+        };
+        assert!((mean(|node| node.lon) - lon).abs() < 1e-3, "{lon}");
+        assert!((mean(|node| node.lat) - lat).abs() < 1e-3, "{lat}");
+        let is_close = |node: &LonLat| (node.lon - lon).hypot(node.lat - lat) < 0.15;
+        assert!(stencil.nodes().all(|(one, _)| is_close(&nodes[one])));
+    }
+    let nowhere = LonLat {
+        lon: f64::NAN,
+        lat: 45.0,
+    };
+    assert!(Mesh::new(Layout::Scattered { step_m: 13_000.0 }, vec![nowhere]).is_err());
 }
 
 #[test]

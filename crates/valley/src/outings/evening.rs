@@ -6,7 +6,7 @@ use ala::core::{
     Chances, Drift, DriftWay, EventLimits, Outing, PastError, Review, Samples, SimpleScores,
     Target, Votes, Window, choose_by_score, choose_date, drifts, is_refused, review,
 };
-use ala::domain::{Interval, Sha256Digest, Timing, UtcHour, UtcSecond};
+use ala::domain::{Interval, Sha256Digest, Timing, UtcHour, UtcOffset, UtcSecond};
 use ala::ingest::{DriftPlace, EnsembleId, IFS_ENSEMBLE, IFS_GRID, Kept, Lost, OutingQuantity};
 use ala::store::{Chosen, Fixed, OutingChoice, OutingEntry, OutingForecast, Phase};
 
@@ -62,8 +62,30 @@ pub fn trial_of(limits: EventLimits) -> String {
     format!("{TRIAL}/{}", events_of(limits))
 }
 
+/// The outings start at a fixed hour of the local time and consist of whole blocks of the
+/// ensemble. Where the clock does not let all three of them into the horizon, nothing could
+/// be compared.
+pub fn check_zone(settings: &WindowExperiment, local: UtcOffset) -> Result<(), String> {
+    let anchor = i64::from(settings.anchor_utc_hour) * HOUR_S;
+    // The date does not matter, the clocks are never changed.
+    let evening = UtcSecond::from_unix(anchor).and_then(UtcHour::try_from);
+    let evening = evening.map_err(|error| error.to_string())?;
+    let has = |days: u32| {
+        Window::after(evening, local, days, settings.start_local_hour, MAIN_H).is_some()
+    };
+    if DAYS.into_iter().all(has) {
+        return Ok(());
+    }
+    Err(format!(
+        "the outings do not fit the time zone: three of them from {:02}:00 by the local clock \
+         must be blocks of three hours of UTC within 72 h after {:02}:00 UTC",
+        settings.start_local_hour, settings.anchor_utc_hour
+    ))
+}
+
 pub struct Plan<'a> {
     pub cutoff: UtcHour,
+    pub local: UtcOffset,
     pub settings: &'a WindowExperiment,
     pub inputs: Result<&'a Kept, &'a String>,
     pub past: &'a [PastError],
@@ -281,8 +303,8 @@ impl Plan<'_> {
         let part = move |days, (whole, from, hours)| {
             Some(Part {
                 days,
-                outing: Window::after(self.cutoff, days, start_hour, whole)?.interval(),
-                hours: Window::after(self.cutoff, days, from, hours)?,
+                outing: Window::after(self.cutoff, self.local, days, start_hour, whole)?.interval(),
+                hours: Window::after(self.cutoff, self.local, days, from, hours)?,
             })
         };
         DAYS.into_iter()

@@ -17,8 +17,6 @@ use ala::store::{Archive, Stations};
 use super::super::evening::{COLD_PLACE, WIND_PLACE};
 use super::{cell, outcome};
 
-/// Bishkek has had no other time since 2005.
-pub const LOCAL_H: i64 = 6;
 const HOUR_S: i64 = 3600;
 /// Hours in which the wind and the cold come together.
 const BLOCK_H: i64 = 3;
@@ -112,12 +110,6 @@ impl Facts {
 /// The twelve hours of the outing that starts then.
 pub fn main_hours(start: UtcSecond) -> Option<Interval> {
     Interval::new(start, start.checked_add(MAIN_H * HOUR_S).ok()?).ok()
-}
-
-pub fn local_date(time: UtcSecond) -> String {
-    let local = time.checked_add(LOCAL_H * HOUR_S);
-    let date = local.map(|local| local.to_string()).unwrap_or_default();
-    date.get(..10).unwrap_or_default().to_owned()
 }
 
 /// As it was known at the time of the report. All the hours must be over.

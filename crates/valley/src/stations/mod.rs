@@ -96,7 +96,7 @@ pub fn fetch<N: Network>(
     config: Result<Loaded<ValleySettings>, ConfigError>,
     window: Option<(&OsStr, &OsStr)>,
     network: Result<N, url::ParseError>,
-    summary: fn(&KnownSeries, StationWindow) -> Vec<String>,
+    summary: impl Fn(&KnownSeries, StationWindow) -> Vec<String>,
 ) -> ExitCode {
     let fetched = config
         .map_err(Into::into)
@@ -115,7 +115,7 @@ fn run<N: Network>(
     config: &Loaded<ValleySettings>,
     window: Option<(&OsStr, &OsStr)>,
     network: N,
-    summary: fn(&KnownSeries, StationWindow) -> Vec<String>,
+    summary: impl Fn(&KnownSeries, StationWindow) -> Vec<String>,
 ) -> Result<bool, Box<dyn Error>> {
     let window = window
         .map(|(from, to)| Ok::<_, Box<dyn Error>>((time(from)?, time(to)?)))

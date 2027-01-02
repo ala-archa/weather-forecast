@@ -10,7 +10,9 @@ use ala::core::{
     COLD_C, Case, ColdCase, Lead, ModelAir, SampleKind, Shift, Spell, cold_risk, cold_spells,
     score, shifted,
 };
-use ala::domain::{UtcHour, UtcSecond};
+use ala::domain::{UtcHour, UtcOffset, UtcSecond};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -86,7 +88,7 @@ fn scores_of_the_archive_are_the_published_ones() {
                 }
             })
             .collect();
-        let found = score(SampleKind::Paired, &cases);
+        let found = score(SampleKind::Paired, &cases, BISHKEK);
         let errors = found.errors.unwrap();
         let expected = |column: usize| -> f64 { row[column].parse().unwrap() };
         assert_eq!(found.pairs.to_string(), row[3], "{row:?}");
@@ -115,7 +117,7 @@ fn spread_of_the_errors_is_the_published_one() {
             truth: Some(0.0),
         })
         .collect();
-    let found = score(SampleKind::Paired, &errors);
+    let found = score(SampleKind::Paired, &errors, BISHKEK);
     let expected = table("four_sites.csv");
     let expected = expected
         .iter()
@@ -178,7 +180,7 @@ fn best_gradient_of_a_model_hides_its_bias() {
                     })
                 })
                 .collect();
-            let found = score(SampleKind::Paired, &cases);
+            let found = score(SampleKind::Paired, &cases, BISHKEK);
             assert_eq!(found.pairs, count);
             let (own, common) = (found.errors.unwrap(), found.control_errors.unwrap());
             assert!((own.mae - expected).abs() < 1e-4, "{model} {way:?} {own:?}");

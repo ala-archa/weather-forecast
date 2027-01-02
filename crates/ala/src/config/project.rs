@@ -2,15 +2,15 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Deserialize;
+use thiserror::Error;
 
 use super::Problem;
 use super::check::Check;
-use crate::domain::{Ensemble, Family};
+use super::zones;
+use crate::domain::{Ensemble, Family, UtcOffset};
 use crate::geo::{Cell, Grid, LonLat, PIXEL_M, ProjectionError, SIDE, Utm, Zone};
 
 const PUBLISH_HOURS: u32 = 72;
-/// The only zone whose days the valley server can count.
-const VALLEY_ZONE: &str = "Asia/Bishkek";
 /// A longer name does not fit into the head of the page on a phone.
 const MAX_NAME: usize = 40;
 /// Degrees from the central meridian to the middle of an area. Further away another zone
@@ -26,7 +26,8 @@ const MOST_FROM_GREENWICH: f64 = 178.0;
 #[serde(deny_unknown_fields)]
 pub struct ProjectSettings {
     version: u32,
-    /// Name of the time zone that the page shows its hours in.
+    /// Name of the time zone that the page shows its hours in and the valley counts its
+    /// days in.
     pub timezone: String,
     pub area: Area,
     pub station: Station,
@@ -34,7 +35,21 @@ pub struct ProjectSettings {
     pub forecast: Forecast,
 }
 
+/// The valley server can count neither the days nor the hours of such a zone.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "{0} is not in the list of the valley server: it knows the zones whose clocks are never \
+     changed, such as Asia/Bishkek or UTC"
+)]
+pub struct UnknownOffset(String);
+
 impl ProjectSettings {
+    /// Of the local time in the reports and the experiments of the valley server. Its
+    /// settings are not accepted without one.
+    pub fn utc_offset(&self) -> Result<UtcOffset, UnknownOffset> {
+        zones::offset(&self.timezone).ok_or_else(|| UnknownOffset(self.timezone.clone()))
+    }
+
     /// The cell of the station, absent when it is outside of the grid.
     pub fn station_cell(&self) -> Result<Option<Cell>, ProjectionError> {
         let grid = self.area.grid();
@@ -219,14 +234,14 @@ pub(super) fn check(file: &Path, raw: ProjectSettings) -> Result<ProjectSettings
 }
 
 /// What only the valley server cannot do: to take the fields of the models over the date line
-/// and to count the days in another zone. The evaluation has one fixed offset from UTC, the
-/// days would silently be wrong.
+/// and to count the days in a zone that changes its clocks. The evaluation has one offset
+/// from UTC, half of the days would silently be wrong.
 pub(super) fn check_for_valley(
     file: &Path,
     settings: &ProjectSettings,
 ) -> Result<(), Vec<Problem>> {
     let mut check = Check::new(file);
-    check.equal("timezone", settings.timezone.as_str(), VALLEY_ZONE);
+    check.parsed("timezone", settings.utc_offset());
     if let Some(bounds) = check.parsed("area", settings.area.grid().bounds()) {
         check.ensure(
             bounds.west >= -MOST_FROM_GREENWICH && bounds.east <= MOST_FROM_GREENWICH,

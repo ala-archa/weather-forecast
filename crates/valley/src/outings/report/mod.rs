@@ -26,7 +26,7 @@ use serde_json::json;
 
 use ala::config::{ConfigError, Loaded, NodeSettings, ValleySettings, WindowEval};
 use ala::core::{MAIN_CUT, SampleKind, Target};
-use ala::domain::{Interval, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{Interval, Sha256Digest, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 use ala::ingest::LOCAL_FACTS_VERSION;
 use ala::store::{
     Archive, Basis, Delivery, EventLog, Fixed, IN_TIME_S, NotEligible, OutingChoice, OutingEntry,
@@ -34,7 +34,7 @@ use ala::store::{
 };
 
 use self::facts::{Facts, STEPS};
-use super::evening::{COLD_PLACE, Plan, REGION, WIND_PLACE, trial_of};
+use super::evening::{COLD_PLACE, Plan, REGION, WIND_PLACE, check_zone, trial_of};
 use super::{DAY_H, DIRECTORY, check_state};
 
 /// Experiments that the specification names and nobody has made, and what this report cannot tell.
@@ -149,9 +149,9 @@ const MAIN: Slot = Slot {
 };
 
 impl Slot {
-    fn of(forecast: &OutingForecast) -> Self {
+    fn of(forecast: &OutingForecast, local: UtcOffset) -> Self {
         let Target { window, part, .. } = &forecast.target;
-        let from_h = (part.start().unix() / 3600 + facts::LOCAL_H).rem_euclid(DAY_H);
+        let from_h = local.second_of_day(part.start()) / 3600;
         Self {
             days: forecast.days,
             outing_h: window.duration_s() / 3600,
@@ -212,6 +212,8 @@ struct Decision {
 
 /// Everything that a report is made of.
 struct Findings {
+    /// Tells the dates and the hours of the day.
+    offset: UtcOffset,
     evenings: Vec<Evening>,
     rows: Vec<Row>,
     decisions: Vec<Decision>,
@@ -276,6 +278,8 @@ fn find(
     if (settings.experiment.alert_cut - MAIN_CUT).abs() > f64::EPSILON {
         return Err(format!("the report is only for the limit of {MAIN_CUT}").into());
     }
+    let offset = config.project.utc_offset()?;
+    check_zone(&settings.experiment, offset)?;
     let root = &config.node.root;
     check_state(root, &["events", "observations", "stations", DIRECTORY])?;
     let as_of = UtcInstant::from(period.as_of.start());
@@ -286,6 +290,7 @@ fn find(
     let recipient = link.host_str().unwrap_or_default();
 
     let mut found = Findings {
+        offset,
         evenings: Vec::new(),
         rows: Vec::new(),
         decisions: Vec::new(),
@@ -312,7 +317,7 @@ fn find(
             fixed_at,
             delivery,
         });
-        planned.push((plan(cutoff, settings), entries));
+        planned.push((plan((cutoff, offset), settings), entries));
     }
 
     let stations = Stations::open(root, config.node.mode)?;
@@ -347,7 +352,7 @@ fn find(
                 OutingEntry::Forecast(forecast) => {
                     let share = forecast.share.clone().map_err(Absent::NoShare);
                     found.rows.push(Row {
-                        slot: Slot::of(&forecast),
+                        slot: Slot::of(&forecast, offset),
                         share: absent.map_or(share, Err),
                         fixed_at,
                         forecast,
@@ -390,10 +395,11 @@ fn certainty(delivery: &Delivery) -> u8 {
 }
 
 /// Everything that an evening should have, whether anything has come out of it or not.
-fn plan(cutoff: UtcHour, settings: &WindowEval) -> Vec<OutingEntry> {
+fn plan((cutoff, local): (UtcHour, UtcOffset), settings: &WindowEval) -> Vec<OutingEntry> {
     let nothing = String::new();
     let plan = Plan {
         cutoff,
+        local,
         settings: &settings.experiment,
         inputs: Err(&nothing),
         past: &[],
@@ -627,9 +633,9 @@ fn outcome(value: Option<bool>) -> &'static str {
     }
 }
 
-/// By the date in Bishkek.
-fn dates(times: &[UtcHour]) -> String {
-    let date = |time: &UtcHour| facts::local_date(time.start());
+/// By the local date.
+fn dates(times: &[UtcHour], local: UtcOffset) -> String {
+    let date = |time: &UtcHour| local.date(time.start());
     times.iter().map(date).collect::<Vec<_>>().join(" ")
 }
 

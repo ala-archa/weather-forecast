@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use ala::config::{ConfigError, Loaded, ValleySettings, WindowEval};
 use ala::core::{Outing, Window};
-use ala::domain::{Interval, Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use ala::domain::{Interval, Sha256Digest, TimeError, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 use ala::ingest::wis2::{MARK_VERSION, WIS2, block_marks, weather_reports};
 use ala::ingest::{
     ALGORITHM, CONTROL, FitKey, FitSet, OutingInputs, RainRow, RainTrial, RunChoice, rows_digest,
@@ -21,7 +21,11 @@ use ala::node::SharedClock;
 use ala::store::{ForecastLog, Stations, is_in_time, write_new};
 use serde_json::json;
 
+use super::evening::check_zone;
 use super::{DAY_H, DIRECTORY, check_state};
+
+const HOUR_S: i64 = 3600;
+const DAY_S: i64 = DAY_H * HOUR_S;
 
 /// The reports of the last hour of an outing need so long, those that come later are of no
 /// use for the trial.
@@ -141,7 +145,7 @@ pub(super) fn make(
             let outing = (trial.key.days, trial.key.hours);
             let source = Source::open(config, settings, outing, trial.truth_delay_h)?;
             let test = source.rows(trial.test)?;
-            let found = trial.run(&test, now)?;
+            let found = trial.run(&test, now, source.local)?;
             let log = trial.against_log(&source.rows(trial.train)?);
             let fits = FitSet::write(&trial.id, vec![found.entry.clone()])?;
             let report = json!({
@@ -191,9 +195,23 @@ fn write(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(write_new(path, contents).map_err(|error| format!("{}: {error}", path.display()))?)
 }
 
+/// The evening whose outing after so many local dates has this start.
+pub(super) fn evening_of(
+    start: UtcSecond,
+    days: u32,
+    anchor_utc_hour: u32,
+    local: UtcOffset,
+) -> Result<UtcHour, TimeError> {
+    let midnight = start.unix() - local.second_of_day(start) - i64::from(days) * DAY_S;
+    let anchor = i64::from(anchor_utc_hour) * HOUR_S;
+    let evening = midnight + (anchor - midnight).rem_euclid(DAY_S);
+    UtcSecond::from_unix(evening)?.try_into()
+}
+
 /// Where the rows of one kind of an outing come from.
 struct Source<'a> {
     settings: &'a WindowEval,
+    local: UtcOffset,
     days: u32,
     hours: u32,
     truth_delay_h: u32,
@@ -208,10 +226,13 @@ impl<'a> Source<'a> {
         (days, hours): (u32, u32),
         truth_delay_h: u32,
     ) -> Result<Self, Box<dyn Error>> {
+        let local = config.project.utc_offset()?;
+        check_zone(&settings.experiment, local)?;
         let root = &config.node.root;
         check_state(root, &["stations", DIRECTORY])?;
         Ok(Self {
             settings,
+            local,
             days,
             hours,
             truth_delay_h,
@@ -226,18 +247,15 @@ impl<'a> Source<'a> {
         if hour != i64::from(experiment.anchor_utc_hour) {
             return Err(format!("{cutoff} is not an evening of the experiment").into());
         }
-        let window = Window::after(cutoff, self.days, experiment.start_local_hour, self.hours);
+        let start = experiment.start_local_hour;
+        let window = Window::after(cutoff, self.local, self.days, start, self.hours);
         Ok(window.ok_or("there is no such outing")?)
     }
 
     /// Outings of the period that have both the forecast in time and the known outcome.
     fn rows(&self, [first, last]: [UtcSecond; 2]) -> Result<Vec<RainRow>, Box<dyn Error>> {
-        // Every start has one evening, so many days and hours before it.
-        let experiment = &self.settings.experiment;
-        let anchor = i64::from(experiment.anchor_utc_hour);
-        let hour = (first.unix() / 3600).rem_euclid(DAY_H);
-        let mut cutoff =
-            UtcHour::try_from(first)?.checked_add(anchor - hour - i64::from(self.days) * DAY_H)?;
+        let anchor = self.settings.experiment.anchor_utc_hour;
+        let mut cutoff = evening_of(first, self.days, anchor, self.local)?;
         let mut rows = Vec::new();
         loop {
             let window = self.window(cutoff)?;

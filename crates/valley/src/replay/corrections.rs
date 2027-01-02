@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use ala::core::{Case, Period, SampleKind, score};
+use ala::domain::UtcOffset;
 
 use super::output::{Leads, cell, errors, groups};
 use super::{Findings, Pair};
@@ -34,12 +35,12 @@ pub fn table(run_id: &str, availability: &str, found: &Findings) -> String {
                 let (Some(own), Some(common)) = (of(series, method), of(series, control)) else {
                     continue;
                 };
-                for (((period, leads), sample), cases) in grouped(own, common) {
+                for (((period, leads), sample), cases) in grouped(own, common, found.local) {
                     let name = format!("{sample},{series},{method},{control},{}", period.name());
                     let _ = writeln!(
                         text,
                         "{run_id},{availability},{name},{}",
-                        numbers(leads, &cases)
+                        numbers(leads, &cases, found.local)
                     );
                 }
             }
@@ -51,7 +52,7 @@ pub fn table(run_id: &str, availability: &str, found: &Findings) -> String {
 type Key = ((Period, Leads), &'static str);
 
 /// All hours, and only those where every correction of the comparison was applied.
-fn grouped(own: &[&Pair], common: &[&Pair]) -> BTreeMap<Key, Vec<Marked>> {
+fn grouped(own: &[&Pair], common: &[&Pair], local: UtcOffset) -> BTreeMap<Key, Vec<Marked>> {
     let common = common.iter().map(|pair| ((pair.cutoff, pair.frame), *pair));
     let common: BTreeMap<_, _> = common.collect();
     let mut found = BTreeMap::<Key, Vec<Marked>>::new();
@@ -69,7 +70,7 @@ fn grouped(own: &[&Pair], common: &[&Pair]) -> BTreeMap<Key, Vec<Marked>> {
         let is_applied = |pair: &Pair| pair.is_corrected.unwrap_or(true);
         let marked = (case, is_applied(pair), is_applied(control));
         for leads in groups(pair) {
-            for period in Period::of(pair.target) {
+            for period in Period::of(pair.target, local) {
                 let mut put = |sample| {
                     let cases = found.entry(((period, leads), sample)).or_default();
                     cases.push(marked);
@@ -84,9 +85,9 @@ fn grouped(own: &[&Pair], common: &[&Pair]) -> BTreeMap<Key, Vec<Marked>> {
     found
 }
 
-fn numbers((axis, first, last): Leads, marked: &[Marked]) -> String {
+fn numbers((axis, first, last): Leads, marked: &[Marked], local: UtcOffset) -> String {
     let cases: Vec<Case> = marked.iter().map(|(case, ..)| *case).collect();
-    let one = score(SampleKind::Paired, &cases);
+    let one = score(SampleKind::Paired, &cases, local);
     let is_pair =
         |case: &Case| case.forecast.is_some() && case.control.is_some() && case.truth.is_some();
     let applied = marked

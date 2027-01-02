@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use ala::core::{Case, Period, SampleKind, Shift, score};
-use ala::domain::UtcHour;
+use ala::domain::{UtcHour, UtcOffset};
 
 use super::output::{Leads, cell, errors, groups};
 use super::{Findings, Pair};
@@ -123,13 +123,19 @@ pub fn table(run_id: &str, availability: &str, found: &Findings) -> Result<Strin
             let Some(pairs) = of_way(place, way) else {
                 continue;
             };
-            for (key, group) in grouped(place, pairs, &controls, &settings) {
+            for (key, group) in grouped(place, pairs, &controls, (&settings, found.local)) {
                 let ((direction, regime, period), (axis, first, last)) = key;
                 let common = Shift::K65.id();
                 let (low, high) = group.rises.unzip();
                 for (sample, one) in [
-                    ("paired", score(SampleKind::Paired, &group.cases)),
-                    ("lost", score(SampleKind::Service, lost(&group.cases))),
+                    (
+                        "paired",
+                        score(SampleKind::Paired, &group.cases, found.local),
+                    ),
+                    (
+                        "lost",
+                        score(SampleKind::Service, lost(&group.cases), found.local),
+                    ),
                 ] {
                     // Without a value of its own the way has no errors either.
                     let own = one.errors.filter(|_| sample == "paired");
@@ -178,7 +184,7 @@ fn grouped(
     place: &str,
     pairs: &[&Pair],
     controls: &BTreeMap<(UtcHour, u32), Option<f64>>,
-    settings: &Settings<'_>,
+    (settings, local): (&Settings<'_>, UtcOffset),
 ) -> BTreeMap<Key, Group> {
     let mut found = BTreeMap::<Key, Group>::new();
     for pair in pairs {
@@ -191,7 +197,7 @@ fn grouped(
             truth: pair.truth.as_ref().ok().copied(),
         };
         // The season is in the common table, here the groups would be too small.
-        let [all, part, _] = Period::of(pair.target);
+        let [all, part, _] = Period::of(pair.target, local);
         for leads in groups(pair) {
             for direction in [Direction::Any, setting.direction] {
                 for regime in [Regime::Any, setting.regime] {

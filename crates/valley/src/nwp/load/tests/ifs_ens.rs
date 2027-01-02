@@ -1,6 +1,6 @@
 //! The ensemble of IFS: one file has all members, but not always the control.
 
-use ala::domain::UtcHour;
+use ala::domain::{UtcHour, UtcOffset};
 use ala::ingest::{Absence, OutingInputs, OutingQuantity};
 
 use super::super::super::product::{IFS_ENS025, IFS025};
@@ -267,7 +267,8 @@ fn outings_find_the_native_values_of_a_loaded_run() {
     assert_eq!((node.lat, node.lon), (42.5, 74.5));
     let store = SnapshotStore::open(&stand.dir, Mode::Shadow).unwrap();
     let place = (&geometry, node.index);
-    let inputs = OutingInputs::read(&known, cutoff, hour(0), place, &store).unwrap();
+    let local = UtcOffset::from_minutes(360);
+    let inputs = OutingInputs::read(&known, (cutoff, local), hour(0), place, &store).unwrap();
 
     let ours = inputs.supports.iter();
     let main: Vec<_> = ours

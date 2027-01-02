@@ -596,6 +596,37 @@ fn narrow_mask_is_reported_beside_the_main_one() {
     );
 }
 
+/// 03:00 UTC is nine in the morning at the hut, but not yet in Nepal.
+#[test]
+fn parts_of_the_day_follow_the_zone_of_the_settings() {
+    let mut valley = Valley::new("zone");
+    valley.icon(0, -8.0, minute(1, 0));
+    valley.close(2);
+    valley.freeze(2, minute(2, 3));
+    let time = minute(3, 0);
+    valley.measure(time, -7.0, Quality::Ok, time);
+    valley.close(4);
+    let periods = |report: &Report| {
+        let cells = [
+            ("method", "baseline-1"),
+            ("sample", "paired"),
+            ("mask", "main"),
+            ("lead_from", "1"),
+            ("lead_to", "6"),
+            ("n_paired", "1"),
+        ];
+        report.rows("scores.csv", &cells, &["period"]).concat()
+    };
+    let usual = valley.replay("operational", [2, 2, 4], "usual");
+    assert_eq!(usual.manifest()["timezone"], "Asia/Bishkek");
+    assert_eq!(periods(&usual), ["all", "day", "winter"]);
+    valley.config.project.timezone = "Asia/Kathmandu".to_owned();
+    let other = valley.replay("operational", [2, 2, 4], "other");
+    assert_eq!(other.manifest()["timezone"], "Asia/Kathmandu");
+    assert_eq!(periods(&other), ["all", "other_hours", "winter"]);
+    assert_ne!(usual.manifest()["run_id"], other.manifest()["run_id"]);
+}
+
 /// The run has come late, so the journal has nothing. The archive with assumed arrivals
 /// is another report and leaves no trace in the journal.
 #[test]
@@ -736,7 +767,7 @@ fn every_family_is_judged_by_its_own_voice() {
 #[test]
 fn candidates_are_compared_with_the_forecast() {
     let valley = worked("candidates");
-    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned()).unwrap();
     for (number, minutes) in [(6, 8), (7, 9)] {
         let closed = (hour(number), valley.snapshot(number));
         worker
@@ -854,7 +885,7 @@ fn ways_are_compared_only_where_both_are_there() {
     put_gfs(&mut valley, minute(5, 0));
     valley.close(8);
     let closed = (hour(8), valley.snapshot(8));
-    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned()).unwrap();
     worker.freeze(closed, || Some(minute(8, 1))).unwrap();
     for number in [9, 12, 13] {
         valley.measure(minute(number, 1), -7.0, Quality::Ok, minute(number, 2));
@@ -1053,7 +1084,7 @@ fn two_degrees_more(name: &str, frozen: UtcInstant, minutes: &[i64]) -> Valley {
     }
     valley.close(8);
     valley.freeze(8, minute(8, 3));
-    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned()).unwrap();
     let closed = (hour(8), valley.snapshot(8));
     worker.freeze(closed, || Some(minute(8, 4))).unwrap();
     valley
@@ -1229,7 +1260,7 @@ fn with_past(name: &str, flaw: Flaw) -> Valley {
     if flaw == Flaw::WithdrawnLater {
         withdraw(&mut valley, minute(6, 1));
     }
-    let worker = Worker::new(&valley.config, "temperature-t1".to_owned());
+    let worker = Worker::new(&valley.config, "temperature-t1".to_owned()).unwrap();
     let closed = (hour(6), valley.snapshot(6));
     worker.freeze(closed, || Some(minute(6, 4))).unwrap();
     valley

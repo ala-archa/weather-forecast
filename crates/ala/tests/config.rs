@@ -212,7 +212,13 @@ fn values_out_of_range() {
             "version",
             "must be 1",
         ),
-        ("project", "Asia/Bishkek", "UTC", "timezone", "must be"),
+        (
+            "project",
+            "Asia/Bishkek",
+            "Europe/Zurich",
+            "timezone",
+            "clocks are never changed",
+        ),
         ("project", "id: area7", "id: \"\"", "area.id", "empty"),
         (
             "project",
@@ -1734,22 +1740,34 @@ fn tab_of_departures_is_off_unless_the_settings_of_the_hut_ask_for_it() {
     }
 }
 
+/// The page takes the rules from the browser, the valley has one number for a zone.
 #[test]
-fn only_the_hut_may_be_in_another_time_zone() {
-    for zone in [
-        "UTC",
-        "Europe/Zurich",
-        "America/Port-au-Prince",
-        "Etc/GMT+5",
+fn valley_needs_a_zone_whose_clocks_are_never_changed() {
+    let plain = load_valley(&original("project"), &original("valley")).unwrap();
+    assert_eq!(plain.project.utc_offset().unwrap().seconds(), 6 * 3600);
+    for (zone, minutes) in [
+        ("UTC", Some(0)),
+        ("Asia/Kathmandu", Some(345)),
+        ("America/Lima", Some(-300)),
+        ("Europe/Zurich", None),
+        ("America/Port-au-Prince", None),
+        ("Asia/Nowhere", None),
     ] {
         let project = altered("zone", "project", &[("Asia/Bishkek", zone)]);
         let loaded = load_edge(&project, &original("edge")).unwrap();
         assert_eq!(loaded.project.timezone, zone);
-        let problems = load_valley(&project, &original("valley"))
-            .unwrap_err()
-            .problems;
-        assert_eq!(problems.len(), 1);
-        assert_eq!(problems[0].field.as_deref(), Some("timezone"));
+        match (load_valley(&project, &original("valley")), minutes) {
+            (Ok(loaded), Some(minutes)) => {
+                let offset = loaded.project.utc_offset().unwrap();
+                assert_eq!(offset.seconds(), minutes * 60, "{zone}");
+            }
+            (Err(error), None) => {
+                assert_eq!(error.problems.len(), 1);
+                assert_eq!(error.problems[0].field.as_deref(), Some("timezone"));
+                assert!(error.to_string().contains(zone), "{error}");
+            }
+            (found, _) => panic!("{zone}: {found:?}"),
+        }
     }
     for zone in [
         "\"\"",
@@ -1803,6 +1821,43 @@ fn files_of_another_area_are_named_by_their_sums() {
         let file = altered("originals", "valley", &[(line, &originals(last))]);
         let error = load("valley", &file).unwrap_err().to_string();
         assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn stations_of_the_network_are_chosen_by_their_names() {
+    let plain = load_valley(&original("project"), &original("valley")).unwrap();
+    assert_eq!(plain.node.sources.wis2_stations, None);
+    let line = "  wis2_poll_minutes: 10\n";
+    let with = |list: &str| format!("{line}  wis2_stations: {list}\n");
+    let text = with("[0-417-0-38353, 0-20000-0-36974]");
+    let file = altered("wis2", "valley", &[(line, &text)]);
+    let loaded = load_valley(&original("project"), &file).unwrap();
+    assert_eq!(
+        loaded.node.sources.wis2_stations.unwrap(),
+        ["0-417-0-38353", "0-20000-0-36974"]
+    );
+    let many = (0..11).map(|one| format!("0-417-0-{one}"));
+    let many = format!("[{}]", many.collect::<Vec<_>>().join(", "));
+    let (all, first, second) = (
+        "sources.wis2_stations",
+        "sources.wis2_stations[0]",
+        "sources.wis2_stations[1]",
+    );
+    for (list, field, reason) in [
+        ("[]", all, "outside"),
+        (many.as_str(), all, "outside"),
+        ("[0-417-0-38353, 0-417-0-38353]", second, "repeated"),
+        ("[Bishkek]", first, "WIGOS"),
+        ("[\"38353\"]", first, "WIGOS"),
+        ("[1-417-0-38353]", first, "WIGOS"),
+        ("[0-70000-0-38353]", first, "WIGOS"),
+        ("[0--0-38353]", first, "WIGOS"),
+        ("[0-417-0-]", first, "WIGOS"),
+        ("[\"0-417-0-38353&f=html\"]", first, "WIGOS"),
+        ("[0-417-0-12345678901234567]", first, "WIGOS"),
+    ] {
+        assert_rejected("wis2", "valley", &[(line, &with(list))], field, reason);
     }
 }
 

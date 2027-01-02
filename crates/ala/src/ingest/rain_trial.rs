@@ -15,7 +15,7 @@ use crate::config::is_fit_set_name;
 use crate::core::{
     DayCase, DayCases, RainDay, RainTrainingError, TrainedRain, data_shortages, train_rain,
 };
-use crate::domain::{Sha256Digest, UtcHour, UtcInstant, UtcSecond};
+use crate::domain::{Sha256Digest, UtcHour, UtcInstant, UtcOffset, UtcSecond};
 
 /// Changes with anything that can give other coefficients out of the same rows.
 pub const ALGORITHM: &str = "logistic-l2-1";
@@ -139,6 +139,7 @@ impl RainTrial {
         &self,
         test: &[RainRow],
         now: UtcInstant,
+        local: UtcOffset,
     ) -> Result<RainTrialResult, RainTrialError> {
         let found = self.check()?;
         let end = self.known_at(self.test[1]).ok_or(RainTrialError::Periods)?;
@@ -152,7 +153,7 @@ impl RainTrial {
 
         let usual = found.marked as f64 / found.days as f64;
         let cases = cases(test, |row| found.fit.probability(row.water), usual)?;
-        let shortages = data_shortages(&cases);
+        let shortages = data_shortages(&cases, local);
         let [_, last] = self.train;
         Ok(RainTrialResult {
             entry: Entry {

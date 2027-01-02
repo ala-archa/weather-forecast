@@ -7,12 +7,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ala::core::{ColdRain, MEMBERS, Outing, PastError, Window, at_least, drifts};
-use ala::domain::{Interval, UtcHour, UtcSecond};
+use ala::domain::{Interval, UtcHour, UtcOffset, UtcSecond};
 use ala::ingest::{StormRule, StormSignal, WeatherCodes, is_called_off, is_cold_and_wet};
 
 mod common;
 
 use common::{Result, Row, at, by_time, cell, dates, runs, table};
+
+const BISHKEK: UtcOffset = UtcOffset::from_minutes(360);
 
 const HOUR_S: i64 = 3600;
 /// 0.0065 °C per metre from the model at 3618 m down to the station at 2140 m.
@@ -172,7 +174,7 @@ fn cold(directory: &Path) -> Result<()> {
         let mut past = Vec::new();
         for (run, values) in &temperatures {
             let cutoff = UtcHour::try_from(run.checked_add(12 * HOUR_S)?)?;
-            let window = Window::after(cutoff, lead, 6, 12).ok_or("no such window")?;
+            let window = Window::after(cutoff, BISHKEK, lead, 6, 12).ok_or("no such window")?;
             let flow = flows.get(run).ok_or("a run without water")?;
             let outing = outing((values, flow), window, ahead).ok_or("a run is too short")?;
             let members = outing

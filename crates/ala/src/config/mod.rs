@@ -10,6 +10,7 @@ mod temp_eval;
 mod valley;
 mod window_eval;
 mod yaml;
+mod zones;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ pub use self::lab::{
 };
 pub use self::project::{
     Algorithm, Area, Clock, Forecast, Ice, ProjectSettings, ShadowModel, Station, Terrain,
+    UnknownOffset,
 };
 pub use self::temp_eval::{EvalHistory, EvalMode, EvalReport, TempEval};
 pub use self::valley::{
