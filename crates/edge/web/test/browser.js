@@ -65,6 +65,9 @@ await inChrome(async ({
   assert.match(await text('credits'), /Copernicus.*OpenStreetMap.*ODbL/);
   assert.match(await run('document.querySelector("#map").innerText'), /© участники OpenStreetMap/);
   assert.match(await text('release'), /Выпуск 1: свежий.*возраст 0 ч, впереди 72 ч с 1 янв\.?, 06:00\./);
+  // The card itself tells its hour, nobody looks for it in the bar at the bottom.
+  assert.ok((await text('moment')).endsWith(`, ${await text('time')}`));
+  assert.equal(await run('document.getElementById("moment").checkVisibility()'), true);
   await picture('phone');
   const small = await run(`[...document.querySelectorAll('button, select, summary, input[type=range], #map a')]
     .filter((control) => control.checkVisibility() && (control.offsetWidth < 44 || control.offsetHeight < 44)).map((control) => control.outerHTML)`);

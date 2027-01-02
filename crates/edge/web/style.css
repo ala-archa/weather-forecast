@@ -60,8 +60,6 @@ section { min-width: 0; padding: 10px; border: 1px solid var(--edge); border-rad
 .where { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; }
 #moment { color: var(--accent); font-weight: 700; }
 #now summary { margin-bottom: -10px; }
-/* The bar at the bottom tells the same hour all the time. */
-#moment { display: none; }
 .hero { display: flex; align-items: center; gap: 16px; margin: 0 0 6px; }
 .hero strong { font-size: 46px; line-height: 1.1; letter-spacing: -.05em; }
 .hero strong.none { font-size: 20px; letter-spacing: 0; }
@@ -197,7 +195,6 @@ a { color: var(--accent); }
   #now { grid-row: 1; }
   #camera { grid-row: 2; }
   #hours { grid-row: 4; }
-  #moment { display: inline; }
   .hero { gap: 18px; margin: 4px 0 10px; }
   .hero dl div { display: block; }
   .hero dt, #tiles dt, #tiles small { font-size: 12.5px; }
